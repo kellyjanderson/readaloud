@@ -1,3 +1,6 @@
+import 'atomic_text_file.dart';
+import 'document_analysis_repository.dart';
+import 'document_analysis_record.dart';
 import 'dart:convert';
 import 'dart:io';
 import 'dart:isolate';
@@ -6,6 +9,7 @@ import 'package:crypto/crypto.dart';
 import 'package:path/path.dart' as p;
 
 import '../models/document_preparation.dart';
+import '../models/character_cast_registry.dart';
 import '../models/reader_document.dart';
 import 'reader_document_serialization_service.dart';
 
@@ -17,8 +21,9 @@ import 'reader_document_serialization_service.dart';
 class ReaderDocumentRepository {
   ReaderDocumentRepository(this.rootPath);
   final String rootPath;
+  late final analysis = DocumentAnalysisRepository('$rootPath/analysis');
   static const schemaVersion = 1;
-  static const dependencyVersion = 'rc2-prepared-ranges-character-discovery-v3';
+  static const dependencyVersion = 'prepared-ranges-chapter-joins-v4';
   final Map<String, Object> _writers = {};
   int _generation = 0;
   final Map<String, Future<void>> _manifestRenames = {};
@@ -180,6 +185,8 @@ class ReaderDocumentCache {
     required String outputPath,
     bool Function()? isCurrent,
     Map<String, String> userVoiceAssignments = const {},
+    CharacterCastRegistry? characters,
+    List<DocumentAnalysisRecord>? analysisRecords,
   }) async {
     await requirePreservedDocumentExportPath(
       outputPath,
@@ -196,6 +203,8 @@ class ReaderDocumentCache {
       outputPath: outputPath,
       isCurrent: isCurrent,
       userVoiceAssignments: userVoiceAssignments,
+      characters: characters,
+      analysisRecords: analysisRecords,
     );
   }
 
@@ -269,6 +278,8 @@ class ReaderDocumentCache {
           segmentEnd: r['segmentEnd'],
           sourceUnit: r['sourceUnit'],
           sourceLocator: r['sourceLocator'],
+          continuesParagraph: r['continuesParagraph'] == true,
+          continuesWord: r['continuesWord'] == true,
         );
         if (range.sourceStart < 0 ||
             range.sourceEnd < range.sourceStart ||
@@ -372,6 +383,8 @@ class ReaderDocumentCheckpoint {
             'segmentEnd': r.segmentEnd,
             'sourceUnit': r.sourceUnit,
             'sourceLocator': r.sourceLocator,
+            'continuesParagraph': r.continuesParagraph,
+            'continuesWord': r.continuesWord,
           },
           'coverage': publication.coverage.map((v) => v.name).toList(),
           'document': const ReaderDocumentSerializationService()
@@ -384,7 +397,7 @@ class ReaderDocumentCheckpoint {
         if (utf8.encode(content).length > maxChunkBytes) {
           throw const FormatException('Checkpoint range exceeds bounded size');
         }
-        await _atomicWrite(target, content);
+        await atomicWriteText(target, content);
       });
       if (!isCurrent) throw StateError('Checkpoint was replaced');
       _count++;
@@ -475,12 +488,6 @@ class ReaderDocumentCheckpoint {
       }
     }
   }
-}
-
-Future<void> _atomicWrite(String path, String contents) async {
-  final temporary = File('$path.tmp');
-  await temporary.writeAsString(contents, flush: true);
-  await temporary.rename(path);
 }
 
 // Do not capture readCompleteDocument's cancellation closure or repository.

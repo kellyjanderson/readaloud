@@ -49,12 +49,14 @@ dependencies:
   path_provider: ^2.1.5
   path: ^1.9.1
   shared_preferences: ^2.5.5
+  synchronized: 3.4.0
   kokoro_tts_flutter: ^0.2.0+1
   malsami: 0.0.3
   flutter_onnxruntime: ^1.6.3
   super_sliver_list: ^0.4.1
 
 dev_dependencies:
+  path_provider_platform_interface: ^2.1.2
   flutter_test:
     sdk: flutter
 
@@ -66,6 +68,8 @@ dev_dependencies:
   flutter_lints: ^6.0.0
 
 dependency_overrides:
+  just_audio:
+    path: third_party/just_audio
   flutter_onnxruntime:
     path: third_party/flutter_onnxruntime
 
@@ -90,8 +94,13 @@ flutter:
     - assets/gb_gold.json
     - assets/gb_silver.json
     - assets/fish_drama_models.json
+    - assets/fish_drama_model_checksums.json
+    - assets/fish_drama_catalog_update.json
     - assets/fish_voice_library.json
     - assets/mlx_tts_worker.py
+    - assets/modernbooknlp_worker.py
+    - assets/modernbooknlp_assets.py
+    - assets/modernbooknlp_models.json
     - assets/voice_library/
     - assets/kokoro/model/
     - assets/kokoro/voices/
