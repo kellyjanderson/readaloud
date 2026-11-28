@@ -154,6 +154,20 @@ class MacosCandidateTest < Minitest::Test
     assert_match(/release build mode/, assert_raises(RuntimeError) { read_build }.message)
   end
 
+  def test_candidate_build_uses_the_attested_repository_launcher
+    launcher = File.join(@root, 'launcher')
+    File.write(launcher, '# fixture launcher')
+    launcher = File.realpath(launcher)
+    sdk = @sdk.merge('launcher_path' => launcher)
+    expected = [launcher, 'build', 'macos', '--release']
+    assert_equal expected, MacosCandidate.build_command([launcher, 'build', 'macos'], sdk)
+    assert_equal expected, MacosCandidate.build_command(['flutter', 'build', 'macos'], sdk)
+    assert_equal expected, MacosCandidate.build_command([sdk['flutter_path'], 'build', 'macos'], sdk)
+    assert_match(/different Flutter SDK/, assert_raises(RuntimeError) {
+      MacosCandidate.build_command(['/bin/sh', 'build', 'macos'], sdk)
+    }.message)
+  end
+
   def test_build_environment_allowlist_effective_settings_and_unrelated_secret_exclusion
     assert_equal @inherited['PATH'], @environment['PATH']
     assert_equal 'arm64', @environment['ARCHS']
@@ -359,6 +373,29 @@ class MacosCandidateTest < Minitest::Test
         lines.join("\n")
       else raise "Unexpected fixture inspection: #{command.inspect}"
       end
+    end
+    runtimes = File.join(@app, 'Contents/Resources/python-runtimes')
+    FileUtils.mkdir_p(runtimes)
+    native_fixture = File.join(@root, 'native-fixture')
+    source_fixture = native_fixture + '.c'
+    File.write(source_fixture, 'int main(void) { return 0; }')
+    PackagedPythonRuntime.capture('/usr/bin/clang', '-arch', 'arm64', source_fixture, '-o', native_fixture)
+    PackagedPythonRuntime.capture('/usr/bin/codesign', '--force', '--sign', '-', native_fixture)
+    PackagedPythonRuntime::IDS.each do |id|
+      archive = File.join(runtimes, id + '.zip')
+      File.write(archive, 'archive bytes; manifest admission fixture only')
+      native_root = "python-runtimes/#{id}-native"
+      native_path = File.join(@app, 'Contents/Resources', native_root, 'bin/python')
+      FileUtils.mkdir_p(File.dirname(native_path))
+      FileUtils.copy_file(native_fixture, native_path, true)
+      value = { 'schema' => 2, 'policy' => PackagedPythonRuntime::POLICY, 'runtimeId' => id,
+                'python' => 'Python fixture', 'packages' => [], 'executable' => 'bin/python',
+                'nativeRoot' => native_root,
+                'entries' => [{ 'path' => 'bin/python', 'type' => 'bundledNative', 'bundlePath' => "#{native_root}/bin/python",
+                                'mode' => 0o755, 'size' => File.size(native_path), 'sha256' => Digest::SHA256.file(native_path).hexdigest }] }
+      value['signedTreeDigest'] = Digest::SHA256.hexdigest(JSON.generate(PackagedPythonRuntime.identity(value)))
+      value['archive'] = MacosCandidate.file_identity(archive)
+      File.write(File.join(runtimes, id + '.json'), JSON.generate(value))
     end
     with_stubs(capture: inspector) do
       original = MacosCandidate.bundle(@app, identities)
