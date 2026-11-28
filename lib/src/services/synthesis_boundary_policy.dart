@@ -6,6 +6,7 @@ import 'package:crypto/crypto.dart';
 
 import '../models/speech_annotation.dart';
 import 'audio_artifact_store.dart';
+import 'pcm_wav.dart';
 
 class BoundaryCandidateMetadata {
   const BoundaryCandidateMetadata({
@@ -56,6 +57,8 @@ class BoundaryCorrectionOutcome {
 class SynthesisBoundaryPolicy {
   const SynthesisBoundaryPolicy();
 
+  static const version = 'boundary-native-rate-v3';
+
   static const Duration pathologicalLeadingSilence = Duration(
     milliseconds: 180,
   );
@@ -64,6 +67,35 @@ class SynthesisBoundaryPolicy {
     milliseconds: 20,
   );
   static const double _silenceAmplitudeThreshold = 0.008;
+
+  /// Shared exact onset policy for incremental packets and final scene output.
+  /// The historical millisecond rounding is intentional and remains identical.
+  int onsetTrimFrames({
+    required int leadingSilentFrames,
+    required int sampleRate,
+    required BreakClass boundaryClass,
+    required bool isInitialChunk,
+    required bool isResumedChunk,
+    Duration? previousTrailingSilence,
+  }) {
+    final leading = _silenceDuration(leadingSilentFrames, sampleRate);
+    final target = _targetLeadingSilence(
+      boundaryClass: boundaryClass,
+      currentLeading: leading,
+      previousTrailing: (isInitialChunk || isResumedChunk)
+          ? Duration.zero
+          : previousTrailingSilence ?? Duration.zero,
+      isInitialChunk: isInitialChunk,
+      isResumedChunk: isResumedChunk,
+    );
+    return _durationToSamples(
+      leading - target,
+      sampleRate,
+    ).clamp(0, leadingSilentFrames);
+  }
+
+  static bool isSilentSample(int sample) =>
+      sample.abs() / 32767.0 <= _silenceAmplitudeThreshold;
 
   Future<BoundaryCorrectionOutcome> correctWavFile({
     required String chunkId,
@@ -105,7 +137,7 @@ class SynthesisBoundaryPolicy {
           )
         : <String, dynamic>{};
     final identity = artifactIdentity({
-      'kind': 'boundary-native-rate-v2',
+      'kind': version,
       'rawPcm': sha256.convert(bytes).toString(),
       'rawIdentity': rawMetadata['artifactIdentity'],
       'policy': {
@@ -225,7 +257,6 @@ class SynthesisBoundaryPolicy {
     }
 
     final sampleRate = AudioArtifactStore.validateWav(wavBytes).sampleRate;
-    final header = Uint8List.fromList(wavBytes.sublist(0, 44));
     final pcm = Int16List.sublistView(wavBytes, 44);
     final leadingBefore = _silenceDuration(
       _leadingSilentSamples(pcm),
@@ -258,19 +289,27 @@ class SynthesisBoundaryPolicy {
     var retainedSampleCount = pcm.length;
 
     if (applied) {
-      final samplesToTrim = _durationToSamples(
-        leadingBefore - targetLeading,
-        sampleRate,
+      final samplesToTrim = onsetTrimFrames(
+        leadingSilentFrames: _leadingSilentSamples(pcm),
+        sampleRate: sampleRate,
+        boundaryClass: boundaryClass,
+        isInitialChunk: isInitialChunk,
+        isResumedChunk: isResumedChunk,
+        previousTrailingSilence: previousTrailingSilence,
       ).clamp(0, pcm.length);
       final trimmedPcm = Int16List.fromList(pcm.sublist(samplesToTrim));
       retainedSampleCount = trimmedPcm.length;
-      // These internally generated WAVs use a canonical 44-byte PCM header.
-      // Both RIFF and data sizes must describe the retained payload.
-      final headerData = ByteData.sublistView(header);
-      headerData.setUint32(4, 36 + trimmedPcm.lengthInBytes, Endian.little);
-      headerData.setUint32(40, trimmedPcm.lengthInBytes, Endian.little);
       final rebuilt = BytesBuilder(copy: false)
-        ..add(header)
+        ..add(
+          encodePcmWavHeader(
+            PcmFormat(
+              sampleRate: sampleRate,
+              channelCount: 1,
+              bitsPerSample: 16,
+            ),
+            trimmedPcm.lengthInBytes,
+          ),
+        )
         ..add(trimmedPcm.buffer.asUint8List());
       wavFile.writeAsBytesSync(rebuilt.takeBytes(), flush: true);
     }
@@ -364,7 +403,7 @@ class SynthesisBoundaryPolicy {
   }
 
   bool _isSilent(int sample) {
-    return sample.abs() / 32767.0 <= _silenceAmplitudeThreshold;
+    return isSilentSample(sample);
   }
 
   Duration _silenceDuration(int sampleCount, int sampleRate) {
