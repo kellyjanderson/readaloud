@@ -15,10 +15,12 @@ class _ReaderAudioBook {
   String engineAtOpen;
   final DocumentAccessLease? sourceLease;
   bool current = true;
+  bool chapterAnalysisRequested = false;
   Future<_BookAudio>? boundaryWork;
   Completer<void>? renderCancellation;
   Future<void>? renderWork;
   _BookRenderStream? renderStream;
+  ({int word, _BookScene? scene})? demandedPredecessor;
   void cancelRender() {
     final cancellation = renderCancellation;
     if (cancellation != null && !cancellation.isCompleted) {
@@ -53,6 +55,8 @@ extension ReaderAudioBookSupport on ReaderController {
   Future<void> completeInitialIntake() async {
     if (_disposed ||
         _modelPreparationCancelled ||
+        _isImporting ||
+        !isDocumentPrepared ||
         _audioBook != null ||
         _synthesisInitialized ||
         !deferInitialSynthesis) {
@@ -334,6 +338,9 @@ extension ReaderAudioBookSupport on ReaderController {
       range: PreparedDocumentRange(
         sourceStart: 0,
         sourceEnd: document.speakableText.length,
+        sourceLocator: descriptor.sourceLocator,
+        continuesParagraph: descriptor.continuesParagraph,
+        continuesWord: descriptor.continuesWord,
         wordStart: descriptor.startWord,
         wordEnd: descriptor.endWord,
         segmentStart: 0,
@@ -363,7 +370,11 @@ extension ReaderAudioBookSupport on ReaderController {
   /// Match only effective choices used by this scene. An unrelated Character
   /// edit cannot invalidate this scene. Native resource identities remain in
   /// dependencies; replay itself does not need the corresponding model.
-  bool _bookSceneMatches(_ReaderAudioBook book, RadocAudioScene scene) {
+  Future<bool> _bookSceneMatches(
+    _ReaderAudioBook book,
+    RadocAudioScene scene,
+    bool Function() current,
+  ) async {
     if (artifactIdentity(scene.dependencies) != scene.dependencyDigest) {
       return false;
     }
@@ -381,10 +392,15 @@ extension ReaderAudioBookSupport on ReaderController {
         intent['multiVoice'] != _isMultiVoiceEnabled) {
       return false;
     }
-    final turns =
+    var turns =
         (scene.provenance['sceneTurns'] as List?) ??
         (scene.dependencies['sceneTurns'] as List?) ??
         const [];
+    final raw = scene.dependencies['raw'] as Map?;
+    if (turns.isEmpty && isDramaEngine(raw?['engineId'] as String? ?? '')) {
+      turns = await _legacyFishBookOwnership(book, scene, current);
+      if (!current()) throw const PlanningCancelled();
+    }
     if (turns.isEmpty &&
         intent['defaultVoiceId'] != null &&
         intent['defaultVoiceId'] != _selectedVoiceId) {
@@ -407,6 +423,69 @@ extension ReaderAudioBookSupport on ReaderController {
     return true;
   }
 
+  /// Historical separate-turn Fish publications omitted turns from their raw
+  /// dependencies, but retained the one actual resource in provenance. Recover
+  /// only canonical ownership from the saved prepared source; never infer a
+  /// speaker from prose, a current automatic choice or another Fish variant.
+  /// The original dependency digest remains unchanged and is checked above.
+  Future<List<Map<String, Object?>>> _legacyFishBookOwnership(
+    _ReaderAudioBook book,
+    RadocAudioScene scene,
+    bool Function() current,
+  ) async {
+    const missing = FormatException(
+      'This saved Fish passage lacks unambiguous voice ownership. '
+      'Open the original document and prepare a new audio book.',
+    );
+    final raw = scene.dependencies['raw'] as Map;
+    final capturedIntent = scene.provenance['intent'] as Map?;
+    final engineId = raw['engineId'] as String;
+    if (capturedIntent?['engineId'] != engineId ||
+        !(raw['capabilityProfileId'] as String? ?? '').startsWith(
+          '$engineId:',
+        )) {
+      throw missing;
+    }
+    final bindings = scene.provenance['bindings'] as List?;
+    if (bindings == null || bindings.length != 1) throw missing;
+    final binding = PreparedVoiceBinding.fromMap(bindings.single as Map);
+    if (binding.engineVersion != raw['engineVersion'] ||
+        binding.voiceId.isEmpty ||
+        binding.voiceDigest.isEmpty ||
+        binding.modelDigest.isEmpty) {
+      throw missing;
+    }
+    final index = book.book.manifest.preparedRanges.indexWhere(
+      (r) => r.startWord <= scene.startWord && scene.endWord <= r.endWord,
+    );
+    if (index < 0) throw missing;
+    final prepared = await readPreparedRange(index + 1);
+    if (!current() || prepared == null) throw const PlanningCancelled();
+    if (binding.documentId != prepared.fragment.displayDocument.documentId) {
+      throw missing;
+    }
+    final offset = prepared.range.wordStart;
+    final ownership = prepared.fragment.documentVoiceAttribution.ranges.where(
+      (r) =>
+          r.startWordIndex + offset < scene.endWord &&
+          scene.startWord < r.endWordIndex + offset,
+    );
+    var covered = scene.startWord;
+    final result = <Map<String, Object?>>[];
+    for (final range in ownership) {
+      final start = math.max(scene.startWord, range.startWordIndex + offset);
+      final end = math.min(scene.endWord, range.endWordIndex + offset);
+      if (start != covered || end <= start) throw missing;
+      result.add({
+        'castId': capturedIntent?['multiVoice'] == false ? null : range.castId,
+        'voice': binding.voiceId,
+      });
+      covered = end;
+    }
+    if (covered != scene.endWord || result.isEmpty) throw missing;
+    return result;
+  }
+
   Future<_BookScene?> _findBookScene(
     _ReaderAudioBook session,
     int word,
@@ -427,7 +506,7 @@ extension ReaderAudioBookSupport on ReaderController {
         );
         if (saved != null) {
           final scene = _publishedScene(saved);
-          if (_bookSceneMatches(session, scene) &&
+          if (await _bookSceneMatches(session, scene, current) &&
               await _bookSceneSourceMatches(session, scene, current)) {
             return _BookScene(
               scene,
@@ -441,7 +520,7 @@ extension ReaderAudioBookSupport on ReaderController {
       }
     }
     if (descriptor == null ||
-        !_bookSceneMatches(session, descriptor) ||
+        !await _bookSceneMatches(session, descriptor, current) ||
         !await _bookSceneSourceMatches(session, descriptor, current)) {
       return null;
     }
@@ -501,10 +580,13 @@ extension ReaderAudioBookSupport on ReaderController {
     bool Function() current, {
     Future<void>? cancelled,
     _BookScene? previous,
+    bool prepareAhead = false,
   }) async {
-    _audioGapWord = word;
-    _statusMessage = 'This passage needs audio. Preparing its speech model…';
-    _notifyAudioBookChanged();
+    if (!prepareAhead) {
+      _audioGapWord = word;
+      _statusMessage = 'This passage needs audio. Preparing its speech model…';
+      _notifyAudioBookChanged();
+    }
     if (!_synthesisInitialized) await retryInitialization();
     if (!current()) throw const PlanningCancelled();
     if (_startupError != null) {
@@ -521,6 +603,11 @@ extension ReaderAudioBookSupport on ReaderController {
     if (index < 0) throw StateError('No prepared text for this passage.');
     final range = await readPreparedRange(index + 1);
     if (!current() || range == null) throw const PlanningCancelled();
+    await _awaitChapterAnalysis(
+      range.fragment,
+      current: current,
+      cancelled: cancelled,
+    );
     final original = manifest.scenes
         .where((s) => s.startWord <= word && word < s.endWord)
         .firstOrNull;
@@ -542,6 +629,7 @@ extension ReaderAudioBookSupport on ReaderController {
     final context = SpeechPlanningContext(
       engineVersion: base.engineVersion,
       routes: base.routes,
+      fishSceneBoundaries: base.fishSceneBoundaries,
       realization: VoiceSessionRealizationInput(
         speechDocument: bounded,
         baseAnnotations: source.baseAnnotations,
@@ -616,7 +704,7 @@ extension ReaderAudioBookSupport on ReaderController {
                 : Duration(microseconds: previousTrailing),
             onPlayablePacket: (packet) async {
               if (!renderCurrent()) throw const PlanningCancelled();
-              stream.add(packet);
+              if (!prepareAhead) stream.add(packet);
             },
             onRenderedScene: _renderedSceneWriter(
               document: range.fragment,
@@ -629,9 +717,11 @@ extension ReaderAudioBookSupport on ReaderController {
         if (finished == null) {
           throw StateError('Rendered scene was not committed.');
         }
-        _audioGapWord = null;
-        _statusMessage = null;
-        _notifyAudioBookChanged();
+        if (!prepareAhead) {
+          _audioGapWord = null;
+          _statusMessage = null;
+          _notifyAudioBookChanged();
+        }
       } catch (error, stack) {
         failure = error;
         failureStack = stack;
@@ -666,6 +756,7 @@ extension ReaderAudioBookSupport on ReaderController {
     int playbackIntent,
   ) async {
     final revision = _documentRevision;
+    final playbackCancelled = _playbackCancellation.future;
     // Keep initialization and any first missing-scene render on the user's
     // original Play clock. Readiness is not a new measurement start.
     _playbackRequestedAt ??= DateTime.now();
@@ -685,11 +776,8 @@ extension ReaderAudioBookSupport on ReaderController {
     _BookPlaybackPart? firstPart;
     if (!current()) return true;
     if (firstScene == null) {
-      final publishedEngine = manifest.intent['engineId'] as String?;
-      if (publishedEngine != null &&
-          ReaderController._knownTtsEngineIds.contains(publishedEngine) &&
-          _selectedTtsEngineId == session.engineAtOpen &&
-          _selectedTtsEngineId != publishedEngine) {
+      final publishedEngine = _demandedBookEngine(session);
+      if (publishedEngine != null) {
         // Engine replacement advances intent. Requeue exactly this user's Play
         // after its owned replacement; a later Pause/open/selection wins.
         final oldEngine = _ttsEngine;
@@ -707,7 +795,15 @@ extension ReaderAudioBookSupport on ReaderController {
         }
         return true;
       }
-      rendering = await _beginRenderBookScene(session, word, current);
+      rendering = await _beginRenderBookScene(
+        session,
+        word,
+        current,
+        previous: session.demandedPredecessor?.word == word
+            ? session.demandedPredecessor?.scene
+            : null,
+      );
+      session.demandedPredecessor = null;
       firstPart = await rendering.take();
       if (firstPart == null) throw StateError('Rendering produced no audio.');
       if (!current()) return true;
@@ -729,6 +825,86 @@ extension ReaderAudioBookSupport on ReaderController {
     _BookScene? previousScene;
     String? activePacketScene;
     late TtsRenderedAudioContinuation continuation;
+    ({int word, Future<_BookScene> scene, Completer<void> cancel})? lookahead;
+    unawaited(
+      playbackCancelled.then<void>((_) => lookahead?.cancel.complete()),
+    );
+
+    void prepareUpcomingGap() {
+      final previous = previousScene;
+      if (previous == null ||
+          lookahead != null ||
+          rendering != null ||
+          _demandedBookEngine(session) != null ||
+          !isDramaEngine(_selectedTtsEngineId) ||
+          !current()) {
+        return;
+      }
+      final gap = _upcomingBookGap(manifest, previous);
+      if (gap == null) return;
+      final cancel = Completer<void>();
+      bool gapCurrent() => current() && !cancel.isCompleted;
+
+      Future<_BookScene> prepare() async {
+        // Reuse a valid rendering from an earlier play of the same package.
+        final saved = await _findBookScene(session, gap.word, gapCurrent);
+        if (!gapCurrent()) throw const PlanningCancelled();
+        if (saved != null) return saved;
+        final ticket = beginReadingStage(
+          PreparationStage.synthesis,
+          producerId: 'book-gap-lookahead',
+          scope: 'Prepare upcoming passage',
+        );
+        var settled = false;
+        void report(PreparationWorkState state, {String? error}) {
+          if (settled) return;
+          settled = state != PreparationWorkState.working;
+          publishReadingStage(
+            ticket,
+            PreparationProgress(
+              stage: PreparationStage.synthesis,
+              state: state,
+              completed: state == PreparationWorkState.complete ? 1 : 0,
+              total: 1,
+              unit: 'scenes',
+              error: error,
+            ),
+          );
+        }
+
+        report(PreparationWorkState.working);
+        unawaited(
+          cancel.future.then((_) => report(PreparationWorkState.cancelled)),
+        );
+        try {
+          final stream = await _beginRenderBookScene(
+            session,
+            gap.word,
+            gapCurrent,
+            cancelled: cancel.future,
+            previous: gap.previous,
+            prepareAhead: true,
+          );
+          final scene = await stream.result;
+          if (!gapCurrent()) throw const PlanningCancelled();
+          report(PreparationWorkState.complete);
+          return scene;
+        } catch (error) {
+          if (!gapCurrent() || error is PlanningCancelled) {
+            report(PreparationWorkState.cancelled);
+          } else {
+            report(PreparationWorkState.failed, error: '$error');
+          }
+          rethrow;
+        }
+      }
+
+      final scene = prepare();
+      // The consumer reports failure at this anchor if the intent survives.
+      unawaited(scene.then<void>((_) {}, onError: (Object _, StackTrace _) {}));
+      lookahead = (word: gap.word, scene: scene, cancel: cancel);
+    }
+
     Future<TtsRenderedAudioRequest> request(
       _BookPlaybackPart part,
       int i,
@@ -906,71 +1082,140 @@ extension ReaderAudioBookSupport on ReaderController {
       );
     }
 
-    continuation = TtsRenderedAudioContinuation(
-      next: (previous, cancelled) async {
-        if (previous != sequence) {
-          throw StateError('Out-of-order audio scene demand.');
-        }
-        var canceled = false;
-        unawaited(
-          cancelled.then((_) {
-            canceled = true;
-          }),
-        );
-        if (rendering case final active?) {
-          final nextPacket = await active.take();
+    Future<TtsRenderedAudioRequest?> nextScene(
+      int previous,
+      Future<void> cancelled, [
+      Future<void> Function()? awaitConsumed,
+    ]) async {
+      if (previous != sequence) {
+        throw StateError('Out-of-order audio scene demand.');
+      }
+      var canceled = false;
+      unawaited(
+        cancelled.then((_) {
+          canceled = true;
+        }),
+      );
+      if (rendering case final active?) {
+        final nextPacket = await active.take();
+        if (canceled || !current()) throw const PlanningCancelled();
+        if (nextPacket != null) {
+          final result = await request(nextPacket, sequence + 1);
           if (canceled || !current()) throw const PlanningCancelled();
-          if (nextPacket != null) {
-            final result = await request(nextPacket, sequence + 1);
-            if (canceled || !current()) throw const PlanningCancelled();
-            ++sequence;
-            return result;
+          ++sequence;
+          return result;
+        }
+        previousScene = await active.result;
+        wordEnd = previousScene!.scene.endWord;
+        rendering = null;
+      }
+      if (wordEnd == manifest.totalWords && manifest.preparationComplete) {
+        return null;
+      }
+      final next = await _findBookScene(
+        session,
+        wordEnd,
+        () => !canceled && current(),
+      );
+      _BookPlaybackPart part;
+      final prepared = lookahead;
+      if (prepared != null && prepared.word == wordEnd) {
+        if (next == null) _audioGapWord = wordEnd;
+        final scene = await Future.any<_BookScene?>([
+          prepared.scene,
+          cancelled.then((_) => null),
+        ]);
+        if (scene == null || canceled || !current()) {
+          throw const PlanningCancelled();
+        }
+        lookahead = null;
+        _audioGapWord = null;
+        part = _BookPlaybackPart.complete(scene);
+      } else if (next == null) {
+        if (canceled || !current()) throw const PlanningCancelled();
+        // A formerly valid predecessor may have been edited. Its actual
+        // demand has priority and owns the sole render slot.
+        prepared?.cancel.complete();
+        lookahead = null;
+        if (_demandedBookEngine(session) != null) {
+          if (awaitConsumed == null) {
+            throw StateError(
+              'The player must confirm consumed audio before an engine handoff.',
+            );
           }
-          previousScene = await active.result;
-          wordEnd = previousScene!.scene.endWord;
-          rendering = null;
+          await Future.any<void>([
+            awaitConsumed(),
+            cancelled.then((_) => throw const PlanningCancelled()),
+          ]);
+          if (canceled || !current()) throw const PlanningCancelled();
+          // The old player's consumer must settle before engine shutdown
+          // joins it. Retire this continuation, then let the existing Play
+          // driver perform the same fenced handoff as an opening gap.
+          _audioGapWord = wordEnd;
+          session.demandedPredecessor = (word: wordEnd, scene: previousScene);
+          ++_playbackIntent;
+          _playbackStartPending = true;
+          unawaited(_drivePlaybackStarts());
+          throw const PlanningCancelled();
         }
-        if (wordEnd == manifest.totalWords && manifest.preparationComplete) {
-          return null;
-        }
-        final next = await _findBookScene(
+        rendering = await _beginRenderBookScene(
           session,
           wordEnd,
           () => !canceled && current(),
+          cancelled: cancelled,
+          previous: previousScene,
         );
-        _BookPlaybackPart part;
-        if (next == null) {
-          rendering = await _beginRenderBookScene(
-            session,
-            wordEnd,
-            () => !canceled && current(),
-            cancelled: cancelled,
-            previous: previousScene,
-          );
-          final first = await rendering!.take();
-          if (first == null) throw StateError('Rendering produced no audio.');
-          part = first;
-        } else {
-          part = _BookPlaybackPart.complete(next);
-        }
-        if (canceled || !current()) throw const PlanningCancelled();
-        if (part.startWord != wordEnd) {
-          _audioGapWord = wordEnd;
-          throw StateError(
-            'Audio ends at word $wordEnd. Press Play to render the next passage with its speech model.',
-          );
-        }
-        final result = await request(part, sequence + 1);
-        if (canceled || !current()) throw const PlanningCancelled();
-        ++sequence;
-        wordEnd = part.endWord;
-        return result;
-      },
+        final first = await rendering!.take();
+        if (first == null) throw StateError('Rendering produced no audio.');
+        part = first;
+      } else {
+        part = _BookPlaybackPart.complete(next);
+      }
+      if (canceled || !current()) throw const PlanningCancelled();
+      if (part.startWord != wordEnd) {
+        _audioGapWord = wordEnd;
+        throw StateError(
+          'Audio ends at word $wordEnd. Press Play to render the next passage with its speech model.',
+        );
+      }
+      final result = await request(part, sequence + 1);
+      if (canceled || !current()) throw const PlanningCancelled();
+      ++sequence;
+      wordEnd = part.endWord;
+      prepareUpcomingGap();
+      return result;
+    }
+
+    continuation = TtsRenderedAudioContinuation(
+      next: (previous, cancelled) => nextScene(previous, cancelled),
+      nextWithConsumption: nextScene,
     );
     final first = await request(firstPart, 0);
     if (!current()) return true;
+    prepareUpcomingGap();
+    if (lookahead case final upcoming?) {
+      // A short saved prefix may end before a cold render. Buffer just this
+      // scene before starting and keep the original playback anchor.
+      _statusMessage = 'Preparing audio for an upcoming passage…';
+      _notifyAudioBookChanged();
+      await Future.any<void>([
+        upcoming.scene.then<void>((_) {}, onError: (Object _, StackTrace _) {}),
+        playbackCancelled,
+      ]);
+      if (!current()) return true;
+    }
     await (engine as RenderedAudioPlaybackCapable).playRendered(first);
     return true;
+  }
+
+  String? _demandedBookEngine(_ReaderAudioBook session) {
+    final published = session.book.manifest.intent['engineId'] as String?;
+    return published != null &&
+            ReaderController._knownTtsEngineIds.contains(published) &&
+            _selectedTtsEngineId == session.engineAtOpen &&
+            _selectedTtsEngineId != published
+        ? published
+        : null;
   }
 }
 
@@ -996,6 +1241,38 @@ class _BookScene {
   final RadocAudioScene scene;
   final String? audioPath, rawAudioPath;
   final int? trailingMicros;
+}
+
+/// Inspect a bounded prefix of validated manifest metadata. The normal player
+/// still checks each saved scene against its current source and voice intent.
+({int word, _BookScene previous})? _upcomingBookGap(
+  RadocAudioManifest manifest,
+  _BookScene previous,
+) {
+  var word = previous.scene.endWord;
+  final scenes = manifest.scenes;
+  var low = 0;
+  var high = scenes.length;
+  while (low < high) {
+    final middle = (low + high) ~/ 2;
+    if (scenes[middle].startWord < word) {
+      low = middle + 1;
+    } else {
+      high = middle;
+    }
+  }
+  if (low > 0 && scenes[low - 1].endWord > word) return null;
+  const lookaheadScenes = 8;
+  for (var offset = 0; offset < lookaheadScenes; offset++) {
+    if (word >= manifest.preparedRanges.last.endWord) return null;
+    final index = low + offset;
+    if (index == scenes.length || scenes[index].startWord > word) {
+      return (word: word, previous: previous);
+    }
+    previous = _BookScene(scenes[index]);
+    word = previous.scene.endWord;
+  }
+  return null;
 }
 
 /// Playback metadata is either a committed scene or a packet from an owned
@@ -1183,6 +1460,10 @@ extension ReaderAudioBookBoundaries on ReaderController {
     await _renderedSceneWriter(
       document: document,
       sourceWordOffset: sourceWordOffset,
+      preservedIntent: Map<String, dynamic>.from(
+        _capturedBookSceneIntent(scene, session.book.manifest.intent) ??
+            session.book.manifest.intent,
+      ),
     )(
       TtsFinalizedAudioScene(
         documentId: session.book.manifest.documentId,

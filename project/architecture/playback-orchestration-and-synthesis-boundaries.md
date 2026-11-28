@@ -41,6 +41,56 @@ Ordinary no-edit Play rebuilds the saved-word tail: the controller captures the 
 
 The [assignment295 prefix](https://github.com/kellyjanderson/readaloud/issues/53#issuecomment-6395976458) observed unchanged current source/hash after editing, first replacement playback at word 8 before acknowledgment, latest-only initial A/B/C success and pause-retained/stop-cleared pins. Its later listening timeout failed the overall run, with final resource cleanup recorded separately. The [e18c81d supplement](https://github.com/kellyjanderson/readaloud/issues/53#issuecomment-6396165816) passed paused pending Play at anchor 292, injected pre-ack failure retaining effective Heart and pending Bella followed by successful retry, and obsolete startup failure leaving latest C effective. Held-export cancellation drained before replacement playback; final sessions/tensors/sources/pins/tasks were zero. These bounded automated cases do not establish human listening, sample continuity or input during active export; the latter had zero actual UI actions.
 
+## Chapter admission for Fish synthesis
+
+With chapter analysis enabled, new Fish synthesis awaits the chapter coverage
+for its prepared source range. The reader owns the pending Play cancellation
+signal, while the document revision owns analysis. Cancelling Play releases
+the transport wait and leaves the analysis pass eligible to continue. Source
+replacement revokes publication for both owners.
+
+Before Fish model admission, the inference request can wait up to 30 seconds
+for the packaged runtime install attempts already in flight. An attempt owns
+its extractor and signature-check subprocesses until they exit. The sandbox
+can enumerate these subprocesses even when their physical footprint is
+unavailable. The request reports the setup wait, and cancellation releases its
+wait without changing ownership of the installs. After they drain, admission
+samples the current tree. Before load and at its readiness check, MLX can
+resample an incomplete tree for up to 2.5 seconds while a starting child
+reports its first footprint. Admission still requires complete, fresh
+accounting and the existing headroom and model envelope. Active-runtime
+monitoring uses the immediate sample.
+
+The planner uses one admitted quote and boundary projection for ordinary
+playback and WAV export. It keeps chapter and prepared-range edges hard so
+export does not combine requests across boundaries the range reader cannot
+cross in one request. Qualified native bf16 requests can retain multiple
+ordered voices within a scene. Quantized Fish sends separate exact-range turns.
+Compatible portable audio still uses the audio-book player's existing replay
+path. New or missing speech enters the planner.
+
+For a partially rendered Fish book whose selected engine can render the
+missing scene, the reader inspects up to eight upcoming scene positions in
+manifest order and prepares one missing scene at a time. If the gap is already
+in that window at Play, the reader waits for the repair before starting the
+saved prefix. As playback advances, lookahead can prepare a later gap while
+saved audio is playing. The prepared scene uses the same bounded render and
+publication owner as on-demand synthesis. It enters playback as committed
+audio, with normal source, voice and boundary checks. Complete saved coverage
+requires neither the analysis provider nor the speech model. A required engine
+handoff still waits for the old player's consumption and drain.
+
+The main-isolate playback intent owns lookahead and its one-scene progress.
+A pause, seek, newer intent, or higher-priority missing scene cancels the
+pending admission and fences late results. The document revision continues
+to own shared chapter analysis. If lookahead fails, the saved prefix can play
+and the original error is surfaced at the missing scene. Continuous output
+still depends on the upcoming audio being ready when the player needs it.
+[Partial-book continuity issue #213](https://github.com/kellyjanderson/readaloud/issues/213)
+
+The startup conflict, emitted audio and listening acceptance remain tracked in
+[R1 #158](https://github.com/kellyjanderson/readaloud/issues/158).
+
 ## Packet traversal and native pruning
 
 Incremental Drama playback gives each immutable packet a native queue identity

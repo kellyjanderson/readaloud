@@ -72,7 +72,7 @@ class _ReadAloudScreenState extends State<ReadAloudScreen> {
       call,
     ) async {
       if (call.method == 'shutdown') {
-        await _controller.characterAnalysis.shutdown();
+        await _controller.shutdownChapterAnalysis();
       }
     });
     super.initState();
@@ -242,15 +242,20 @@ class _ReadAloudScreenState extends State<ReadAloudScreen> {
     }
     if (widget.initialInputPaths.isNotEmpty) {
       await _controller.importFilePaths(widget.initialInputPaths);
+    } else {
+      await WidgetsBinding.instance.endOfFrame;
+      if (!mounted || _intakeIntent != 0) {
+        return;
+      }
+      await _controller.restoreLastOpenedDocument();
+    }
+    // The idle sample does not justify warming a synthesis model. Let Play
+    // demand it if the user chooses the sample before opening another file.
+    if (mounted &&
+        _intakeIntent == 0 &&
+        _controller.document.type != ReaderDocumentType.sample) {
       await _controller.completeInitialIntake();
-      return;
     }
-    await WidgetsBinding.instance.endOfFrame;
-    if (!mounted || _intakeIntent != 0) {
-      return;
-    }
-    await _controller.restoreLastOpenedDocument();
-    await _controller.completeInitialIntake();
   }
 
   bool _usesDesktopNativeMenus() {
@@ -705,6 +710,7 @@ class _ReadAloudScreenState extends State<ReadAloudScreen> {
                       const SizedBox(height: 16),
                       ModernBookNlpSettings(
                         analysis: _controller.characterAnalysis,
+                        setEnabled: _controller.setChapterAnalysisEnabled,
                       ),
                       const SizedBox(height: 12),
                       SizedBox(
@@ -725,6 +731,20 @@ class _ReadAloudScreenState extends State<ReadAloudScreen> {
                                     '${_controller.startupError ?? progress?.message ?? ''}'
                                     '${_controller.engineSession.active == null && _controller.engineSession.lastWorking != null ? ' Last working: ${_ttsEngineLabel(_controller.engineSession.lastWorking!.engineId)} (reload required).' : ''}',
                                   ),
+                                  if (_controller.engineSession.phase ==
+                                      EngineSessionPhase.deferred) ...[
+                                    const Text(
+                                      'Speech model is not loaded yet. '
+                                      'Saved audio can play without it.',
+                                    ),
+                                    TextButton(
+                                      onPressed:
+                                          _controller.retryInitialization,
+                                      child: const Text(
+                                        'Load selected speech engine',
+                                      ),
+                                    ),
+                                  ],
                                   if (progress != null &&
                                       _controller.startupError == null)
                                     MeasuredProgress(
@@ -1345,8 +1365,8 @@ class _ReadAloudScreenState extends State<ReadAloudScreen> {
               isCharacterModeEnabled: _controller.isMultiVoiceEnabled,
               voiceLibrary: _controller.voiceLibrary,
               availableVoices: _controller.voices,
-              characterCastRegistry: _controller.characterCastRegistry,
-              isCastDiscoveryComplete: _controller.isPreparationComplete,
+              characterCastRegistry: _controller.voiceCastRegistry,
+              isCastDiscoveryComplete: _controller.isVoiceCastComplete,
               castVoiceAssignments: _controller.castVoiceAssignments,
               selectedVoiceId: _controller.selectedVoice?.id,
               assignmentState: _controller.voiceAssignmentState,
