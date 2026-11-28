@@ -360,7 +360,8 @@ shortcut requires twenty playable seconds, or a ready following chunk;
 Qwen and MOSS start with their first validated chunk. At the five-second MLX
 warmup deadline, already validated audio can start rather than failing solely
 because the target lead was not reached. Cancellation and stale-result checks
-continue to apply. Startup acceptance uses the goal and hard limits in the [product definition](../project/product-definition.md).
+continue to apply. Release timing measurements and thresholds are optional
+through the native Dart speech migration. [Release scope](https://github.com/kellyjanderson/readaloud/issues/122#issuecomment-7242850979)
 
 For a sustained native check, set `READALOUD_SMOKE_DOCUMENT_PATH` to a local text
 file, `READALOUD_SMOKE_PLAY_SECONDS=45`, and

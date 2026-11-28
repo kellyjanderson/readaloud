@@ -4,7 +4,7 @@ Start with [AGENTS.md](../AGENTS.md) and [directed work](../docs/project-managem
 
 - [Architecture](architecture/README.md): current components, source/tests and limitations.
 - [Versioned interim designs](interim/README.md): drafts and published design revisions with explicit reconciliation and retirement rules.
-- [Product expectations](product-definition.md): two-second launch-to-speech goal including startup, five-second reusable-book and ten-second first-load hard limits excluding separately measured ordinary startup, responsive dynamic reading, honest progress and reusable voice-directed `.radoc`; requirements are distinct from current conformance.
+- [Product expectations](product-definition.md) cover functional document loading, optional timing diagnostics through the native speech migration, responsive dynamic reading, honest progress and reusable voice-directed `.radoc`.
 - [GitHub planning and orchestration](../docs/project-management.md): active designs, native sub-issues and dependency graph.
 - [Human documentation](../docs/README.md): development and maintenance.
 - [Legacy contracts](specifications/README.md): retained children with direct architecture ownership; no new spec-tree workflow.

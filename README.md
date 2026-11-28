@@ -9,10 +9,10 @@ see [MLX TTS engine setup](docs/mlx-tts-engines.md).
 
 These are product requirements, not claims that the current build meets them:
 
-- **Startup and loading:** with a document available and Play requested promptly, aim for smooth speech within two seconds of opening the app. App startup is reported separately and excluded from the brick-wall times: five seconds for a reusable `.radoc` load and ten seconds for a first load requiring preparation or synthesis, regardless of document size. Measure those hard limits from document loading after normal app startup; include all preparation and synthesis needed for that load.
+- **Document loading.** Verify that first loads and reusable `.radoc` books reach speech through normal use. Startup, load, and input timing measurements are optional until the native Dart speech bindings and required runtime migration are complete. [Release scope](https://github.com/kellyjanderson/readaloud/issues/122#issuecomment-7242850979)
 - **Always responsive:** controls and the reading surface remain responsive during every background operation. Pending playback remains cancellable; obsolete work must never start unexpected speech.
 - **Everything about reading is dynamic:** acquisition, parsing, normalization, display/position mapping, analysis, pronunciation and delivery planning, voice binding, synthesis, buffering and persistence advance incrementally as needed. Whole-document completion must not gate first speech. Character discovery is one example of this rule, not its scope.
-- **Truthful progress:** operations exceeding one or two seconds show dynamic progress based on actual completed work, with honest totals, stages and waiting/failure states. No fabricated percentages or 100% while the operation still blocks readiness.
+- **Truthful progress:** operations that keep the user waiting show dynamic progress based on actual completed work, with honest totals, stages and waiting/failure states. No fabricated percentages or 100% while the operation still blocks readiness.
 - **Reusable, directed `.radoc`:** automatically persist processed input for second-run reuse, preserve inflection and other speech-direction annotations, and support the long-term goal of publishing books with voice direction.
 
 The [product definition](project/product-definition.md) defines these standing expectations. [Issue #83](https://github.com/kellyjanderson/readaloud/issues/83) records source findings, implementation gaps and required acceptance evidence. Current architecture documents implemented behavior separately.
