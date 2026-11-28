@@ -11,8 +11,10 @@ applied to [R12 character contract and consolidated delivery](r12/README.md).
 [R10](r10/README.md) retains the ten original ACD designs. R12 explicitly identifies
 the character ownership and sequencing decisions it supersedes.
 
-[Document-to-speakers R2](document-to-speakers-r2/README.md) supersedes the
-startup-timing and physical M3 requirements in the release work orders.
+[Document-to-speakers R3](document-to-speakers-r3/README.md) makes timing
+optional through the native bindings migration and includes the reader text
+jump in this release. [R2](document-to-speakers-r2/README.md) retains its
+physical M3 scope decision.
 
 ## Authority and revision lifecycle
 

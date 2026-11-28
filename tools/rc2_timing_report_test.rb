@@ -47,17 +47,18 @@ class Rc2TimingReportTest < Minitest::Test
     assert_equal 'fail', Rc2TimingReport.evaluate(input)[:verdict]
   end
 
-  def test_invalid_attempts_remain_visible_and_do_not_count_toward_ten
+  def test_invalid_attempts_remain_visible_and_one_valid_sample_is_enough
     input = receipt
+    trials(input).replace(trials(input).first(2))
     trials(input).first.merge!('valid' => false, 'invalid_reason' => 'missing input')
     result = Rc2TimingReport.evaluate(input)
-    assert_equal 'fail', result[:verdict]
+    assert_equal 'pass', result[:verdict]
     assert_equal 'invalid', result[:cases].first[:trials].first[:verdict]
-    trials(input) << trials(input).last.merge('id' => 'replacement')
-    assert_equal 'pass', Rc2TimingReport.evaluate(input)[:verdict]
+    trials(input).pop
+    assert_equal 'fail', Rc2TimingReport.evaluate(input)[:verdict]
   end
 
-  def test_out_of_order_clock_ui_stall_and_missing_environment_fail
+  def test_out_of_order_clock_invalid_input_duration_and_missing_environment_fail
     %w[clock_domain environment].each do |key|
       input = receipt
       trials(input).first.delete(key)
@@ -67,17 +68,20 @@ class Rc2TimingReportTest < Minitest::Test
     trials(input).first['play_us'] = 1
     assert_equal 'fail', Rc2TimingReport.evaluate(input)[:verdict]
     input = receipt
-    trials(input).first['max_main_stall_us'] = 100_001
+    trials(input).first['max_main_stall_us'] = -1
     assert_equal 'fail', Rc2TimingReport.evaluate(input)[:verdict]
   end
 
-  def test_exact_limits_pass_and_document_intake_is_measured_separately
+  def test_input_timing_is_optional_and_has_no_cutoff
     input = receipt
-    trials(input).first.merge!('document_open_us' => 50_000, 'audible_us' => 2_001_000,
-                              'input_ack_us' => 100_000, 'max_main_stall_us' => 100_000)
+    trials(input).first.merge!('input_ack_us' => 500_000, 'max_main_stall_us' => 800_000)
+    trials(input).last.delete('input_ack_us')
+    trials(input).last.delete('max_main_stall_us')
     result = Rc2TimingReport.evaluate(input)
     assert_equal 'pass', result[:verdict]
-    assert_equal [1951.0], result[:cases].first[:document_open_to_audible][:samples_ms]
+    assert_equal({'input_ack_us' => 500_000, 'max_main_stall_us' => 800_000},
+                 result[:cases].first[:trials].first[:input_durations_us])
+    assert_empty result[:cases].first[:trials].last[:input_durations_us]
   end
 
   def test_empty_matrix_and_non_native_debug_build_fail
@@ -104,22 +108,23 @@ class Rc2TimingReportTest < Minitest::Test
     assert_equal 'fail', Rc2TimingReport.evaluate(input)[:verdict]
   end
 
-  def test_post_startup_limits_follow_load_class_and_keep_the_worst_trial
+  def test_slow_document_loads_are_reported_without_a_timing_failure
     input = receipt
     input['cases'].first.merge!('scenario' => 'document-open', 'condition' => 'radoc')
     trials(input).each do |trial|
       trial.merge!('document_open_us' => 20_000_000, 'play_us' => 20_100_000,
-                   'first_pcm_us' => 20_500_000, 'audible_us' => 25_000_000)
+                   'first_pcm_us' => 20_500_000, 'audible_us' => 60_000_000)
     end
-    assert_equal 'pass', Rc2TimingReport.evaluate(input)[:verdict]
-    trials(input).last['audible_us'] = 25_000_001
-    assert_equal 'fail', Rc2TimingReport.evaluate(input)[:verdict]
+    reusable = Rc2TimingReport.evaluate(input)
+    assert_equal 'pass', reusable[:verdict]
+    assert_equal 'reusable', reusable[:cases].first[:load_class]
+    assert_equal 40_000.0, reusable[:cases].first[:document_open_to_audible][:max_ms]
 
     input['cases'].first['load_class'] = 'first-load'
-    trials(input).last['audible_us'] = 30_000_000
-    assert_equal 'pass', Rc2TimingReport.evaluate(input)[:verdict]
-    trials(input).last['audible_us'] += 1
-    assert_equal 'fail', Rc2TimingReport.evaluate(input)[:verdict]
+    first_load = Rc2TimingReport.evaluate(input)
+    assert_equal 'pass', first_load[:verdict]
+    assert_equal 'first-load', first_load[:cases].first[:load_class]
+    assert_equal 40_000.0, first_load[:cases].first[:document_open_to_audible][:max_ms]
   end
 
   def test_prefetching_pcm_before_play_is_allowed_but_audio_before_play_fails

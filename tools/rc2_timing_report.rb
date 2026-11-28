@@ -5,8 +5,8 @@
 # fixture_sha256 and trials. A document-open case can specify load_class
 # (first-load/reusable). Older receipts use reusable for condition=radoc and
 # first-load otherwise. Explicitly mark partial books needing work as first-load.
-# Launch samples are diagnostic. Each trial has id, valid (bool),
-# monotonic microsecond events, input_ack_us, max_main_stall_us and output_evidence
+# All timing samples are optional diagnostics for release qualification. In a receipt, each trial has id, valid (bool),
+# monotonic microsecond events, optional input_ack_us and max_main_stall_us, and output_evidence
 # {path, sha256, route, basis: "recorded-output"}. Events are launch_us,
 # first_interactive_us, play_us, first_pcm_us, audible_us. For intake after launch,
 # also supply document_open_us. first_pcm_us/player callbacks are NOT audible_us.
@@ -19,8 +19,7 @@ require 'json'
 
 module Rc2TimingReport
   EVENTS = %w[launch_us first_interactive_us play_us first_pcm_us audible_us].freeze
-  LOAD_LIMIT_US = {'first-load' => 10_000_000, 'reusable' => 5_000_000}.freeze
-  UI_LIMIT_US = 100_000
+  INPUT_DURATIONS = %w[input_ack_us max_main_stall_us].freeze
   SHA256 = /\A[0-9a-f]{64}\z/
 
   def self.percentiles(values)
@@ -53,11 +52,10 @@ module Rc2TimingReport
       scenario = record.fetch('scenario', 'launch')
       case_errors << 'scenario must be launch/document-open' unless %w[launch document-open].include?(scenario)
       load_class = record.fetch('load_class') { record['condition'] == 'radoc' ? 'reusable' : 'first-load' }
-      load_limit = LOAD_LIMIT_US[load_class]
-      case_errors << 'load_class must be first-load/reusable' if scenario == 'document-open' && load_limit.nil?
+      case_errors << 'load_class must be first-load/reusable' if scenario == 'document-open' && !%w[first-load reusable].include?(load_class)
       case_errors << 'fixture_sha256 invalid' unless SHA256.match?(record['fixture_sha256'].to_s)
       trials = record.fetch('trials', [])
-      case_errors << 'at least ten valid trials required' if trials.count { |t| t['valid'] == true } < 10
+      case_errors << 'no valid timing samples supplied' unless trials.any? { |trial| trial['valid'] == true }
       case_errors << 'duplicate trial IDs' unless trials.map { |t| t['id'] }.uniq.length == trials.length
       samples = []
       open_samples = []
@@ -65,7 +63,7 @@ module Rc2TimingReport
         problems = []
         problems << 'trial id missing' if trial['id'].to_s.empty?
         if trial['valid'] != true
-          # Retain invalid attempts; the runner must explain them and add trials.
+          # Retain invalid attempts with the reason the runner excluded them.
           problems << 'invalid attempt needs a recorded reason' if trial['invalid_reason'].to_s.empty?
           next({id: trial['id'], verdict: problems.empty? ? 'invalid' : 'incomplete', errors: problems,
                 invalid_reason: trial['invalid_reason']})
@@ -88,18 +86,13 @@ module Rc2TimingReport
               problems << 'document_open_us invalid'
             else
               open_samples << trial['audible_us'] - opened
-              if scenario == 'document-open' && load_limit && open_samples.last > load_limit
-                problems << "document-open-to-audible exceeds #{load_limit / 1000} ms for #{load_class}"
-              end
             end
           end
         end
-        %w[input_ack_us max_main_stall_us].each do |key|
-          duration = trial[key]
-          if !duration.is_a?(Numeric) || !duration.finite? || duration < 0
-            problems << "#{key} missing/invalid"
-          elsif duration > UI_LIMIT_US
-            problems << "#{key} exceeds 100 ms"
+        input_durations = trial.slice(*INPUT_DURATIONS)
+        input_durations.each do |key, duration|
+          unless duration.is_a?(Numeric) && duration.finite? && duration >= 0
+            problems << "#{key} invalid"
           end
         end
         evidence = trial.fetch('output_evidence', {})
@@ -108,6 +101,7 @@ module Rc2TimingReport
           %w[path route clock_mapping onset_method].all? { |key| !evidence[key].to_s.empty? }
         problems << 'environment/contention description missing' if trial['environment'].to_s.empty?
         {id: trial['id'], verdict: problems.empty? ? 'pass' : 'fail', errors: problems,
+         input_durations_us: input_durations,
          events_us: trial.select { |key, _| EVENTS.include?(key) || key == 'document_open_us' }}
       end
       case_errors << 'one or more trials failed or are incomplete' if trial_results.any? { |r| %w[fail incomplete].include?(r[:verdict]) }
@@ -120,9 +114,9 @@ module Rc2TimingReport
     errors << 'one or more cases failed' if results.any? { |c| c[:verdict] != 'pass' }
     {schema: 'readaloud-rc2-timing-report-v1', verdict: errors.empty? ? 'pass' : 'fail',
      errors: errors, candidate: candidate, cases: results,
-     limits: ['Launch-to-audible duration is reported without a timing threshold.',
+     limits: ['Timing samples are optional diagnostics and carry no elapsed-time acceptance thresholds.',
               'Receipt validation does not prove acoustic onset or capture accuracy.',
-              'A passing supplied case set does not prove the full #83 fixture/condition matrix.',
+              'A passing verdict validates the supplied receipt and does not qualify the release.',
               'Continuity, progress, cancel/stale work and UI interactions need separate evidence.']}
   end
 end
