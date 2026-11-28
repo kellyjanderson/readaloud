@@ -43,6 +43,11 @@ The [assignment295 prefix](https://github.com/kellyjanderson/readaloud/issues/53
 
 ## Seek from reading text
 
+A desktop secondary-button press opens the reader menu at the pointer on button down.
+The selection region continues to own primary drag selection and touch gestures.
+Copy uses the current selection when available. Jump resolves the pressed word
+independently of that selection.
+
 The reading text context menu uses the rendered glyph position, the display
 block and the prepared speech map to resolve a word occurrence. The viewport
 passes its current immutable range to the main-isolate reader controller, which
