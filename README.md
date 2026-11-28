@@ -9,10 +9,10 @@ see [MLX TTS engine setup](docs/mlx-tts-engines.md).
 
 These are product requirements, not claims that the current build meets them:
 
-- **Startup and loading.** With a document available and Play requested promptly, aim for smooth speech within two seconds of opening the app. Report normal app startup separately. From a document-load request after startup, the hard limits are five seconds for a reusable `.radoc` and ten seconds for a first load requiring preparation or synthesis. The clock includes all work triggered by that load through first speech, regardless of document size.
+- **Document loading.** Verify that first loads and reusable `.radoc` books reach speech through normal use. Startup, load, and input timing measurements are optional until the native Dart speech bindings and required runtime migration are complete. [Release scope](https://github.com/kellyjanderson/readaloud/issues/122#issuecomment-7242850979)
 - **Always responsive:** controls and the reading surface remain responsive during every background operation. Pending playback remains cancellable; obsolete work must never start unexpected speech.
 - **Everything about reading is dynamic:** acquisition, parsing, normalization, display/position mapping, analysis, pronunciation and delivery planning, voice binding, synthesis, buffering and persistence advance incrementally as needed. Whole-document completion must not gate first speech. Character discovery is one example of this rule, not its scope.
-- **Truthful progress:** operations exceeding one or two seconds show dynamic progress based on actual completed work, with honest totals, stages and waiting/failure states. No fabricated percentages or 100% while the operation still blocks readiness.
+- **Truthful progress:** operations that keep the user waiting show dynamic progress based on actual completed work, with honest totals, stages and waiting/failure states. No fabricated percentages or 100% while the operation still blocks readiness.
 - **Reusable, directed `.radoc`:** automatically persist processed input for second-run reuse, preserve inflection and other speech-direction annotations, and support the long-term goal of publishing books with voice direction.
 
 The [product definition](project/product-definition.md) defines these standing expectations. [Issue #83](https://github.com/kellyjanderson/readaloud/issues/83) records source findings, implementation gaps and required acceptance evidence. Current architecture documents implemented behavior separately.
@@ -21,7 +21,7 @@ The [product definition](project/product-definition.md) defines these standing e
 
 macOS on Apple Silicon is the current functional target. Other Flutter platform folders are retained but are not qualified. The cleanup baseline consolidates the RC2 reader, local MLX engines, full-document display and the visual acceptance runner. It is a development checkpoint, not a claim that all reading-experience requirements pass.
 
-Speaker attribution is heuristic. Current architecture records implementation and evidence limits. Sustained audio continuity, launch timing and human acceptance remain tracked in [RC2 qualification](https://github.com/kellyjanderson/readaloud/issues/91). [Drama 3 integration](https://github.com/kellyjanderson/readaloud/issues/111) adds application-owned model downloads, native-rate audio, 43 reference voice choices and live engine replacement after the cleanup tag. Real Drama audio qualification remains pending the model download; the cleanup tag contains the preserved earlier baseline.
+Speaker attribution is heuristic. Current architecture records implementation and evidence limits. Sustained audio continuity and human acceptance remain tracked in [RC2 qualification](https://github.com/kellyjanderson/readaloud/issues/91). [Drama 3 integration](https://github.com/kellyjanderson/readaloud/issues/111) adds application-owned model downloads, native-rate audio, 43 reference voice choices and live engine replacement after the cleanup tag. Real Drama audio qualification remains pending the model download; the cleanup tag contains the preserved earlier baseline.
 
 ## Features
 

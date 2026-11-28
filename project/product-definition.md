@@ -1,13 +1,11 @@
 # Read Aloud Product Definition
 
-Last updated: October 25, 2026
+Last updated: November 28, 2026
 Status: Standing product requirements; current implementation does not yet meet all requirements
 
 ## Mandatory Reading Experience
 
-With the intended document available and Play requested promptly, the launch-to-speech **goal is two seconds** from opening the app to smooth, uninterrupted speech. Report normal app startup separately. The post-startup hard limits are **five seconds for a reusable `.radoc` load** and **ten seconds for a first load requiring preparation or synthesis**, regardless of document size. A `.radoc` that requires new preparation or synthesis before first speech uses the first-load limit. [R25 timing decision](https://github.com/kellyjanderson/readaloud/issues/110#issuecomment-6791030471)
-
-Record app launch, startup completion, document Open, Play and emitted speech independently. Measure load acceptance from an explicit Open after normal startup through captured speech, including all acquisition, preparation, resource setup and synthesis triggered by that load. Classify document reuse separately from cold or warm app process state. Request Play promptly after the first target content is available. Preserve launch-to-speech as a separate diagnostic, and report user delay, missing assets and access failures with the measured result.
+Exercise first loads requiring preparation or synthesis and reusable `.radoc` books through normal playback. Through the native Dart speech binding and runtime migration, timing measurements are optional and carry no elapsed-time acceptance thresholds. When collecting diagnostics, record startup, Open, Play and captured speech separately and classify the work required by the load. [Release scope](https://github.com/kellyjanderson/readaloud/issues/122#issuecomment-7242850979) · [Post-migration criteria](https://github.com/kellyjanderson/readaloud/issues/207)
 
 The interface must always feel responsive: scrolling, menus, voice selection, pause/cancel and document replacement must remain usable during preparation, inference, persistence and export. A pending Play must be visible and cancellable immediately at the intent level even if native work takes longer to drain. Old requests must never start unexpected speech. Smooth speech means sustained playback without starvation, missing or duplicated words, or unintended replay; authored pauses are preserved.
 
@@ -15,7 +13,7 @@ The interface must always feel responsive: scrolling, menus, voice selection, pa
 
 Characters and other derived knowledge evolve as content is encountered. Keep stable content identities and positions, provenance and uncertainty; retain explicit user choices when new evidence arrives. Late discoveries must not silently rewrite already-spoken material or override newer playback intent. A jump prioritizes the new position rather than waiting for all preceding background work.
 
-Every operation exceeding one or two seconds must show a dynamic progress bar driven by actual completed work. Show the operation/stage, completed units and honest totals; disclose unknown or expanding totals. Distinguish work, waiting, stalled/failed and completed states. Do not invent percentages, leave the only feedback motionless without explanation, or show 100% while required downstream work is still pending. The UI must remain responsive, and the post-startup load limits still apply.
+Every operation that keeps the user waiting must show a dynamic progress bar driven by actual completed work. Show the operation/stage, completed units and honest totals; disclose unknown or expanding totals. Distinguish work, waiting, stalled/failed and completed states. Do not invent percentages, leave the only feedback motionless without explanation, or show 100% while required downstream work is still pending. The UI must remain responsive.
 
 These are user requirements, not proof of present capability. The source-linked [issue #83 report](https://github.com/kellyjanderson/readaloud/issues/83) owns active findings and acceptance work. Current architecture remains the authority for implemented behavior. Current-release scope remains with its existing coordinator.
 
