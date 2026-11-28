@@ -62,6 +62,25 @@ ordered voices within a scene. Quantized Fish sends separate exact-range turns.
 Compatible portable audio still uses the audio-book player's existing replay
 path. New or missing speech enters the planner.
 
+For a partially rendered Fish book whose selected engine can render the
+missing scene, the reader inspects up to eight upcoming scene positions in
+manifest order and prepares one missing scene at a time. If the gap is already
+in that window at Play, the reader waits for the repair before starting the
+saved prefix. As playback advances, lookahead can prepare a later gap while
+saved audio is playing. The prepared scene uses the same bounded render and
+publication owner as on-demand synthesis. It enters playback as committed
+audio, with normal source, voice and boundary checks. Complete saved coverage
+requires neither the analysis provider nor the speech model. A required engine
+handoff still waits for the old player's consumption and drain.
+
+The main-isolate playback intent owns lookahead and its one-scene progress.
+A pause, seek, newer intent, or higher-priority missing scene cancels the
+pending admission and fences late results. The document revision continues
+to own shared chapter analysis. If lookahead fails, the saved prefix can play
+and the original error is surfaced at the missing scene. Continuous output
+still depends on the upcoming audio being ready when the player needs it.
+[Partial-book continuity issue #213](https://github.com/kellyjanderson/readaloud/issues/213)
+
 The startup conflict, emitted audio and listening acceptance remain tracked in
 [R1 #158](https://github.com/kellyjanderson/readaloud/issues/158).
 
