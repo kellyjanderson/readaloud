@@ -29,7 +29,7 @@ migrate_working_dir/
 .dart_tool/
 .flutter-plugins-dependencies
 .flutter-sdk/
-.readaloud-tools/
+.readaloud-tools
 .pub-cache/
 .pub/
 /build/
@@ -62,4 +62,4 @@ app.*.map.json
 /android/app/release
 
 # Isolated optional NLP evaluation dependencies
-/.venv/
+/.venv

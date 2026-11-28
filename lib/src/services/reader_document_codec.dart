@@ -1,3 +1,4 @@
+import 'document_analysis_record.dart';
 import 'dart:convert';
 import 'legacy_pronunciation_context.dart';
 import 'dart:typed_data';
@@ -76,6 +77,7 @@ ReaderDocument _decodeReaderDocument(Map<String, dynamic> m) {
           'radoc-v1',
           'radoc-v2',
           'radoc-v3',
+          'radoc-v4',
         ].contains(m['formatVersion'])) {
       throw const FormatException('Unsupported radoc schema');
     }
@@ -241,7 +243,45 @@ ReaderDocument _decodeReaderDocument(Map<String, dynamic> m) {
         );
       }).toList(),
     );
+    final records = (m['analysisRecords'] as List? ?? const [])
+        .map(
+          (row) => DocumentAnalysisRecord.fromJson(
+            Map<String, dynamic>.from(row as Map),
+          ),
+        )
+        .toList();
+    final bookText = speech.segments.map((s) => s.normalizedText).join('\n');
+    final seenRecords = <String>{};
+    final paragraphText = StringBuffer();
+    String? priorBlock;
+    for (final segment in speech.segments) {
+      if (paragraphText.isNotEmpty) {
+        paragraphText.write(priorBlock == segment.blockId ? ' ' : '\n\n');
+      }
+      paragraphText.write(segment.normalizedText);
+      priorBlock = segment.blockId;
+    }
+    final paragraphSource = paragraphText.toString();
+    final flattenedChapterSource = paragraphSource.replaceAll(
+      RegExp(r'\s+'),
+      ' ',
+    );
+    for (final record in records) {
+      final sourceContainsRecord = switch (record.windowPolicy) {
+        'chapter-context-v1' => flattenedChapterSource.contains(
+          record.text.replaceAll(RegExp(r'\s+'), ' '),
+        ),
+        'paragraph-context-v2' => paragraphSource.contains(record.text),
+        _ => bookText.contains(record.text),
+      };
+      if (!sourceContainsRecord || !seenRecords.add(record.key)) {
+        throw const FormatException(
+          'Analysis window is not part of this book or is duplicated',
+        );
+      }
+    }
     final result = ReaderDocument.restored(
+      analysisRecords: records,
       title: m['title'],
       type: _enum(ReaderDocumentType.values, m['documentType']),
       displayHtml: m['displayHtml'],
