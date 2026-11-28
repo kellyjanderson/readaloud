@@ -13,6 +13,7 @@ class DocumentAnalysisRecord {
     this.modelIdentity,
     this.adapterVersion,
     this.outputJson,
+    this.windowPolicy,
   ) : key = digest(
         jsonEncode([
           sourceRevision,
@@ -31,7 +32,12 @@ class DocumentAnalysisRecord {
       adapterVersion,
       outputJson;
   static const adapter = modernBookNlpAdapterVersion;
-  static const windowPolicy = 'normalized-segments-newline-v1';
+  final String windowPolicy;
+  static const supportedPolicies = {
+    'normalized-segments-newline-v1',
+    'paragraph-context-v2',
+    'chapter-context-v1',
+  };
   static String digest(String value) =>
       sha256.convert(utf8.encode(value)).toString();
   static String requestKey(ModernBookNlpRequest request) => digest(
@@ -41,7 +47,16 @@ class DocumentAnalysisRecord {
       modernBookNlpRevision,
       modernBookNlpModelIdentity,
       adapter,
-      windowPolicy,
+      request.windowPolicy,
+    ]),
+  );
+  static String contextKey(ModernBookNlpRequest request) => digest(
+    jsonEncode([
+      request.text,
+      modernBookNlpRevision,
+      modernBookNlpModelIdentity,
+      adapter,
+      request.windowPolicy,
     ]),
   );
   bool get reusable =>
@@ -76,7 +91,7 @@ class DocumentAnalysisRecord {
       'sourceRevision': request.sourceRevision,
       'text': request.text,
       'textSha256': digest(request.text),
-      'windowPolicy': windowPolicy,
+      'windowPolicy': request.windowPolicy,
       'providerId': 'modernbooknlp-joint',
       'providerVersion': output['providerVersion'],
       'modelIdentity': output['modelIdentity'],
@@ -103,7 +118,7 @@ class DocumentAnalysisRecord {
 
   factory DocumentAnalysisRecord._decode(Map<String, dynamic> value) {
     if (value['schema'] != 1 ||
-        value['windowPolicy'] != windowPolicy ||
+        !supportedPolicies.contains(value['windowPolicy']) ||
         value['providerId'] != 'modernbooknlp-joint') {
       throw const FormatException('Unsupported saved analysis schema');
     }
@@ -148,6 +163,7 @@ class DocumentAnalysisRecord {
       value['modelIdentity'],
       value['adapterVersion'],
       encoded,
+      value['windowPolicy'],
     );
   }
 
@@ -168,19 +184,33 @@ class DocumentAnalysisRecord {
     ModernBookNlpRequest request,
   ) => Isolate.run(() => forRequest(request));
 
+  Future<Map<String, dynamic>> restoreForEditedContext(
+    ModernBookNlpRequest request,
+  ) => Isolate.run(() {
+    if (request.windowPolicy != 'chapter-context-v1' ||
+        windowPolicy != request.windowPolicy ||
+        !reusable ||
+        text != request.text) {
+      throw const FormatException('Stale saved chapter context');
+    }
+    return {..._outputFor(request), 'reusedEditedContext': true};
+  });
+
   Map<String, dynamic> forRequest(ModernBookNlpRequest request) {
     if (!reusable || key != requestKey(request)) {
       throw const FormatException('Stale saved analysis');
     }
-    return {
-      ...request.toJson(),
-      'ok': true,
-      'providerId': 'modernbooknlp-joint',
-      'providerVersion': providerVersion,
-      'modelIdentity': modelIdentity,
-      'adapterVersion': adapterVersion,
-      ...jsonDecode(outputJson) as Map<String, dynamic>,
-      'restoredFromBook': true,
-    };
+    return _outputFor(request);
   }
+
+  Map<String, dynamic> _outputFor(ModernBookNlpRequest request) => {
+    ...request.toJson(),
+    'ok': true,
+    'providerId': 'modernbooknlp-joint',
+    'providerVersion': providerVersion,
+    'modelIdentity': modelIdentity,
+    'adapterVersion': adapterVersion,
+    ...jsonDecode(outputJson) as Map<String, dynamic>,
+    'restoredFromBook': true,
+  };
 }

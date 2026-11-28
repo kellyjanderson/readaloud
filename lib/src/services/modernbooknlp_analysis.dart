@@ -6,11 +6,47 @@ import 'document_analysis_repository.dart';
 
 /// Main-isolate owner of opt-in diagnostic refinement. One active window plus
 /// one replaceable demand, with no playback/preparation dependency or voice edits.
+typedef ModernBookNlpRuntimeFactory =
+    Future<ModernBookNlpProvider> Function({
+      required Future<void> cancelled,
+      required String consumerRevision,
+      required void Function(Map<String, dynamic>) onProgress,
+    });
+
 class ModernBookNlpAnalysis extends ChangeNotifier {
-  ModernBookNlpAnalysis(this.createProvider);
-  final Future<ModernBookNlpProvider> Function() createProvider;
+  ModernBookNlpAnalysis(Future<ModernBookNlpProvider> Function() createProvider)
+    : createProvider =
+          (({
+            required cancelled,
+            required consumerRevision,
+            required onProgress,
+          }) => createProvider());
+  ModernBookNlpAnalysis.withRuntime(this.createProvider);
+  final ModernBookNlpRuntimeFactory createProvider;
+  Completer<void>? _creating;
+  void _cancelCreation() {
+    final creating = _creating;
+    if (creating != null && !creating.isCompleted) creating.complete();
+  }
+
+  /// Runs inside this same bounded work lifetime, after durable publication.
+  /// The consumer must recheck current() after its off-isolate projection.
+  Future<void> Function(
+    ModernBookNlpRequest,
+    Map<String, dynamic>,
+    bool Function(),
+  )?
+  onResult;
   ModernBookNlpProvider? _provider;
   DocumentAnalysisRepository? repository;
+
+  /// Optional lazy portable-book lookup, owned by this existing one-window
+  /// consumer. It must honor the supplied window revision before publication.
+  Future<DocumentAnalysisRecord?> Function(
+    ModernBookNlpRequest request,
+    bool Function() isCurrent,
+  )?
+  loadBookRecord;
   final Map<String, DocumentAnalysisRecord> _embedded = {};
   bool restoredFromBook = false;
   void restoreRecords(List<DocumentAnalysisRecord> records) {
@@ -22,7 +58,8 @@ class ModernBookNlpAnalysis extends ChangeNotifier {
 
   ModernBookNlpRequest? _pending, _desired, _active;
   Future<void>? _work;
-  bool enabled = false, ready = false, _closed = false, _analyzing = false;
+  bool enabled = false, ready = false, _closed = false;
+  bool prepareWhenIdle = true;
   int _windowEpoch = 0, _session = 0, completedWindows = 0;
   String? error;
   Map<String, dynamic>? progress, result;
@@ -41,6 +78,7 @@ class ModernBookNlpAnalysis extends ChangeNotifier {
         (_pending != null && _key(request) == _key(_pending!))) {
       return;
     }
+    if (_active != null && _key(_active!) != _key(request)) _cancelCreation();
     _pending = request;
     _kick();
   }
@@ -50,11 +88,17 @@ class ModernBookNlpAnalysis extends ChangeNotifier {
     enabled = true;
     error = null;
     _pending = _desired;
+    if (!prepareWhenIdle && _pending == null) notifyListeners();
     _kick();
   }
 
   void _kick() {
-    if (_work != null || !enabled || _closed) return;
+    if (_work != null ||
+        !enabled ||
+        _closed ||
+        (!prepareWhenIdle && _pending == null)) {
+      return;
+    }
     _work = _run().whenComplete(() {
       _work = null;
       if (!_closed) notifyListeners();
@@ -64,7 +108,6 @@ class ModernBookNlpAnalysis extends ChangeNotifier {
   }
 
   Future<void> _prepare(bool Function() current) async {
-    _provider ??= await createProvider();
     if (!current()) return;
     if (ready) return;
     progress = {
@@ -73,6 +116,31 @@ class ModernBookNlpAnalysis extends ChangeNotifier {
       'total': null,
     };
     notifyListeners();
+    if (!current()) return;
+    if (_provider == null) {
+      final creating = _creating = Completer<void>();
+      try {
+        final provider = await createProvider(
+          cancelled: creating.future,
+          consumerRevision:
+              '$_session/$_windowEpoch/${_active?.requestId ?? 'prepare'}',
+          onProgress: (p) {
+            if (current() && !creating.isCompleted) {
+              progress = p;
+              notifyListeners();
+            }
+          },
+        );
+        if (!current() || creating.isCompleted) {
+          await provider.close();
+          return;
+        }
+        _provider = provider;
+      } finally {
+        if (identical(_creating, creating)) _creating = null;
+      }
+    }
+    if (!current()) return;
     await _provider!.prepare(
       onProgress: (p) {
         if (current()) {
@@ -98,7 +166,11 @@ class ModernBookNlpAnalysis extends ChangeNotifier {
         _pending = null;
         _active = request;
         final epoch = _windowEpoch;
-        bool windowCurrent() => current() && epoch == _windowEpoch;
+        bool windowCurrent() =>
+            current() &&
+            epoch == _windowEpoch &&
+            _desired != null &&
+            _key(_desired!) == _key(request);
         try {
           DocumentAnalysisRecord? saved =
               _embedded[DocumentAnalysisRecord.requestKey(request)];
@@ -108,6 +180,8 @@ class ModernBookNlpAnalysis extends ChangeNotifier {
             'total': null,
           };
           notifyListeners();
+          saved ??= await loadBookRecord?.call(request, windowCurrent);
+          if (!windowCurrent()) continue;
           try {
             saved ??= await repository?.read(request);
           } on FormatException {
@@ -119,19 +193,25 @@ class ModernBookNlpAnalysis extends ChangeNotifier {
           if (saved != null && saved.reusable) {
             next = await saved.restoreForRequest(request);
           } else {
-            await _prepare(windowCurrent);
+            final reusable = request.windowPolicy == 'chapter-context-v1'
+                ? await repository?.readReusableContext(request)
+                : null;
             if (!windowCurrent()) continue;
-            _analyzing = true;
-            next = await _provider!.analyze(
-              request,
-              onProgress: (p) {
-                if (windowCurrent()) {
-                  progress = p;
-                  notifyListeners();
-                }
-              },
-            );
-            _analyzing = false;
+            if (reusable != null) {
+              next = await reusable.restoreForEditedContext(request);
+            } else {
+              await _prepare(windowCurrent);
+              if (!windowCurrent()) continue;
+              next = await _provider!.analyze(
+                request,
+                onProgress: (p) {
+                  if (windowCurrent()) {
+                    progress = p;
+                    notifyListeners();
+                  }
+                },
+              );
+            }
             if (!windowCurrent()) continue;
             if (repository != null) {
               progress = {
@@ -142,6 +222,9 @@ class ModernBookNlpAnalysis extends ChangeNotifier {
               notifyListeners();
               await repository!.save(request, next, isCurrent: windowCurrent);
             }
+          }
+          if (windowCurrent()) {
+            await onResult?.call(request, next, windowCurrent);
           }
           if (windowCurrent()) {
             result = next;
@@ -158,7 +241,6 @@ class ModernBookNlpAnalysis extends ChangeNotifier {
           if (windowCurrent()) rethrow;
         } finally {
           _active = null;
-          _analyzing = false;
         }
         if (current()) notifyListeners();
       }
@@ -173,13 +255,21 @@ class ModernBookNlpAnalysis extends ChangeNotifier {
   }
 
   void invalidateWindow() {
+    _cancelCreation();
     _windowEpoch++;
     _pending = _desired = null;
     _completedKey = null;
+    error = null;
+    progress = null;
     result = null;
     restoredFromBook = false;
     _embedded.clear();
-    if (_analyzing) unawaited(_provider?.cancel());
+    if (_work != null) unawaited(_provider?.cancel());
+  }
+
+  /// Chapter scheduling supplies fresh source ownership after a settings stop.
+  void clearDemand() {
+    _pending = _desired = null;
   }
 
   Future<void> stop() async {
