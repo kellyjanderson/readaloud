@@ -101,8 +101,7 @@ class _RangeDocumentSurfaceState extends State<RangeDocumentSurface> {
         }
         return false;
       },
-      child: SelectionArea(
-        contextMenuBuilder: buildReaderTextContextMenu,
+      child: ReaderSelectionArea(
         onSelectionChanged: (selection) {
           if (selection != null && reader.readingFocusState.shouldAutoFollow) {
             reader.suspendReaderFollow();
