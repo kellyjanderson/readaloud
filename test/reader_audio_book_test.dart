@@ -88,16 +88,23 @@ void main() {
     bool middleGap = false,
     bool historicalEndInsideSegment = false,
     String? publishedEngine,
+    int? savedPrefixScenes,
   }) async {
     final service = RadocAudioPackage();
     final members = <String, File>{};
     final ranges = <RadocPreparedRange>[];
     final scenes = <RadocAudioScene>[];
-    final texts = [
-      paragraphBreak ? 'Stay.\n\nClose.' : 'Stay close.',
-      'Wait here.',
-      if (middleGap) 'Keep quiet.',
-    ];
+    final texts = savedPrefixScenes == null
+        ? [
+            paragraphBreak ? 'Stay.\n\nClose.' : 'Stay close.',
+            'Wait here.',
+            if (middleGap) 'Keep quiet.',
+          ]
+        : [
+            'Stay close.',
+            ...List.filled(savedPrefixScenes - 1, 'Keep quiet.'),
+            'Wait here.',
+          ];
     for (var i = 0; i < texts.length; i++) {
       final doc = DocumentImportService().importPastedText(
         middleGap ? texts.join(' ') : texts[i],
@@ -145,6 +152,7 @@ void main() {
         );
       }
       if (i == 1 && (!secondAudio || middleGap)) continue;
+      if (i == savedPrefixScenes) continue;
       final audio = 'audio/$i.wav';
       members[audio] = await File('${temp.path}/$i.wav').writeAsBytes(_wav());
       final dependencies = <String, dynamic>{
@@ -184,7 +192,7 @@ void main() {
         documentId: 'book',
         sourceId: 'source',
         preparationComplete: true,
-        totalWords: middleGap ? 6 : 4,
+        totalWords: texts.length * 2,
         preparedRanges: ranges,
         analysisMembers: [],
         scenes: scenes,
@@ -1194,7 +1202,7 @@ void main() {
         )).path,
       ]);
       await reader.startPlayback();
-      expect(providerCalls, 0);
+      expect(providerCalls, 1);
       final prefix = player.requests.last;
       await expectLater(
         prefix.continuation!.next(prefix.rangeSequence, cancellation.future),
@@ -1202,6 +1210,113 @@ void main() {
       );
       expect(providerCalls, 1);
       expect(player.modelPreparations, 1);
+    },
+  );
+
+  test(
+    'short Fish prefix waits for one repair and keeps its original anchor',
+    () async {
+      final player = _HeldScopedBookEngine()..renderAvailable = true;
+      final reader = await fishController(player);
+      await reader.importFilePaths([
+        (await fixture(
+          secondAudio: false,
+          publishedEngine: player.engineId,
+        )).path,
+      ]);
+      final starting = reader.startPlayback();
+      try {
+        await player.started.future.timeout(const Duration(seconds: 5));
+        expect(reader.hasPendingPlaybackIntent, isTrue);
+        expect(
+          reader.preparationProgress[PreparationStage.synthesis]?.completed,
+          0,
+        );
+        expect(player.requests, isEmpty);
+        expect(player.exports, isEmpty);
+      } finally {
+        player.release.complete();
+      }
+      await starting;
+      final first = player.requests.single;
+      expect(first.startWordIndex, 0, reason: reader.statusMessage);
+      expect(player.exports, hasLength(1));
+      final cancellation = Completer<void>();
+      final repaired = (await first.continuation!.next(
+        0,
+        cancellation.future,
+      ))!;
+      expect(repaired.text, 'Wait here.');
+      expect(repaired.audioPacket, isNull);
+      expect(await repaired.continuation!.next(1, cancellation.future), isNull);
+      expect(player.exports, hasLength(1));
+    },
+  );
+
+  test(
+    'cancel during opening lookahead prevents playback and stale rendering',
+    () async {
+      final player = _HeldScopedBookEngine()..renderAvailable = true;
+      final reader = await fishController(player);
+      await reader.importFilePaths([
+        (await fixture(
+          secondAudio: false,
+          publishedEngine: player.engineId,
+        )).path,
+      ]);
+      final starting = reader.startPlayback();
+      try {
+        await player.started.future.timeout(const Duration(seconds: 5));
+        await reader.pausePlayback();
+        await starting.timeout(const Duration(seconds: 2));
+        expect(reader.hasPendingPlaybackIntent, isFalse);
+        expect(player.requests, isEmpty);
+      } finally {
+        player.release.complete();
+      }
+      await reader.startPlayback();
+      expect(player.requests.single.startWordIndex, 0);
+      expect(player.exports, hasLength(1));
+      expect(player.modelCalls, 1);
+    },
+  );
+
+  test(
+    'Fish repair comes into lookahead while a longer prefix plays',
+    () async {
+      final player = _HeldScopedBookEngine()..renderAvailable = true;
+      final reader = await fishController(player);
+      await reader.importFilePaths([
+        (await fixture(
+          publishedEngine: player.engineId,
+          savedPrefixScenes: 10,
+        )).path,
+      ]);
+      await reader.startPlayback();
+      expect(player.started.isCompleted, isFalse);
+      var request = player.requests.single;
+      final cancellation = Completer<void>();
+      try {
+        for (var i = 0; i < 2; i++) {
+          request = (await request.continuation!.next(
+            request.rangeSequence,
+            cancellation.future,
+          ))!;
+        }
+        await player.started.future.timeout(const Duration(seconds: 5));
+        expect(request.startWordIndex, 4);
+        expect(player.exports, isEmpty);
+      } finally {
+        player.release.complete();
+      }
+      while (request.endWordIndex < 22) {
+        request = (await request.continuation!.next(
+          request.rangeSequence,
+          cancellation.future,
+        ))!;
+      }
+      expect(request.text, 'Wait here.');
+      expect(player.exports, hasLength(1));
     },
   );
 
