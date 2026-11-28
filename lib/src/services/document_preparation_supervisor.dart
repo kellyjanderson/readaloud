@@ -7,6 +7,7 @@ import 'dart:typed_data';
 import 'package:crypto/crypto.dart';
 
 import '../models/document_preparation.dart';
+import '../models/reader_operation.dart';
 import '../models/document_import_exception.dart';
 import '../models/reader_document.dart';
 import 'document_import_service.dart';
@@ -58,6 +59,7 @@ class DocumentPreparationSupervisor {
     required Future<void> Function(DocumentPreparationPublication)
     onPublication,
     void Function(PreparationProgress)? onProgress,
+    void Function(CharacterDiscoveryPublication)? onCharacterDiscovery,
     Future<void> Function()? acquireSource,
     Future<void> Function()? onDrained,
   }) {
@@ -71,6 +73,7 @@ class DocumentPreparationSupervisor {
       onIdentityMigration: onIdentityMigration,
       onPublication: onPublication,
       onProgress: onProgress,
+      onCharacterDiscovery: onCharacterDiscovery,
       acquireSource: acquireSource,
       onDrained: onDrained,
     );
@@ -83,6 +86,7 @@ class DocumentPreparationSupervisor {
     Future<void> Function(DocumentIdentityMigration)? onIdentityMigration,
     Future<void> Function(DocumentPreparationPublication)? onPublication,
     void Function(PreparationProgress)? onProgress,
+    void Function(CharacterDiscoveryPublication)? onCharacterDiscovery,
     Future<void> Function()? acquireSource,
     Future<void> Function()? onDrained,
   }) {
@@ -95,6 +99,7 @@ class DocumentPreparationSupervisor {
       onDrained,
       cacheKey,
       onIdentityMigration,
+      onCharacterDiscovery,
     );
     if (_closed) {
       job.finish(DocumentPreparationOutcome.cancelled);
@@ -212,7 +217,7 @@ class DocumentPreparationSupervisor {
       if (job.acquireSource != null) await job.acquireSource!();
       if (pathRevision) await validatePath();
       if (job.result.isCompleted) return;
-      job.onProgress?.call(
+      job.report(
         const PreparationProgress(
           stage: PreparationStage.acquisition,
           state: PreparationWorkState.working,
@@ -236,6 +241,7 @@ class DocumentPreparationSupervisor {
           watchSession: request.watchSession,
           sourcePath: request.sourcePath,
           sourceRevision: request.sourceRevision,
+          alignChapterBoundaries: request.alignChapterBoundaries,
         );
       }
 
@@ -286,6 +292,7 @@ class DocumentPreparationSupervisor {
       final response = Completer<Object?>();
       final exited = Completer<void>();
       var sequence = 0;
+      var discoverySequence = 0;
       SendPort? credit;
       final subscription = port.listen((message) {
         if (message is SendPort) {
@@ -316,6 +323,21 @@ class DocumentPreparationSupervisor {
           }
           return;
         }
+        if (message is CharacterDiscoveryPublication) {
+          if (!job.result.isCompleted &&
+              _sameRequest(message.request, request) &&
+              message.sequence == sequence + 1 &&
+              message.sequence > discoverySequence) {
+            discoverySequence = message.sequence;
+            try {
+              job.onCharacterDiscovery?.call(message);
+            } catch (error) {
+              job.finish(DocumentPreparationOutcome.failed, error: '$error');
+              job.abort?.call();
+            }
+          }
+          return;
+        }
         if (message is DocumentPreparationPublication) {
           if (job.result.isCompleted ||
               !_sameRequest(message.request, request) ||
@@ -330,7 +352,7 @@ class DocumentPreparationSupervisor {
             if (checkpoint != null) {
               await checkpoint.commit(message);
               if (job.result.isCompleted) return;
-              job.onProgress?.call(
+              job.report(
                 PreparationProgress(
                   stage: PreparationStage.persistence,
                   state: PreparationWorkState.working,
@@ -391,12 +413,22 @@ class DocumentPreparationSupervisor {
           if (message.outcome == DocumentPreparationOutcome.ready &&
               checkpoint != null &&
               (acquisitionProof != null || pathRevision)) {
+            job.report(
+              PreparationProgress(
+                stage: PreparationStage.persistence,
+                state: PreparationWorkState.working,
+                completed: checkpoint.committedRangeCount,
+                total: checkpoint.committedRangeCount,
+                unit: 'ranges',
+                operationState: OperationState.finalizing,
+              ),
+            );
             await checkpoint.complete(
               receipt: acquisitionProof?.receipt,
               provisionalDocumentId: acquisitionProof?.provisionalDocumentId,
             );
             if (job.result.isCompleted) return;
-            job.onProgress?.call(
+            job.report(
               PreparationProgress(
                 stage: PreparationStage.persistence,
                 state: PreparationWorkState.complete,
@@ -407,7 +439,7 @@ class DocumentPreparationSupervisor {
             );
           } else if (checkpoint != null &&
               message.outcome == DocumentPreparationOutcome.ready) {
-            job.onProgress?.call(
+            job.report(
               PreparationProgress(
                 stage: PreparationStage.persistence,
                 state: PreparationWorkState.waiting,
@@ -499,6 +531,7 @@ class _PreparationJob {
     this.onDrained,
     this.cacheKey,
     this.onIdentityMigration,
+    this.onCharacterDiscovery,
   );
   final Future<void> Function(DocumentIdentityMigration)? onIdentityMigration;
   final String? cacheKey;
@@ -506,6 +539,7 @@ class _PreparationJob {
   final Future<void> Function()? onDrained;
   final Future<void> Function(DocumentPreparationPublication)? onPublication;
   final void Function(PreparationProgress)? onProgress;
+  final void Function(CharacterDiscoveryPublication)? onCharacterDiscovery;
   final Future<Uint8List> Function()? acquireBytes;
   final DocumentPreparationRequest request;
   final result = Completer<DocumentPreparationResult>();
@@ -513,6 +547,16 @@ class _PreparationJob {
   Isolate? isolate;
   ReceivePort? port;
   void Function()? abort;
+
+  void report(PreparationProgress progress) {
+    if (result.isCompleted) return;
+    onProgress?.call(
+      progress.owned(
+        operationId: request.operationId,
+        ownerEpoch: request.revision,
+      ),
+    );
+  }
 
   void finish(DocumentPreparationOutcome outcome, {String? error}) {
     if (!result.isCompleted) {
@@ -650,6 +694,7 @@ bool _sameRequest(DocumentPreparationRequest a, DocumentPreparationRequest b) =>
     a.revision == b.revision &&
     a.kind == b.kind &&
     a.watchSession == b.watchSession &&
+    a.alignChapterBoundaries == b.alignChapterBoundaries &&
     a.effectiveSourceRevision == b.effectiveSourceRevision;
 
 bool _isSupportedRangeFormat(String? name) => const {
@@ -689,6 +734,7 @@ Future<void> _publishTextRanges(
   var wordStart = 0;
   var segmentStart = 0;
   ReaderDocument? last;
+  DocumentImportUnit? previous;
   String? firstDocumentId;
   final acquisition = _AcquisitionHasher(request);
   var effectiveInput = input;
@@ -723,6 +769,7 @@ Future<void> _publishTextRanges(
             bytes: completeBytes,
             sourceRevision: request.sourceRevision,
             watchSession: request.watchSession,
+            alignChapterBoundaries: request.alignChapterBoundaries,
           ),
           input.pdf,
           input.reply,
@@ -748,11 +795,24 @@ Future<void> _publishTextRanges(
                   : 'Pasted Text'),
           sessionId: request.operationId,
           sourceStart: sourceStart,
+          onCharacterDiscovery: (registry) => input.reply.send(
+            CharacterDiscoveryPublication(
+              request: request.identityOnly,
+              sequence: sequence + 1,
+              registry: registry,
+            ),
+          ),
           unit: unit,
           followingUnit: context.following,
           completeSourceFingerprint: completeSourceFingerprint,
         ),
       );
+      final followsProse =
+          previous != null &&
+          previous.locator == unit.locator &&
+          (unit.type == ReaderDocumentType.plainText ||
+              unit.type == ReaderDocumentType.pdf);
+      final previousText = previous?.text ?? '';
       final publication = _publication(
         request,
         document,
@@ -763,6 +823,13 @@ Future<void> _publishTextRanges(
         sourceStart + text.length,
         context.isLast,
         sourceLocator: unit.locator,
+        continuesParagraph:
+            followsProse &&
+            !RegExp(r'\n[ \t]*\n[ \t]*$').hasMatch(previousText),
+        continuesWord:
+            followsProse &&
+            !RegExp(r'\s$').hasMatch(previousText) &&
+            !RegExp(r'^\s').hasMatch(text),
       );
       input.reply.send(publication);
       if (!await creditIterator.moveNext() ||
@@ -774,6 +841,7 @@ Future<void> _publishTextRanges(
       segmentStart += document.speechDocument.segments.length;
       firstDocumentId ??= document.displayDocument.documentId;
       last = document;
+      previous = unit;
     }
     if (last == null) {
       throw StateError('No readable text was found in the source.');
@@ -815,6 +883,8 @@ DocumentPreparationPublication _publication(
   int sourceEnd,
   bool isLast, {
   String? sourceLocator,
+  bool continuesParagraph = false,
+  bool continuesWord = false,
 }) {
   const coverage = {
     PreparationStage.acquisition,
@@ -831,6 +901,8 @@ DocumentPreparationPublication _publication(
       sourceStart: sourceStart,
       sourceEnd: sourceEnd,
       sourceLocator: sourceLocator,
+      continuesParagraph: continuesParagraph,
+      continuesWord: continuesWord,
       wordStart: wordStart,
       wordEnd: wordStart + document.wordCount,
       segmentStart: segmentStart,
@@ -843,6 +915,8 @@ DocumentPreparationPublication _publication(
       for (final stage in coverage)
         PreparationProgress(
           stage: stage,
+          operationId: request.operationId,
+          ownerEpoch: request.revision,
           state: isLast
               ? PreparationWorkState.complete
               : PreparationWorkState.working,
@@ -851,19 +925,8 @@ DocumentPreparationPublication _publication(
               : wordStart + document.wordCount,
           unit: stage == PreparationStage.acquisition ? 'utf16' : 'words',
         ),
-      for (final stage in const [
-        PreparationStage.planning,
-        PreparationStage.resources,
-        PreparationStage.synthesis,
-        PreparationStage.persistence,
-      ])
-        PreparationProgress(
-          stage: stage,
-          state: PreparationWorkState.waiting,
-          completed: 0,
-          unit: 'ranges',
-          waitingReason: 'Owned by downstream consumer',
-        ),
+      // Downstream consumers publish their own tickets when work exists.
+      // Source intake cannot claim idle demand for producers it does not own.
     ],
   );
 }
@@ -920,6 +983,7 @@ Stream<DocumentImportUnit> _importUnits(
   } else if (request.kind == DocumentPreparationKind.bytes) {
     yield* importer.streamUnits(
       fileName: request.fileName!,
+      alignChapterBoundaries: request.alignChapterBoundaries,
       sourcePath: request.bytes == null ? request.sourcePath : null,
       bytes: request.bytes,
       onAcquiredBytes: acquisition.addBytes,
@@ -930,6 +994,7 @@ Stream<DocumentImportUnit> _importUnits(
   } else {
     await for (final text in boundedProseUnits(
       _sourceText(request, acquisition),
+      alignChapterBoundaries: request.alignChapterBoundaries,
     )) {
       yield DocumentImportUnit(text: text);
     }

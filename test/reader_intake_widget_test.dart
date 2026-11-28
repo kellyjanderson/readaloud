@@ -63,7 +63,12 @@ void main() {
     final laterId = dialog.characterCastRegistry.characterEntries
         .firstWhere((e) => e.displayLabel == 'Carlos')
         .castId;
-    await controller.assignVoiceToCast(laterId, 'af_bella');
+    var savedChoice = false;
+    final savingChoice = controller
+        .assignVoiceToCast(laterId, 'af_bella')
+        .then((_) => savedChoice = true);
+    await _pumpUntil(tester, () => savedChoice);
+    await savingChoice;
     await _pumpUi(tester);
     expect(
       controller.castVoiceAssignments!.forCastId(laterId)!.effectiveVoiceId,
@@ -194,7 +199,10 @@ void main() {
         ),
       ]);
       await _openDocument(tester);
-      await _pumpUntil(tester, () => warm.isPreparationComplete);
+      await _pumpUntil(
+        tester,
+        () => warm.isPreparationComplete && !warm.isPreparingDocument,
+      );
       expect(warm.document.speakableText, expectedText);
       expect(
         warm.document.characterCastRegistry.entries
@@ -343,7 +351,7 @@ void main() {
       expect(
         (jsonDecode(rangePayload['document'] as String)
             as Map)['formatVersion'],
-        'radoc-v2',
+        ReaderDocumentSerializationService.formatVersion,
       );
 
       // This is source replay through the real repository, not .radoc file-picker
@@ -681,6 +689,7 @@ void main() {
         MaterialApp(home: ReadAloudScreen(controller: controller)),
       );
       await tester.pump();
+      await _pumpUntil(tester, () => engine.attempts == 1);
       gate.completeError(StateError('Missing required speech asset'));
       await _pumpUntil(tester, () => controller.startupError != null);
       expect(

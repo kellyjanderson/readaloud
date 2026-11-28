@@ -1,5 +1,6 @@
 import 'dialogue_attribution.dart';
 import 'voice_profile.dart';
+import 'character.dart';
 
 enum CastEntryRoleKind { narrator, character }
 
@@ -287,6 +288,21 @@ class CharacterCastRegistry {
   Iterable<CastEntry> get characterEntries =>
       entries.where((entry) => entry.roleKind == CastEntryRoleKind.character);
 
+  CharacterCastRegistry forSpeakingCast(Set<String> castIds) {
+    final canonical = {for (final id in castIds) castIdRedirects[id] ?? id};
+    return CharacterCastRegistry(
+      documentId: documentId,
+      registryVersion: registryVersion,
+      entries: [
+        for (final entry in entries)
+          if (entry.roleKind == CastEntryRoleKind.narrator ||
+              canonical.contains(entry.castId))
+            entry,
+      ],
+      castIdRedirects: castIdRedirects,
+    );
+  }
+
   CastEntry? forCastId(String castId) {
     for (final entry in entries) {
       if (entry.castId == (castIdRedirects[castId] ?? castId)) {
@@ -297,7 +313,7 @@ class CharacterCastRegistry {
   }
 }
 
-class CastEntry {
+class CastEntry implements Character {
   factory CastEntry({
     required String castId,
     required CastEntryRoleKind roleKind,
@@ -309,6 +325,7 @@ class CastEntry {
     CharacterIdentityProfile? identityProfile,
     VoiceGender? inferredGender,
     double? inferredGenderConfidence,
+    CharacterState? characterState,
   }) {
     if (castId.trim().isEmpty) {
       throw ArgumentError.value(castId, 'castId', 'castId must not be empty.');
@@ -362,6 +379,8 @@ class CastEntry {
       observedAliases: List.unmodifiable(normalizedAliases),
       attributionIds: List.unmodifiable(normalizedAttributionIds),
       identityProfile: resolvedIdentityProfile,
+      characterState:
+          characterState ?? CharacterState.fromProfile(resolvedIdentityProfile),
     );
   }
 
@@ -374,6 +393,7 @@ class CastEntry {
     required this.observedAliases,
     required this.attributionIds,
     required this.identityProfile,
+    required this.characterState,
   });
 
   final String castId;
@@ -384,8 +404,66 @@ class CastEntry {
   final List<String> observedAliases;
   final List<String> attributionIds;
   final CharacterIdentityProfile? identityProfile;
+  final CharacterState characterState;
+  @override
+  String get workId => characterState.workId;
+  @override
+  String get id => castId;
+  @override
+  int get revision => characterState.revision;
+  @override
+  String get displayName => displayLabel;
+  @override
+  List<String> get aliases => observedAliases;
+  @override
+  GenderEvidence get explicitGender => characterState.explicitGender;
+  @override
+  GenderEvidence get implicitGender => characterState.implicitGender;
+  @override
+  List<ScopedGenderEvidence> get presentedGender =>
+      characterState.presentedGender;
+  @override
+  CharacterIdentityProfile? get attributes => identityProfile;
+  @override
+  VoiceSelection get selectedVoice => characterState.selectedVoice;
+  @override
+  CharacterSpeechProfile get speechProfile => characterState.speechProfile;
 
-  VoiceGender? get inferredGender => identityProfile?.preferredVoiceGender;
+  CastEntry withCharacterState(CharacterState state) => CastEntry(
+    castId: castId,
+    roleKind: roleKind,
+    displayLabel: displayLabel,
+    confidence: confidence,
+    provenance: provenance,
+    observedAliases: observedAliases,
+    attributionIds: attributionIds,
+    identityProfile: identityProfile,
+    characterState: state,
+  );
+
+  VoiceGender? get inferredGender {
+    final corrected = characterState.correctedGender;
+    final label =
+        corrected ??
+        (characterState.linguisticEvidence.isEmpty
+            ? null
+            : explicitGender.value != CharacterGenderIdentityLabel.unknown &&
+                  !explicitGender.conflict
+            ? explicitGender.value
+            : !implicitGender.conflict
+            ? implicitGender.value
+            : CharacterGenderIdentityLabel.unknown);
+    if (label == null) return identityProfile?.preferredVoiceGender;
+    return switch (label) {
+      CharacterGenderIdentityLabel.male ||
+      CharacterGenderIdentityLabel.cisMale ||
+      CharacterGenderIdentityLabel.transMale => VoiceGender.male,
+      CharacterGenderIdentityLabel.female ||
+      CharacterGenderIdentityLabel.cisFemale ||
+      CharacterGenderIdentityLabel.transFemale => VoiceGender.female,
+      _ => null,
+    };
+  }
 
   double? get inferredGenderConfidence =>
       inferredGender == null ? null : identityProfile?.genderConfidence;

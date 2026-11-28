@@ -1,6 +1,6 @@
 # Read Aloud
 
-A local-first Flutter reader for long-form text-to-speech using Kokoro by default. Import documents, listen with narrator and character voices, follow the spoken text, and export audio.
+A local-first Flutter reader for long-form text-to-speech. Import documents, listen with narrator and character voices, follow the spoken text, and export audio.
 
 For local Apple Silicon evaluation of Fish Audio Drama 3, Qwen3-TTS, Voxtral TTS, or MOSS-TTS,
 see [MLX TTS engine setup](docs/mlx-tts-engines.md).
@@ -9,26 +9,28 @@ see [MLX TTS engine setup](docs/mlx-tts-engines.md).
 
 These are product requirements, not claims that the current build meets them:
 
-- **Startup and loading.** With a document available and Play requested promptly, aim for smooth speech within two seconds of opening the app. Report normal app startup separately. From a document-load request after startup, the hard limits are five seconds for a reusable `.radoc` and ten seconds for a first load requiring preparation or synthesis. The clock includes all work triggered by that load through first speech, regardless of document size.
+- **Document loading.** Verify that first loads and reusable `.radoc` books reach speech through normal use. Startup, load, and input timing measurements are optional until the native Dart speech bindings and required runtime migration are complete. [Release scope](https://github.com/kellyjanderson/readaloud/issues/122#issuecomment-7242850979)
 - **Always responsive:** controls and the reading surface remain responsive during every background operation. Pending playback remains cancellable; obsolete work must never start unexpected speech.
 - **Everything about reading is dynamic:** acquisition, parsing, normalization, display/position mapping, analysis, pronunciation and delivery planning, voice binding, synthesis, buffering and persistence advance incrementally as needed. Whole-document completion must not gate first speech. Character discovery is one example of this rule, not its scope.
-- **Truthful progress:** operations exceeding one or two seconds show dynamic progress based on actual completed work, with honest totals, stages and waiting/failure states. No fabricated percentages or 100% while the operation still blocks readiness.
+- **Truthful progress:** operations that keep the user waiting show dynamic progress based on actual completed work, with honest totals, stages and waiting/failure states. No fabricated percentages or 100% while the operation still blocks readiness.
 - **Reusable, directed `.radoc`:** automatically persist processed input for second-run reuse, preserve inflection and other speech-direction annotations, and support the long-term goal of publishing books with voice direction.
 
 The [product definition](project/product-definition.md) defines these standing expectations. [Issue #83](https://github.com/kellyjanderson/readaloud/issues/83) records source findings, implementation gaps and required acceptance evidence. Current architecture documents implemented behavior separately.
 
 ## Project status
 
-macOS on Apple Silicon is the current functional target. Other Flutter platform folders are retained but are not qualified. The cleanup baseline consolidates the RC2 reader, local MLX engines, full-document display and the visual acceptance runner. It is a development checkpoint, not a claim that all reading-experience requirements pass.
+macOS on Apple Silicon is the current functional target; other Flutter platform folders are retained but unqualified. This development branch includes the reader, local speech engines, audio-only `.radoc` books and model switching. It is integrated work toward [release #122](https://github.com/kellyjanderson/readaloud/issues/122), not a published or fully qualified release.
 
-Speaker attribution is heuristic. Current architecture records implementation and evidence limits. Sustained audio continuity, launch timing and human acceptance remain tracked in [RC2 qualification](https://github.com/kellyjanderson/readaloud/issues/91). [Drama 3 integration](https://github.com/kellyjanderson/readaloud/issues/111) adds application-owned model downloads, native-rate audio, 43 reference voice choices and live engine replacement after the cleanup tag. Real Drama audio qualification remains pending the model download; the cleanup tag contains the preserved earlier baseline.
+The [engine support matrix](docs/mlx-tts-engines.md#support-and-evidence) distinguishes Settings choices, source coverage, bounded native results and distribution. Fish bf16/8-bit/4-bit have M5 Max/128 GiB software-output and lifecycle evidence; physical M3 qualification and current human listening/usability remain open. Earlier bounded Drama scene listening does not certify this candidate or all voices. Attribution preserves uncertainty and manual Character choices; optional ModernBookNLP analysis has its own evidence limits.
+
+The [S7/S8 evidence receipt](https://github.com/kellyjanderson/readaloud/issues/112#issuecomment-6816503511) records first/reusable document loads of 2,099.705/525.851 ms after separately measured startup, passing the ten-/five-second load limits on that fixture. First launch to emitted speech was 6,317.906 ms, so the two-second launch goal remains unmet. These observations do not establish arbitrary-document, physical-output or release acceptance; [remaining integrated acceptance](https://github.com/kellyjanderson/readaloud/issues/91) stays explicit.
 
 ## Features
 
 - Import plain text, Markdown, HTML, EPUB, PDF, DOCX and RTF.
 - Use local speech generation with narrator/character casting and manual voice assignments.
 - Follow spoken text, navigate playback, and restore file-backed reading position.
-- Export WAV audio and run headless pronunciation/sentence probes.
+- Save audio-only `.radoc` books and export WAV audio; run headless pronunciation/sentence probes.
 
 ## Development quick start
 
@@ -40,7 +42,7 @@ cd readaloud
 tools/flutter pub get
 ```
 
-For the default Kokoro engine, place a compatible model at `assets/kokoro/model/kokoro-v1.0.onnx`; see [model setup](assets/kokoro/model/README.md). For MLX engines, install the [arm64 runtime](docs/mlx-tts-engines.md) and select the engine in Settings. Model weights download separately and are not in Git. The app uses a [vendored ONNX plugin override](third_party/flutter_onnxruntime/pubspec.yaml).
+For Kokoro, place a compatible model at `assets/kokoro/model/kokoro-v1.0.onnx`; see [model setup](assets/kokoro/model/README.md). For MLX engines, install the [arm64 runtime before building](docs/mlx-tts-engines.md#local-macos-release-packaging), then select the engine in Settings. A successful build that omitted this optional runtime supports Kokoro only; it is not a Drama-capable candidate. Model weights download separately and are not in Git. The app uses a [vendored ONNX plugin override](third_party/flutter_onnxruntime/pubspec.yaml).
 
 ```sh
 tools/flutter run -d macos
