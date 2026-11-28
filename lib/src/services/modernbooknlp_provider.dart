@@ -2,6 +2,7 @@ import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 import 'dart:typed_data';
+import 'runtime_memory_registry.dart';
 
 /// Single resident child, one admitted exchange, no hidden queue. The supervisor
 /// owns latest-window demand; cancellation invalidates and reaps out of band.
@@ -10,9 +11,11 @@ class ModernBookNlpProvider {
     required this.pythonPath,
     required this.helperPath,
     required this.runtimePath,
+    this.pythonHome,
     this.timeout = const Duration(minutes: 2),
   });
   final String pythonPath, helperPath, runtimePath;
+  final String? pythonHome;
   final Duration timeout;
   Process? _child;
   bool _busy = false, _closed = false;
@@ -24,6 +27,7 @@ class ModernBookNlpProvider {
   Future<void>? _retiring;
   StreamSubscription<List<int>>? _out, _err;
   String _stderr = '';
+  Object? _memoryToken;
   int? get processId => _child?.pid;
 
   Future<void> prepare({
@@ -96,7 +100,7 @@ class ModernBookNlpProvider {
           response['providerId'] != 'modernbooknlp-joint' ||
           response['providerVersion'] != modernBookNlpRevision ||
           response['modelIdentity'] != modernBookNlpModelIdentity ||
-          response['adapterVersion'] != 'readaloud-cpu-1') {
+          response['adapterVersion'] != modernBookNlpAdapterVersion) {
         throw const FormatException('Unrecognized provider version');
       }
       return response;
@@ -117,12 +121,17 @@ class ModernBookNlpProvider {
       pythonPath,
       ['-u', '-B', helperPath, runtimePath, '--serve'],
       environment: {
+        'PYTHONHOME': ?pythonHome,
         'TOKENIZERS_PARALLELISM': 'false',
         'OMP_NUM_THREADS': '4',
         'HF_HUB_DISABLE_XET': '1',
+        'READALOUD_MEMORY_TELEMETRY': '1',
       },
     );
     _child = child;
+    final memoryToken = _memoryToken = RuntimeMemoryRegistry.shared.register(
+      child.pid,
+    );
     _stderr = '';
     final line = BytesBuilder(copy: false);
     void failed(Object error) {
@@ -148,6 +157,25 @@ class ModernBookNlpProvider {
           final message = Map<String, dynamic>.from(
             jsonDecode(utf8.decode(line.takeBytes())) as Map,
           );
+          if (message['type'] == 'memory') {
+            final bytes = message['footprintBytes'];
+            final sampled = message['sampledUnixMicros'];
+            if (bytes is! int ||
+                bytes <= 0 ||
+                sampled is! int ||
+                message['processId'] != child.pid) {
+              throw const FormatException(
+                'Invalid attribution memory telemetry',
+              );
+            }
+            RuntimeMemoryRegistry.shared.update(
+              child.pid,
+              memoryToken,
+              bytes,
+              sampledAt: DateTime.fromMicrosecondsSinceEpoch(sampled),
+            );
+            continue;
+          }
           if (message['requestId'] != _requestId) continue;
           if (message['type'] == 'progress') {
             _progress?.call(message);
@@ -200,7 +228,9 @@ class ModernBookNlpProvider {
       _retiring ??= _reap().whenComplete(() => _retiring = null);
   Future<void> _reap() async {
     final child = _child;
+    final memoryToken = _memoryToken;
     _child = null;
+    _memoryToken = null;
     if (child == null) return;
     child.kill(ProcessSignal.sigterm);
     try {
@@ -211,9 +241,14 @@ class ModernBookNlpProvider {
     }
     await _out?.cancel();
     await _err?.cancel();
+    if (memoryToken != null) {
+      RuntimeMemoryRegistry.shared.remove(child.pid, memoryToken);
+    }
     _out = _err = null;
   }
 }
+
+const modernBookNlpAdapterVersion = 'readaloud-cpu-2';
 
 const modernBookNlpModelIdentity =
     'a32c85b99e6491f559e0c46c6257b18be0a39a06c15c281389ca0934c229cfb2';
@@ -232,6 +267,7 @@ class ModernBookNlpRequest {
     required this.analysisRevision,
     required this.sequence,
     required this.text,
+    this.windowPolicy = 'normalized-segments-newline-v1',
   }) {
     if ([
           requestId,
@@ -249,6 +285,7 @@ class ModernBookNlpRequest {
     }
   }
   final String requestId, ownerId, workId, sourceRevision, text;
+  final String windowPolicy;
   final int analysisRevision, sequence;
   Map<String, Object> toJson() => {
     'schema': 1,
@@ -281,7 +318,28 @@ void validateModernBookNlpResult(Map<String, dynamic> result, String text) {
     }
   }
 
+  final artifacts = result['linguisticArtifacts'];
+  if (artifacts != null) {
+    if (artifacts is! Map ||
+        artifacts['schema'] != 1 ||
+        artifacts['pipeline'] != 'entity,quote,coref' ||
+        artifacts['coordinateSystem'] != 'python-codepoint') {
+      throw const FormatException('Unsupported linguistic evidence');
+    }
+    final files = artifacts['files'];
+    const names = {'tokens', 'entities', 'quotes', 'book'};
+    if (files is! Map ||
+        files.length != names.length ||
+        !names.every((name) => files[name] is String)) {
+      throw const FormatException('Incomplete linguistic evidence');
+    }
+    final book = jsonDecode(files['book'] as String);
+    if (book is! Map || book['characters'] is! List) {
+      throw const FormatException('Invalid character summaries');
+    }
+  }
   final ids = <String>{};
+
   for (final entity in result['entities'] as List) {
     if (entity['entityId'] is! String ||
         !ids.add(entity['entityId'] as String)) {

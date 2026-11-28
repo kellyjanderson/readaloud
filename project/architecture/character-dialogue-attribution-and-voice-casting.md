@@ -203,29 +203,93 @@ follow-up, not superseded by controller tests.
 
 ## Experimental local neural provider
 
-`ModernBookNlpProvider` is a non-default CPU evaluation boundary for upstream
-ModernBookNLP joint scoring. It runs outside the MLX environment, admits one bounded
-window, validates echoed owner/work/source/revision identity, bounds output and
-terminates/reaps on cancellation or deadline. `modernBookNlpCharacterDelta` maps
-only unambiguous named aliases and exact supplied dialogue coordinates into the
-existing Character contract. It does not edit heuristic attribution, turn boundaries,
-canonical voice intent or the active prepared scene. Normal app initialization does
-not construct or await this provider.
+`ModernBookNlpProvider` is an opt-in CPU boundary for pinned ModernBookNLP joint
+scoring. It runs outside MLX, validates owner/work/source/revision and model
+identity, limits input/output, and terminates/reaps on cancellation or deadline.
+With chapter analysis enabled, source open schedules the resident CPU analyzer.
+One active chapter advances at a time. A seek whose chapter anchor is in the
+available range supplies the next priority, and saved coverage remains valid
+across transport cancellation. The supervisor awaits persistence and projection.
+Source replacement invalidates their publication authority, and native Quit
+drains both NLP and MLX. The [provider guide](../../docs/modernbooknlp-provider.md)
+records exact runtime and evidence limits.
 
-The [provider guide](../../docs/modernbooknlp-provider.md) records pinned assets,
-CPU-only patch, actual local inference, unsupported/error cases and promotion limits.
-The app now retains the provider between bounded windows. `ModernBookNlpAnalysis`
-owns opt-in diagnostic demand (one active plus latest pending), invalidates source
-replacement results and never blocks Play or first-pass preparation. Settings setup
-uses the shared pinned acquisition helper and App Support cache; the build bundles
-a separate standalone interpreter. Native Quit waits for provider shutdown alongside
-MLX. The sandbox probe verified two windows in one process, Stop/restart, unchanged
-attribution and normal Quit with child exit. The pinned OpenMP replacement addresses
-an observed sandbox shared-memory crash without removing sandbox restrictions.
-This probe uses silent speech and scheduled frames, so it does not establish audible
-acceptance or full input responsiveness. Rolling cross-window entity context and
-promotion into audible routing remain open. Full-library coreference is not substituted for bounded startup. No MPS,
-held-out literary quality or audible acceptance claim follows from the protocol
-tests. Actual bundled sandbox/setup/quit evidence is linked separately in #127. The user's later significant
-attribution-regression report supersedes the earlier positive impression; the
-existing rules remain frozen while #127 integration/qualification proceeds.
+S2 connects upstream typed people, aliases/coreference, linked pronouns, syntax
+and quotations to the existing `WorkCharacterStore`. Model-local IDs remain local
+to an immutable record. Stable segment/UTF-16 anchors and unambiguous named aliases
+join windows; collisions abstain. `.entities` admits singleton people omitted from
+`.book`; non-person and unresolved pronominal-only clusters are not new Characters.
+No second deep name, gender, descriptor or speaker extractor is introduced.
+
+`CharacterState` retains complete record/entity references, eight recent bounded
+linguistic summaries, and separate user correction revision/alias/gender fields.
+Each summary holds at most 64 observations; the book keeps full raw history.
+Selections and Reset remain exclusively store-owned. Corrections invalidate stale
+projection; subsequent heuristic deltas cannot replace a refined implicit profile.
+Pronoun observations and upstream referential distributions are implied evidence,
+not explicit or presented gender. The distributions retain their model provenance
+but historic name priors do not drive voice hints. Ordinary casting uses the same
+aggregate and preserves compatible automatic voices and all explicit choices.
+
+R1 chapter requests bind validated quotation spans and speaker mentions to
+source words across prepared ranges. Exact quote evidence can add dialogue
+inside a heuristic narration range or trim reporting words out of a heuristic
+turn. Authored speaker metadata is protected. Unresolved speakers use the
+unknown-dialogue route. Entity mentions help reconcile Characters. The
+performing voice follows the quote route and the existing casting selections.
+Chapter mode requires a complete quotation in the mapped source before adding
+a model-directed voice. Outside accepted speech and authored turns, analyzed
+words use the narrator. Only admitted speakers appear in the chapter-mode
+voice list and receive automatic assignments. The character store retains the
+other mentions and any saved user choices.
+
+Direct narrative identity statements and appositions linked to a named
+mention take precedence over model-linked pronouns for automatic casting.
+An isolated invitation can transfer attribution when exact character
+mentions identify who was approached and who then followed. An ordinary
+reporting clause retains its own speaker evidence. Automatic casting prefers
+the narrator's regional English where known and uses US English as the default
+regional preference. Labeled British references remain available for explicit
+selection and when the installed voices offer no compatible alternative.
+
+A repeated first-person opening can link two quotations in the same paragraph
+when the intervening text identifies a named speaker waiting for an
+interruption to pass. The following quote must corroborate that speaker, and
+the apparent speaker of the first quote must be the nominal subject of the
+intervening action. The correction yields to reporting verbs or a paragraph
+break. See [chapter attribution #158](https://github.com/kellyjanderson/readaloud/issues/158).
+
+Once a chapter passes admission, Fish plans from the resulting ranges and
+mapped sentence and paragraph boundaries. The qualified bf16 path can group
+character, narrator and character turns in one native request. The 4-bit and
+8-bit paths retain those exact ranges in separate turns. Captured playback
+and export contexts remain immutable. See [R1 #158](https://github.com/kellyjanderson/readaloud/issues/158)
+for runtime, timing and listening acceptance.
+
+Local tests include typed singleton/place distinctions, alias ambiguity, changed
+cluster IDs, correction/Reset versus stale results, Fish catalog choice stability,
+and positional portable A/B/A hits with provider creation blocked. Frozen prose
+comparison improved 50/63 baseline turns to 63/63, plus 11/11 overlapping-window
+turns. Private City/Rosalina labels were source-read before predictions by the
+implementation writer, not independently second-annotated. These are bounded
+source results; full-book literary quality, human listening, Fish continuity,
+opening-to-audio timing and M3 acceptance remain open in #124/#127 and the release.
+No MPS, audio-quality or complete product-conformance claim follows.
+
+### Preserved upstream linguistic evidence
+
+The CPU worker's `readaloud-cpu-2` output retains data-only upstream tokens,
+entities (all categories), quotes, and character summary artifacts in addition to
+its validated person/quote projection. Existing model assets and patched upstream
+modules are unchanged; the output adapter identity changes cache compatibility.
+The feature contract is `entity,quote,coref`: token syntax, aliases, pronouns,
+referential-gender distributions and character modifiers/actions already computed
+by that pipeline are retained. Event/supersense stages are not enabled, and debug
+HTML/pickles are not saved. See the [capability assessment](../research/modernbooknlp-capability-reuse.md)
+for exact source support and limitations.
+
+Records are candidate evidence in the logical book, not another mutable Character
+owner. Restoring evidence does not assign a voice, infer explicit/presented gender
+from pronouns, or alter current dialogue turns. S2 admission uses the existing
+Character aggregate with cross-window identity and correction precedence, under
+[R22](https://github.com/kellyjanderson/readaloud/issues/110#issuecomment-6671953753).
