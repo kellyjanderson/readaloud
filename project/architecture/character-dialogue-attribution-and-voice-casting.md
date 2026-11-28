@@ -49,18 +49,34 @@ audible revisions; automatic analysis does not become a manual edit. A voice
 unavailable in another engine falls back for realization while retaining its
 original selection. Returning to the compatible engine restores that intent.
 
-The existing one-active/one-pending preference pump saves a versioned immutable
-character snapshot, `reader.workCharacters.v1`. Snapshot capture copies record
-references; recursive JSON conversion/validation runs in `Isolate.run`. A successful
-new write retires the legacy voice-map key. Future/corrupt schemas fail visibly and
-block default overwrites. `.radoc` v3 uses the same character codec and the existing
-atomic export writer; v1/v2 remain readable. Explicit export overlays the owner's
-captured registry, including Reset, on the prepared graph. Existing local intent
-wins over stale imported intent. Native assets remain external.
+The existing one-active/one-pending preference pump captures immutable character
+snapshots. `WorkCharacterRepository` stores each work in Application Support at
+`works/<sha256(stableWorkId)>/characters.json`, with its character records, selection
+revisions (including Reset), identity aliases, redirects and exact source associations.
+Unchanged files are not rewritten. Global appearance, engine/default voice, access
+bookmarks and the last reading position remain in preferences.
 
-**Limits:** this is the first ownership migration, not the entire R2 contract.
-Preferences currently load/save the retained work collection as one snapshot;
-there is no paged evidence repository or crash-durable character journal. Existing
+The repository admits one operation with no additional queue. Its short-lived
+`Isolate.run` worker owns JSON validation, hashing and file I/O; the controller's
+existing pump owns revision coalescing, stale failure handling and shutdown drain.
+A published work file is the commit unit, using the shared flushed temporary-file /
+same-directory rename helper. Canonical work association retires the superseded file
+only after the canonical record is readable. This is not a multi-work transaction.
+
+First load migrates the old character, cast-choice and source-map preference keys,
+validates all records, then writes `works/migration.json` before retiring those keys.
+Already published work files win on interrupted migration. Corrupt/future records or
+migration markers block writes rather than overwriting them. After migration, deleting
+one work's file while the app is closed resets that work without legacy resurrection.
+`.radoc` v3 reuses the same character codec; v1/v2 remain readable. Explicit import can
+restore saved choices; existing local intent wins over stale imported intent. Native
+assets remain external.
+
+**Limits:** this is a storage boundary within R2, not the entire contract. Startup
+still loads the retained work collection, and saves compare a complete snapshot;
+there is no paged evidence repository or crash-durable character journal. A first
+migration has no fractional UI progress and is not yet qualified for a huge library.
+Existing
 compact provider profiles do not recover evidence discarded before this slice.
 Provider-native entity reconciliation, split corrections, calibrated confidence,
 full attribute history and richer exact-model binding specs remain with
@@ -184,3 +200,96 @@ absent afterward. The existing user-owned debug app was left running. Private
 receipts are in the QA container's `Data/auto-voice-adapter-20261105/`; the JSON
 links the source trace and audio paths. The failed run is retained for runtime
 follow-up, not superseded by controller tests.
+
+## Experimental local neural provider
+
+`ModernBookNlpProvider` is an opt-in CPU boundary for pinned ModernBookNLP joint
+scoring. It runs outside MLX, validates owner/work/source/revision and model
+identity, limits input/output, and terminates/reaps on cancellation or deadline.
+With chapter analysis enabled, source open schedules the resident CPU analyzer.
+One active chapter advances at a time. A seek whose chapter anchor is in the
+available range supplies the next priority, and saved coverage remains valid
+across transport cancellation. The supervisor awaits persistence and projection.
+Source replacement invalidates their publication authority, and native Quit
+drains both NLP and MLX. The [provider guide](../../docs/modernbooknlp-provider.md)
+records exact runtime and evidence limits.
+
+S2 connects upstream typed people, aliases/coreference, linked pronouns, syntax
+and quotations to the existing `WorkCharacterStore`. Model-local IDs remain local
+to an immutable record. Stable segment/UTF-16 anchors and unambiguous named aliases
+join windows; collisions abstain. `.entities` admits singleton people omitted from
+`.book`; non-person and unresolved pronominal-only clusters are not new Characters.
+No second deep name, gender, descriptor or speaker extractor is introduced.
+
+`CharacterState` retains complete record/entity references, eight recent bounded
+linguistic summaries, and separate user correction revision/alias/gender fields.
+Each summary holds at most 64 observations; the book keeps full raw history.
+Selections and Reset remain exclusively store-owned. Corrections invalidate stale
+projection; subsequent heuristic deltas cannot replace a refined implicit profile.
+Pronoun observations and upstream referential distributions are implied evidence,
+not explicit or presented gender. The distributions retain their model provenance
+but historic name priors do not drive voice hints. Ordinary casting uses the same
+aggregate and preserves compatible automatic voices and all explicit choices.
+
+R1 chapter requests bind validated quotation spans and speaker mentions to
+source words across prepared ranges. Exact quote evidence can add dialogue
+inside a heuristic narration range or trim reporting words out of a heuristic
+turn. Authored speaker metadata is protected. Unresolved speakers use the
+unknown-dialogue route. Entity mentions help reconcile Characters. The
+performing voice follows the quote route and the existing casting selections.
+Chapter mode requires a complete quotation in the mapped source before adding
+a model-directed voice. Outside accepted speech and authored turns, analyzed
+words use the narrator. Only admitted speakers appear in the chapter-mode
+voice list and receive automatic assignments. The character store retains the
+other mentions and any saved user choices.
+
+Direct narrative identity statements and appositions linked to a named
+mention take precedence over model-linked pronouns for automatic casting.
+An isolated invitation can transfer attribution when exact character
+mentions identify who was approached and who then followed. An ordinary
+reporting clause retains its own speaker evidence. Automatic casting prefers
+the narrator's regional English where known and uses US English as the default
+regional preference. Labeled British references remain available for explicit
+selection and when the installed voices offer no compatible alternative.
+
+A repeated first-person opening can link two quotations in the same paragraph
+when the intervening text identifies a named speaker waiting for an
+interruption to pass. The following quote must corroborate that speaker, and
+the apparent speaker of the first quote must be the nominal subject of the
+intervening action. The correction yields to reporting verbs or a paragraph
+break. See [chapter attribution #158](https://github.com/kellyjanderson/readaloud/issues/158).
+
+Once a chapter passes admission, Fish plans from the resulting ranges and
+mapped sentence and paragraph boundaries. The qualified bf16 path can group
+character, narrator and character turns in one native request. The 4-bit and
+8-bit paths retain those exact ranges in separate turns. Captured playback
+and export contexts remain immutable. See [R1 #158](https://github.com/kellyjanderson/readaloud/issues/158)
+for runtime, timing and listening acceptance.
+
+Local tests include typed singleton/place distinctions, alias ambiguity, changed
+cluster IDs, correction/Reset versus stale results, Fish catalog choice stability,
+and positional portable A/B/A hits with provider creation blocked. Frozen prose
+comparison improved 50/63 baseline turns to 63/63, plus 11/11 overlapping-window
+turns. Private City/Rosalina labels were source-read before predictions by the
+implementation writer, not independently second-annotated. These are bounded
+source results; full-book literary quality, human listening, Fish continuity,
+opening-to-audio timing and M3 acceptance remain open in #124/#127 and the release.
+No MPS, audio-quality or complete product-conformance claim follows.
+
+### Preserved upstream linguistic evidence
+
+The CPU worker's `readaloud-cpu-2` output retains data-only upstream tokens,
+entities (all categories), quotes, and character summary artifacts in addition to
+its validated person/quote projection. Existing model assets and patched upstream
+modules are unchanged; the output adapter identity changes cache compatibility.
+The feature contract is `entity,quote,coref`: token syntax, aliases, pronouns,
+referential-gender distributions and character modifiers/actions already computed
+by that pipeline are retained. Event/supersense stages are not enabled, and debug
+HTML/pickles are not saved. See the [capability assessment](../research/modernbooknlp-capability-reuse.md)
+for exact source support and limitations.
+
+Records are candidate evidence in the logical book, not another mutable Character
+owner. Restoring evidence does not assign a voice, infer explicit/presented gender
+from pronouns, or alter current dialogue turns. S2 admission uses the existing
+Character aggregate with cross-window identity and correction precedence, under
+[R22](https://github.com/kellyjanderson/readaloud/issues/110#issuecomment-6671953753).
