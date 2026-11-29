@@ -30,6 +30,8 @@ class _ReaderAudioBook {
   }
 
   Future<void>? _closing;
+  Future<ReaderDocument>? exportDocumentWork;
+
   Future<void> dispose() => _closing ??= _close();
   Future<void> _close() async {
     current = false;
@@ -44,6 +46,11 @@ class _ReaderAudioBook {
       await boundaryWork;
     } catch (_) {
       /* already reported to request */
+    }
+    try {
+      await exportDocumentWork;
+    } catch (_) {
+      // Save Audio owns the terminal assembly result.
     }
     await package.dispose();
     await sourceLease?.close();
@@ -322,33 +329,170 @@ extension ReaderAudioBookSupport on ReaderController {
     restored,
   ) {
     final manifest = session.book.manifest;
-    final descriptor = manifest.preparedRanges[sequence - 1];
-    final document = restored.document;
-    if (document.wordCount != descriptor.endWord - descriptor.startWord) {
-      throw const FormatException(
-        'Prepared audio book range has incorrect word coverage.',
-      );
-    }
+    final publication = _preparedBookRange(
+      manifest,
+      _activePreparationRequest!,
+      sequence,
+      restored.document,
+    );
     _characters.migrateLegacy({
       manifest.documentId: restored.userVoiceAssignments,
     });
     _characters.restoreDocument(
       manifest.documentId,
-      document.characterCastRegistry,
+      restored.document.characterCastRegistry,
     );
-    final publication = DocumentPreparationPublication(
+    _preparedRanges.add(publication);
+    if (_preparedRanges.length > ReaderController.preparedRangeCapacity) {
+      _preparedRanges.removeAt(
+        identical(_preparedRanges.first, _activePreparedRange) ? 1 : 0,
+      );
+    }
+    return publication;
+  }
+
+  /// Save Audio has one range reader per admitted export. It validates the
+  /// package independently of the bounded playback/viewport range cache.
+  Future<ReaderDocument> _completeBookExportDocument(
+    _ReaderAudioBook session, {
+    required bool Function() isCurrent,
+    required void Function(RadocPackageProgress) onProgress,
+  }) async {
+    final work = _readCompleteBookExportDocument(
+      session,
       request: _activePreparationRequest!,
+      documentId:
+          _resourceBindings.firstOrNull?.documentId ??
+          _activePlaybackDocumentId ??
+          _document.displayDocument.documentId,
+      isCurrent: () => session.current && isCurrent(),
+      onProgress: onProgress,
+    );
+    session.exportDocumentWork = work;
+    try {
+      return await work;
+    } finally {
+      session.exportDocumentWork = null;
+    }
+  }
+
+  Future<ReaderDocument> _readCompleteBookExportDocument(
+    _ReaderAudioBook session, {
+    required DocumentPreparationRequest request,
+    required String documentId,
+    required bool Function() isCurrent,
+    required void Function(RadocPackageProgress) onProgress,
+  }) async {
+    void requireCurrent() {
+      if (!isCurrent()) throw const PlanningCancelled();
+    }
+
+    final reader = RadocAudioPackage();
+    final ranges = <DocumentPreparationPublication>[];
+    final choices = <Map<String, String>>[];
+    final openedBook = session.book;
+    final manifest = openedBook.manifest;
+    final count = manifest.preparedRanges.length;
+    late ReaderDocument document;
+    try {
+      onProgress(
+        const RadocPackageProgress(
+          stage: 'Checking audio book index',
+          completed: 0,
+          total: null,
+          unit: 'ranges',
+        ),
+      );
+      final handle = await reader.open(
+        File(openedBook.packagePath),
+        isCurrent: isCurrent,
+      );
+      requireCurrent();
+      if (handle.manifestDigest != openedBook.manifestDigest) {
+        throw const FormatException('Audio book changed while reading.');
+      }
+      for (var index = 0; index < count; index++) {
+        onProgress(
+          RadocPackageProgress(
+            stage: 'Reading prepared range ${index + 1} of $count',
+            completed: index,
+            total: count,
+            unit: 'ranges',
+          ),
+        );
+        final file = await reader.materializeMember(
+          handle,
+          manifest.preparedRanges[index].member,
+          isCurrent: isCurrent,
+        );
+        final restored = await _readBookRangeFile(file.path);
+        requireCurrent();
+        final previous = ranges.lastOrNull?.range;
+        ranges.add(
+          _preparedBookRange(
+            manifest,
+            request,
+            index + 1,
+            restored.document,
+            sourceStart: previous?.sourceEnd ?? 0,
+            segmentStart: previous?.segmentEnd ?? 0,
+          ),
+        );
+        choices.add(restored.userVoiceAssignments);
+      }
+      onProgress(
+        RadocPackageProgress(
+          stage: 'Combining prepared text ranges',
+          completed: count,
+          total: null,
+          unit: 'ranges',
+        ),
+      );
+      requireCurrent();
+      document = await _combineBookExportRanges(ranges, documentId);
+    } finally {
+      await reader.dispose();
+    }
+    requireCurrent();
+    // Apply imported choices in range order, exactly as when reading a book.
+    // The store gives this session's explicit local choices and Resets priority.
+    for (var index = 0; index < ranges.length; index++) {
+      _characters.migrateLegacy({manifest.documentId: choices[index]});
+      _characters.restoreDocument(
+        manifest.documentId,
+        ranges[index].fragment.characterCastRegistry,
+      );
+    }
+    return document;
+  }
+
+  DocumentPreparationPublication _preparedBookRange(
+    RadocAudioManifest manifest,
+    DocumentPreparationRequest request,
+    int sequence,
+    ReaderDocument document, {
+    int sourceStart = 0,
+    int segmentStart = 0,
+  }) {
+    final descriptor = manifest.preparedRanges[sequence - 1];
+    if (document.wordCount != descriptor.endWord - descriptor.startWord) {
+      throw const FormatException(
+        'Prepared audio book range has incorrect word coverage.',
+      );
+    }
+    return DocumentPreparationPublication(
+      request: request,
       sequence: sequence,
       range: PreparedDocumentRange(
-        sourceStart: 0,
-        sourceEnd: document.speakableText.length,
+        sourceStart: sourceStart,
+        sourceEnd: sourceStart + document.speakableText.length,
         sourceLocator: descriptor.sourceLocator,
         continuesParagraph: descriptor.continuesParagraph,
         continuesWord: descriptor.continuesWord,
         wordStart: descriptor.startWord,
         wordEnd: descriptor.endWord,
-        segmentStart: 0,
-        segmentEnd: document.speechDocument.segments.length,
+        segmentStart: segmentStart,
+        segmentEnd: segmentStart + document.speechDocument.segments.length,
       ),
       fragment: document,
       coverage: const {
@@ -362,13 +506,6 @@ extension ReaderAudioBookSupport on ReaderController {
           manifest.preparationComplete &&
           sequence == manifest.preparedRanges.length,
     );
-    _preparedRanges.add(publication);
-    if (_preparedRanges.length > ReaderController.preparedRangeCapacity) {
-      _preparedRanges.removeAt(
-        identical(_preparedRanges.first, _activePreparedRange) ? 1 : 0,
-      );
-    }
-    return publication;
   }
 
   /// Match only effective choices used by this scene. An unrelated Character
@@ -1313,6 +1450,16 @@ extension ReaderAudioBookSupport on ReaderController {
 Future<({ReaderDocument document, Map<String, String> userVoiceAssignments})>
 _readBookRangeFile(String path) => Isolate.run(
   () => decodeReaderDocumentWithPreferences(File(path).readAsStringSync()),
+);
+
+Future<ReaderDocument> _combineBookExportRanges(
+  List<DocumentPreparationPublication> ranges,
+  String documentId,
+) => Isolate.run(
+  () => const ReaderDocumentSerializationService().combinePreparedRanges(
+    ranges,
+    documentId: documentId,
+  ),
 );
 
 Future<DocumentAnalysisRecord> _readBookAnalysisFile(String path) =>
