@@ -14,9 +14,13 @@ import 'package:read_aloud/src/services/speech_audio_packet.dart';
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
 
-  for (final cancel in [false, true]) {
+  for (final (bufferOpening, cancel) in [
+    (false, false),
+    (false, true),
+    (true, false),
+  ]) {
     test(
-      'rendered handoff consumption barrier ${cancel ? 'cancels on Pause' : 'waits for native completion'}',
+      'rendered handoff consumption barrier ${cancel ? 'cancels on Pause' : 'waits for native completion'} (buffer opening: $bufferOpening)',
       () async {
         final player = _FakePlayer();
         final engine = _NoModelEngine(player);
@@ -27,6 +31,7 @@ void main() {
         await engine.playRendered(
           _scene(
             sourceEnd: 4,
+            bufferSynthesizedOpening: bufferOpening,
             continuation: TtsRenderedAudioContinuation(
               next: (_, _) async {
                 legacyCalls++;
@@ -42,6 +47,7 @@ void main() {
           ),
         );
         await entered.future;
+        await _until(() => player.playCalls == 1);
         player.advance(const Duration(seconds: 1));
         await Future<void>.delayed(Duration.zero);
         expect(
@@ -450,6 +456,180 @@ void main() {
   );
 
   test(
+    'synthesized opening holds the native start for its next playable scene',
+    () async {
+      final temp = Directory.systemTemp.createTempSync('book-opening-');
+      addTearDown(() => temp.deleteSync(recursive: true));
+      final player = _FakePlayer();
+      final engine = _NoModelEngine(player);
+      addTearDown(() => _close(engine));
+      final following = Completer<TtsRenderedAudioRequest?>();
+      final demanded = Completer<void>();
+      final followingPublication = Completer<TtsRenderedSceneCompletion>();
+      final activity = <TtsPlaybackActivity>[];
+      final openingProgress = <(Duration, Duration?)>[];
+      final activated = <int>[];
+      var ready = 0;
+      var completed = 0;
+      engine.onActivity = activity.add;
+      engine.onComplete = () => completed++;
+      await engine.playRendered(
+        _packetScene(
+          temp,
+          Future.value(_onePacketCompletion('scene', 2043)),
+          frames: 2043,
+          sourceEnd: 4,
+          bufferSynthesizedOpening: true,
+          onOpeningBufferProgress: (lead, target) =>
+              openingProgress.add((lead, target)),
+          onReady: (_) => ready++,
+          activate: () => activated.add(0),
+          continuation: TtsRenderedAudioContinuation(
+            next: (_, _) {
+              demanded.complete();
+              return following.future;
+            },
+          ),
+        ),
+      );
+      await demanded.future;
+      expect(player.installCalls, 0);
+      expect(player.playCalls, 0);
+      expect(ready, 0);
+      expect(activity.last.phase, TtsPlaybackPhase.buffering);
+      expect(
+        activity.last.bufferedLeadTime,
+        const Duration(milliseconds: 2043),
+      );
+      expect(
+        activity.last.totalChunkCount,
+        0,
+        reason: 'Total is still unknown.',
+      );
+      expect(activated, isEmpty);
+      expect(openingProgress, [
+        (const Duration(milliseconds: 2043), const Duration(seconds: 4)),
+      ]);
+
+      following.complete(
+        _packetScene(
+          temp,
+          followingPublication.future,
+          id: 'next',
+          sequence: 1,
+          startWord: 2,
+          sourceEnd: 4,
+          frames: 2500,
+          activate: () => activated.add(2),
+        ),
+      );
+      await _until(() => player.playCalls == 1);
+      expect(followingPublication.isCompleted, isFalse);
+      expect(player.sources.map((p) => p.split('/').last), [
+        'scene-0.wav',
+        'next-0.wav',
+      ]);
+      expect(player.installCalls, 1);
+      expect(player.addCalls, 0);
+      expect(openingProgress.last, (const Duration(milliseconds: 4543), null));
+      expect(ready, 1);
+      expect(activated, [0]);
+
+      player.moveTo(1);
+      expect(activated, [
+        0,
+        0,
+        2,
+      ]); // Finish the published first scene at the join.
+      player.complete();
+      expect(completed, 0);
+      followingPublication.complete(_onePacketCompletion('next', 2500));
+      await _until(() => completed == 1);
+    },
+  );
+
+  test(
+    'synthesized opening below target admits only after verified EOF',
+    () async {
+      final temp = Directory.systemTemp.createTempSync('book-opening-eof-');
+      addTearDown(() => temp.deleteSync(recursive: true));
+      final player = _FakePlayer();
+      final engine = _NoModelEngine(player);
+      addTearDown(() => _close(engine));
+      final publication = Completer<TtsRenderedSceneCompletion>();
+      final demanded = Completer<void>();
+      var completed = 0;
+      engine.onComplete = () => completed++;
+      await engine.playRendered(
+        _packetScene(
+          temp,
+          publication.future,
+          bufferSynthesizedOpening: true,
+          continuation: TtsRenderedAudioContinuation(
+            next: (_, _) async {
+              demanded.complete();
+              return null;
+            },
+          ),
+        ),
+      );
+      await demanded.future;
+      expect(player.playCalls, 0);
+      publication.complete(_onePacketCompletion('scene', 500));
+      await _until(() => player.playCalls == 1);
+      player.complete();
+      await _until(() => engine.debugPlaybackPinCount == 0);
+      expect(completed, 1);
+    },
+  );
+
+  for (final cancel in [true, false]) {
+    test(
+      'synthesized opening ${cancel ? 'cancels while waiting' : 'fails before admission'} and can replay the first saved passage',
+      () async {
+        final player = _FakePlayer();
+        final engine = _NoModelEngine(player);
+        addTearDown(() => _close(engine));
+        final following = Completer<TtsRenderedAudioRequest?>();
+        final demanded = Completer<void>();
+        final errors = <String>[];
+        var cancelled = false;
+        engine.onError = errors.add;
+        await engine.playRendered(
+          _scene(
+            sourceEnd: 4,
+            bufferSynthesizedOpening: true,
+            continuation: TtsRenderedAudioContinuation(
+              next: (_, cancellation) {
+                cancellation.then((_) => cancelled = true);
+                demanded.complete();
+                return following.future;
+              },
+            ),
+          ),
+        );
+        await demanded.future;
+        expect(engine.debugPlaybackPinCount, 1);
+        if (cancel) await engine.pause().timeout(const Duration(seconds: 2));
+        following.completeError(StateError('successor preparation failed'));
+        await _until(() => engine.pendingPlaybackPreparationTasks == 0);
+        expect(cancelled, isTrue);
+        expect(
+          errors,
+          cancel ? isEmpty : [contains('successor preparation failed')],
+        );
+        expect(player.playCalls, 0);
+        expect(player.sources, isEmpty);
+        expect(engine.debugPlaybackPinCount, 0);
+
+        await engine.playRendered(_scene());
+        await _until(() => player.playCalls == 1);
+        expect(player.sources.single, contains('/scene.wav'));
+      },
+    );
+  }
+
+  test(
     'pruning retains native head when logical index leads, and pins until removal ACK',
     () async {
       final player = _FakePlayer()..removeGate = Completer<void>();
@@ -738,15 +918,24 @@ TtsRenderedAudioRequest _packetScene(
   Future<TtsRenderedSceneCompletion> completion, {
   int index = 0,
   int start = 0,
+  int? sequence,
+  int startWord = 0,
   int sourceEnd = 2,
+  int frames = 500,
+  String id = 'scene',
   String text = 'one two',
   bool silent = false,
+  bool bufferSynthesizedOpening = false,
+  void Function(Duration, Duration?)? onOpeningBufferProgress,
+  void Function(RenderedAudioPlaybackAcknowledgment)? onReady,
+  void Function()? activate,
   TtsRenderedAudioContinuation? continuation,
 }) {
-  final path = '${temp.path}/packet-$index.wav';
+  final path = '${temp.path}/$id-$index.wav';
+  final bytes = frames * 2;
   final header = ByteData(44)
     ..setUint32(0, 0x52494646)
-    ..setUint32(4, 1036, Endian.little)
+    ..setUint32(4, bytes + 36, Endian.little)
     ..setUint32(8, 0x57415645)
     ..setUint32(12, 0x666d7420)
     ..setUint32(16, 16, Endian.little)
@@ -757,11 +946,11 @@ TtsRenderedAudioRequest _packetScene(
     ..setUint16(32, 2, Endian.little)
     ..setUint16(34, 16, Endian.little)
     ..setUint32(36, 0x64617461)
-    ..setUint32(40, 1000, Endian.little);
-  final pcm = ByteData(1000);
+    ..setUint32(40, bytes, Endian.little);
+  final pcm = ByteData(bytes);
   // A deliberately non-silent deterministic fixture tests placement/coverage,
   // not speech quality or acoustic continuity.
-  for (var i = 0; i < 500 && !silent; i++) {
+  for (var i = 0; i < frames && !silent; i++) {
     pcm.setInt16(i * 2, i.isEven ? 2000 : -2000, Endian.little);
   }
   File(path).writeAsBytesSync([
@@ -772,10 +961,10 @@ TtsRenderedAudioRequest _packetScene(
     documentId: 'book',
     manifestIdentity: 'manifest',
     intentRevision: 1,
-    sceneId: 'scene',
+    sceneId: id,
     text: text,
-    startWordIndex: 0,
-    endWordIndex: text.split(' ').length,
+    startWordIndex: startWord,
+    endWordIndex: startWord + text.split(' ').length,
     sourceEndWordIndex: sourceEnd,
     startOffset: 0,
     sceneTurns: const [],
@@ -785,22 +974,35 @@ TtsRenderedAudioRequest _packetScene(
       channels: 1,
       bitsPerSample: 16,
     ),
-    duration: const Duration(milliseconds: 500),
-    rangeSequence: index,
+    duration: Duration(milliseconds: frames),
+    rangeSequence: sequence ?? index,
     audioPacket: SpeechAudioPacket(
       sessionId: 'producer',
       generationId: 'producer-generation',
-      chunkId: 'scene',
+      chunkId: id,
       audioPath: path,
       packetIndex: index,
       frameStart: start,
-      frameCount: 500,
+      frameCount: frames,
       sampleRate: 1000,
     ),
     sceneCompletion: completion,
+    bufferSynthesizedOpening: bufferSynthesizedOpening,
+    onOpeningBufferProgress: onOpeningBufferProgress,
+    onPlaybackReady: onReady,
+    onRangeActive: activate,
     continuation: continuation,
   );
 }
+
+TtsRenderedSceneCompletion _onePacketCompletion(String scene, int frames) =>
+    TtsRenderedSceneCompletion(
+      sceneId: scene,
+      frameCount: frames,
+      packetCount: 1,
+      duration: Duration(milliseconds: frames),
+      onsetTrimFrames: 0,
+    );
 
 TtsRenderedAudioRequest _scene({
   String id = 'scene',
@@ -813,6 +1015,7 @@ TtsRenderedAudioRequest _scene({
   void Function()? activate,
   TtsRenderedAudioContinuation? continuation,
   Duration duration = const Duration(seconds: 1),
+  bool bufferSynthesizedOpening = false,
 }) => TtsRenderedAudioRequest(
   documentId: 'book',
   manifestIdentity: 'manifest-sha256',
@@ -845,6 +1048,7 @@ TtsRenderedAudioRequest _scene({
   onPlaybackReady: onReady,
   onRangeActive: activate,
   continuation: continuation,
+  bufferSynthesizedOpening: bufferSynthesizedOpening,
 );
 
 Future<void> _until(bool Function() ready) async {

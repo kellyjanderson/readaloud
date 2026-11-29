@@ -1027,17 +1027,7 @@ class KokoroTtsEngine
       _continuationCancelled.future.then((_) => null),
     ]);
     if (!current() || result == null) return const [];
-    final ready = await _finishPacketScene(request.sceneId, result);
-    if (_activePlaybackToken != null && current()) {
-      for (final chunk in ready) {
-        await _appendReadyChunkToActiveQueue(
-          chunk,
-          generationId: _activeGenerationId,
-        );
-      }
-      await _resumeAfterUnderrunIfPossible();
-    }
-    return ready;
+    return _finishPacketScene(request.sceneId, result);
   }
 
   Future<List<_PlaybackChunk>> _renderedChunks(
@@ -1086,79 +1076,38 @@ class KokoroTtsEngine
     int token,
     TtsRenderedAudioRequest request,
   ) async {
+    final generation = 'rendered_$token';
     bool current() =>
         token == _requestToken &&
+        generation == _activeGenerationId &&
         !_initializationClosed &&
         request.isCurrent?.call() != false;
-    final generation = 'rendered_$token';
-    try {
-      _activeGenerationId = generation;
-      _renderedGenerationId = generation;
-      _activeDocumentId = request.documentId;
-      _activeSessionId = generation;
-      _continuationCancelled = Completer<void>();
-      var consumed = request;
-      var firstChunks = await _renderedChunks(consumed, generation, current);
-      while (firstChunks.isEmpty && current()) {
-        final next = consumed.continuation;
-        if (next == null) {
-          firstChunks = await _awaitRenderedCompletion(consumed, current);
-          break;
-        }
-        final following = await Future.any<TtsRenderedAudioRequest?>([
-          next.demandNext(
-            consumed.rangeSequence,
-            _continuationCancelled.future,
-            awaitConsumed: () => _awaitRenderedConsumption(consumed, current),
-          ),
-          _continuationCancelled.future.then((_) => null),
-        ]);
-        if (!current()) return;
-        if (following == null) {
-          firstChunks = await _awaitRenderedCompletion(consumed, current);
-          break;
-        }
-        if (following.sceneId != consumed.sceneId ||
-            following.rangeSequence != consumed.rangeSequence + 1) {
-          throw StateError('Incomplete silent packet scene.');
-        }
-        consumed = following;
-        firstChunks = await _renderedChunks(consumed, generation, current);
-      }
-      if (!current()) return;
-      final first = firstChunks.first;
-      _rangeActivations.clear();
-      if (request.onRangeActive case final activate?) {
-        _rangeActivations[request.startWordIndex] = activate;
-      }
-      _expectedChunkCount = 1;
-      // A missing continuation before the declared end is a gap, never EOF.
-      _remainingPlannedChunkCount =
-          request.endWordIndex < request.sourceEndWordIndex ||
-              request.continuation != null ||
-              request.audioPacket != null
-          ? 1
-          : 0;
-      _playbackPins.pin(generation, first.chunkId, first.filePath);
-      _emitActivity(
-        _playbackActivityForPhase(
-          TtsPlaybackPhase.buffering,
-          totalChunkCount: _expectedChunkCount,
-        ),
-      );
+    final opening = <_PlaybackChunk>[];
+    final policy = _newPlaybackAdmissionPolicy();
+    var nativeInstallAttempted = false;
+    Duration openingLead() => kokoroPlayableLead(
+      _initialBufferedQueueLeadTime(opening),
+      playerSpeed: _player.speed,
+    );
+
+    Future<void> startPlayback() async {
+      if (!current() || _activePlaybackToken == token) return;
+      if (opening.isEmpty) throw StateError('No playable rendered audio.');
+      request.onOpeningBufferProgress?.call(openingLead(), null);
       final installed = await _mutateAudioQueue(() async {
         if (!current()) return;
-        _activeChunks = firstChunks;
+        _activeChunks = List.of(opening);
         _currentChunkIndex = 0;
         _currentQueueBaseIndex = 0;
-        _nextReadyWord = first.endWordIndex;
+        _nextReadyWord = opening.last.endWordIndex;
         final ready = await kokoroInstallPreparedPlayback(
           isCurrent: current,
           install: () async {
             await _player.setVolume(_volume);
             if (!current()) return;
+            nativeInstallAttempted = true;
             await _player.setAudioSources(
-              firstChunks.map((c) => AudioSource.file(c.filePath)).toList(),
+              opening.map((c) => AudioSource.file(c.filePath)).toList(),
             );
           },
           clearStale: () async {
@@ -1171,6 +1120,7 @@ class KokoroTtsEngine
         if (ready) _activePlaybackToken = token;
       });
       if (!installed || !current() || _activePlaybackToken != token) return;
+      opening.clear();
       request.onPlaybackReady?.call(
         RenderedAudioPlaybackAcknowledgment(
           documentId: request.documentId,
@@ -1185,8 +1135,8 @@ class KokoroTtsEngine
       _emitActivity(
         _playbackActivityForPhase(
           TtsPlaybackPhase.playing,
-          bufferedChunkCount: 1,
-          totalChunkCount: 1,
+          bufferedChunkCount: _activeChunks.length,
+          totalChunkCount: _expectedChunkCount,
         ),
       );
       _onStatus?.call(null);
@@ -1201,121 +1151,168 @@ class KokoroTtsEngine
           }
         }),
       );
-      await _continueRenderedScenes(token, consumed, generation);
+    }
+
+    Future<void> acceptChunks(List<_PlaybackChunk> chunks) async {
+      for (final chunk in chunks) {
+        if (!current()) return;
+        _playbackPins.pin(generation, chunk.chunkId, chunk.filePath);
+        ++_expectedChunkCount;
+        if (_activePlaybackToken == token) {
+          await _appendReadyChunkToActiveQueue(chunk, generationId: generation);
+        } else {
+          opening.add(chunk);
+          // A batch can follow leading-silence correction. Keep the initial
+          // native playlist bounded even when one pull produces several chunks.
+          if (opening.length == policy.maxChunks) await startPlayback();
+        }
+      }
+      if (!current()) return;
+      if (_activePlaybackToken == token) {
+        await _resumeAfterUnderrunIfPossible();
+      } else if (opening.isNotEmpty) {
+        final lead = _initialBufferedQueueLeadTime(opening);
+        _emitActivity(
+          _playbackActivityForPhase(
+            TtsPlaybackPhase.buffering,
+            bufferedChunkCount: opening.length,
+            bufferedLead: lead,
+          ),
+        );
+        final playable = openingLead();
+        if (!request.bufferSynthesizedOpening ||
+            playable >= kokoroStartupMinimumBufferedLeadTime) {
+          await startPlayback();
+        } else {
+          request.onOpeningBufferProgress?.call(
+            playable,
+            kokoroStartupMinimumBufferedLeadTime,
+          );
+        }
+      }
+    }
+
+    Future<void> finishScene(TtsRenderedAudioRequest scene) async {
+      await acceptChunks(await _awaitRenderedCompletion(scene, current));
+    }
+
+    void addActivation(TtsRenderedAudioRequest scene) {
+      if (scene.onRangeActive case final activate?) {
+        _rangeActivations.putIfAbsent(scene.startWordIndex, () => activate);
+      }
+    }
+
+    try {
+      _activeGenerationId = generation;
+      _renderedGenerationId = generation;
+      _activeDocumentId = request.documentId;
+      _activeSessionId = generation;
+      final cancelled = (_continuationCancelled = Completer<void>()).future;
+      _rangeActivations.clear();
+      _remainingPlannedChunkCount = 1;
+      var previous = request;
+      addActivation(previous);
+      await acceptChunks(await _renderedChunks(previous, generation, current));
+      while (current()) {
+        final continuation = previous.continuation;
+        TtsRenderedAudioRequest? following;
+        if (continuation != null) {
+          if (_activePlaybackToken == token) {
+            await _awaitPlaybackCredit(policy, current);
+            if (!current()) return;
+          }
+          final preceding = previous;
+          following = await Future.any<TtsRenderedAudioRequest?>([
+            continuation.demandNext(
+              preceding.rangeSequence,
+              cancelled,
+              awaitConsumed: () async {
+                // A destructive handoff can wait for real native consumption.
+                // Install this prefix first if the opening is still buffering.
+                await finishScene(preceding);
+                await startPlayback();
+                await _awaitRenderedConsumption(preceding, current);
+              },
+            ),
+            cancelled.then((_) => null),
+          ]);
+          if (!current()) return;
+        }
+        if (following == null) {
+          await finishScene(previous);
+          if (!current()) return;
+          if (previous.endWordIndex != request.sourceEndWordIndex) {
+            throw StateError(
+              'Rendered audio coverage gap at word ${previous.endWordIndex}.',
+            );
+          }
+          _remainingPlannedChunkCount = 0;
+          _signalBuffer();
+          await startPlayback();
+          // Native audio may have ended while the consumer awaited EOF.
+          if (current() &&
+              _activePlaybackToken == token &&
+              _player.processingState == ProcessingState.completed) {
+            _emitFinalProgress();
+            unawaited(_resetPlaybackState());
+            _onComplete?.call();
+          }
+          return;
+        }
+        final sameScene =
+            previous.audioPacket != null &&
+            following.audioPacket != null &&
+            following.sceneId == previous.sceneId;
+        if (!sameScene) {
+          await finishScene(previous);
+          if (!current()) return;
+        }
+        if (following.isCurrent?.call() == false ||
+            following.rangeSequence != previous.rangeSequence + 1 ||
+            (sameScene
+                ? following.startWordIndex != previous.startWordIndex ||
+                      following.endWordIndex != previous.endWordIndex ||
+                      following.text != previous.text ||
+                      following.startOffset != previous.startOffset ||
+                      jsonEncode(
+                            following.sceneTurns.map((t) => t.toMap()).toList(),
+                          ) !=
+                          jsonEncode(
+                            previous.sceneTurns.map((t) => t.toMap()).toList(),
+                          ) ||
+                      following.boundaryClass != previous.boundaryClass ||
+                      following.isInitialScene != previous.isInitialScene ||
+                      following.previousTrailingSilence !=
+                          previous.previousTrailingSilence ||
+                      !identical(
+                        following.sceneCompletion,
+                        previous.sceneCompletion,
+                      )
+                : following.startWordIndex != previous.endWordIndex) ||
+            following.documentId != request.documentId ||
+            following.manifestIdentity != request.manifestIdentity ||
+            following.intentRevision != request.intentRevision ||
+            following.sourceEndWordIndex != request.sourceEndWordIndex) {
+          throw StateError('Non-contiguous or stale rendered audio scene.');
+        }
+        addActivation(following);
+        await acceptChunks(
+          await _renderedChunks(following, generation, current),
+        );
+        previous = following;
+      }
     } catch (error) {
       if (current()) {
         await _terminatePreparationFailure(
           'Rendered audio playback failed: $error',
         );
       }
-    }
-  }
-
-  Future<void> _continueRenderedScenes(
-    int token,
-    TtsRenderedAudioRequest initial,
-    String generation,
-  ) async {
-    bool current() =>
-        token == _requestToken &&
-        generation == _activeGenerationId &&
-        initial.isCurrent?.call() != false;
-    var previous = initial;
-    final policy = _newPlaybackAdmissionPolicy();
-    while (current()) {
-      final continuation = previous.continuation;
-      if (continuation == null) {
-        await _awaitRenderedCompletion(previous, current);
-        if (!current()) return;
-        if (previous.endWordIndex != initial.sourceEndWordIndex) {
-          throw StateError(
-            'Rendered audio coverage gap at word ${previous.endWordIndex}.',
-          );
-        }
-        break;
-      }
-      await _awaitPlaybackCredit(policy, current);
-      if (!current()) return;
-      final following = await Future.any([
-        continuation.demandNext(
-          previous.rangeSequence,
-          _continuationCancelled.future,
-          awaitConsumed: () => _awaitRenderedConsumption(previous, current),
-        ),
-        _continuationCancelled.future.then<TtsRenderedAudioRequest?>(
-          (_) => null,
-        ),
-      ]);
-      if (!current()) return;
-      if (following == null) {
-        await _awaitRenderedCompletion(previous, current);
-        if (!current()) return;
-        if (previous.endWordIndex != initial.sourceEndWordIndex) {
-          throw StateError(
-            'Rendered audio coverage gap at word ${previous.endWordIndex}.',
-          );
-        }
-        break;
-      }
-      final sameScene =
-          previous.audioPacket != null &&
-          following.audioPacket != null &&
-          following.sceneId == previous.sceneId;
-      if (!sameScene) {
-        await _awaitRenderedCompletion(previous, current);
-        if (!current()) return;
-      }
-      if (following.isCurrent?.call() == false ||
-          following.rangeSequence != previous.rangeSequence + 1 ||
-          (sameScene
-              ? following.startWordIndex != previous.startWordIndex ||
-                    following.endWordIndex != previous.endWordIndex ||
-                    following.text != previous.text ||
-                    following.startOffset != previous.startOffset ||
-                    jsonEncode(
-                          following.sceneTurns.map((t) => t.toMap()).toList(),
-                        ) !=
-                        jsonEncode(
-                          previous.sceneTurns.map((t) => t.toMap()).toList(),
-                        ) ||
-                    following.boundaryClass != previous.boundaryClass ||
-                    following.isInitialScene != previous.isInitialScene ||
-                    following.previousTrailingSilence !=
-                        previous.previousTrailingSilence ||
-                    !identical(
-                      following.sceneCompletion,
-                      previous.sceneCompletion,
-                    )
-              : following.startWordIndex != previous.endWordIndex) ||
-          following.documentId != initial.documentId ||
-          following.manifestIdentity != initial.manifestIdentity ||
-          following.intentRevision != initial.intentRevision ||
-          following.sourceEndWordIndex != initial.sourceEndWordIndex) {
-        throw StateError('Non-contiguous or stale rendered audio scene.');
-      }
-      final chunks = await _renderedChunks(following, generation, current);
-      if (!current()) return;
-      if (following.onRangeActive case final activate?) {
-        _rangeActivations[following.startWordIndex] = activate;
-      }
-      for (final chunk in chunks) {
-        _playbackPins.pin(generation, chunk.chunkId, chunk.filePath);
-        ++_expectedChunkCount;
-        await _appendReadyChunkToActiveQueue(chunk, generationId: generation);
-      }
-      if (!current()) return;
-      await _resumeAfterUnderrunIfPossible();
-      previous = following;
-    }
-    if (current()) {
-      _remainingPlannedChunkCount = 0;
-      _signalBuffer();
-      // A player that exhausted the last source while EOF was being verified
-      // needs the same completion handling as a fresh native completed event.
-      if (_player.processingState == ProcessingState.completed) {
-        _emitFinalProgress();
-        unawaited(_resetPlaybackState());
-        _onComplete?.call();
+    } finally {
+      if (!nativeInstallAttempted) {
+        // Pause keeps native playlist pins. A cancelled opening never reached it.
+        _playbackPins.releaseSnapshot(
+          _playbackPins.snapshot(generation: generation),
+        );
       }
     }
   }
@@ -1324,9 +1321,6 @@ class KokoroTtsEngine
     TtsRenderedAudioRequest request,
     bool Function() current,
   ) async {
-    // Final publication and native playback consumption are separate receipts.
-    // Finish any packet publication before checking the final queued source.
-    await _awaitRenderedCompletion(request, current);
     if (!current()) throw const PlanningCancelled();
     if (_activePlaybackToken == null || _activeChunks.isEmpty) {
       throw StateError(
@@ -4442,10 +4436,14 @@ class KokoroTtsEngine
     TtsPlaybackPhase phase, {
     int bufferedChunkCount = 0,
     int totalChunkCount = 0,
+    Duration? bufferedLead,
   }) {
     final leadTime = phase == TtsPlaybackPhase.idle
         ? Duration.zero
-        : kokoroPlayableLead(_preparedLead(), playerSpeed: _player.speed);
+        : kokoroPlayableLead(
+            bufferedLead ?? _preparedLead(),
+            playerSpeed: _player.speed,
+          );
     final pressure = phase == TtsPlaybackPhase.idle
         ? TtsBufferPressure.none
         : leadTime <= kokoroCriticalBufferedLeadTime
