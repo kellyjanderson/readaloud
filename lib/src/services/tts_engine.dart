@@ -168,6 +168,8 @@ class TtsRenderedAudioRequest {
     this.continuation,
     this.audioPacket,
     this.sceneCompletion,
+    this.bufferSynthesizedOpening = false,
+    this.onOpeningBufferProgress,
     this.boundaryClass = BreakClass.none,
     this.isInitialScene = true,
     this.previousTrailingSilence,
@@ -196,6 +198,15 @@ class TtsRenderedAudioRequest {
   final TtsRenderedAudioContinuation? continuation;
   final SpeechAudioPacket? audioPacket;
   final Future<TtsRenderedSceneCompletion>? sceneCompletion;
+
+  /// The opening passage required synthesis for this playback intent. Allow
+  /// contiguous successor audio to buffer before admitting native playback.
+  final bool bufferSynthesizedOpening;
+
+  /// Playable prefix duration and the lead target. A null target means the
+  /// prefix is ready and native source installation is pending.
+  final void Function(Duration buffered, Duration? target)?
+  onOpeningBufferProgress;
   final BreakClass boundaryClass;
   final bool isInitialScene;
   final Duration? previousTrailingSilence;

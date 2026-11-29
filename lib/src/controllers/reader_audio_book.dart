@@ -51,7 +51,7 @@ class _ReaderAudioBook {
 }
 
 extension ReaderAudioBookSupport on ReaderController {
-  /// The screen resolves launch/open/restore intake before synthesis startup.
+  /// An explicit launch input may warm synthesis after document intake.
   Future<void> completeInitialIntake() async {
     if (_disposed ||
         _modelPreparationCancelled ||
@@ -173,6 +173,12 @@ extension ReaderAudioBookSupport on ReaderController {
         _requireRevision(revision);
         session = _ReaderAudioBook(package, book, _selectedTtsEngineId, lease);
         _audioBook = session;
+        if (_startupSupersededByBook) {
+          _operations.stopBlockingOwner(OperationOwnerKind.model);
+          _speechResourceProgress = null;
+          _isInitializing = false;
+          _startupError = null;
+        }
         characterAnalysis.loadBookRecord = (request, isCurrent) async {
           final member =
               'analysis/${DocumentAnalysisRecord.requestKey(request)}.json';
@@ -249,8 +255,6 @@ extension ReaderAudioBookSupport on ReaderController {
         _hasCompleteDocumentSnapshot =
             book.manifest.preparationComplete &&
             book.manifest.preparedRanges.length == 1;
-        _isInitializing = false;
-        _startupError = null;
         await _rememberOpenedDocumentPath(path, revision: revision);
         _requireRevision(revision);
         _notifyAudioBookChanged();
@@ -581,13 +585,19 @@ extension ReaderAudioBookSupport on ReaderController {
     Future<void>? cancelled,
     _BookScene? previous,
     bool prepareAhead = false,
+    int? resumeWord,
   }) async {
     if (!prepareAhead) {
-      _audioGapWord = word;
+      _audioGapWord = resumeWord ?? word;
       _statusMessage = 'This passage needs audio. Preparing its speech model…';
       _notifyAudioBookChanged();
     }
-    if (!_synthesisInitialized) await retryInitialization();
+    if (!_synthesisInitialized) {
+      await Future.any<void>([
+        _retryInitialization(isCurrent: current),
+        cancelled ?? _playbackCancellation.future,
+      ]);
+    }
     if (!current()) throw const PlanningCancelled();
     if (_startupError != null) {
       throw StateError('This passage needs rendering: $_startupError');
@@ -771,10 +781,16 @@ extension ReaderAudioBookSupport on ReaderController {
         _audioGapWord ??
         (_currentWordIndex + (_activePreparedRange?.range.wordStart ?? 0));
     if (_playbackEndedAtDocumentEnd || word >= manifest.totalWords) word = 0;
-    var firstScene = await _findBookScene(session, word, current);
+    final firstScene = await _findBookScene(session, word, current);
+    final bufferSynthesizedOpening = firstScene == null;
     _BookRenderStream? rendering;
     _BookPlaybackPart? firstPart;
     if (!current()) return true;
+    const openingScope = 'Buffer opening audio';
+    final lastOpening = _operations.currentInLane(
+      '${OperationOwnerKind.readingStage.name}:${PreparationStage.synthesis.name}:$openingScope',
+    );
+    if (lastOpening != null) _operations.clearFailure(lastOpening);
     if (firstScene == null) {
       final publishedEngine = _demandedBookEngine(session);
       if (publishedEngine != null) {
@@ -826,9 +842,83 @@ extension ReaderAudioBookSupport on ReaderController {
     String? activePacketScene;
     late TtsRenderedAudioContinuation continuation;
     ({int word, Future<_BookScene> scene, Completer<void> cancel})? lookahead;
+    ReadingStageTicket? openingBuffer;
+    var openingMillis = 0;
+    var openingAdmitted = false;
+    int? openingGap;
     unawaited(
-      playbackCancelled.then<void>((_) => lookahead?.cancel.complete()),
+      playbackCancelled.then<void>((_) {
+        lookahead?.cancel.complete();
+        final ticket = openingBuffer;
+        if (ticket == null || openingAdmitted) return;
+        final failed =
+            _playbackIntent == playbackIntent + 1 &&
+            _playbackState == ReaderPlaybackPrimaryState.failed;
+        publishReadingStage(
+          ticket,
+          PreparationProgress(
+            stage: PreparationStage.synthesis,
+            state: failed
+                ? PreparationWorkState.failed
+                : PreparationWorkState.cancelled,
+            completed: openingMillis,
+            unit: 'ms of audio',
+            error: failed ? _statusMessage : null,
+          ),
+        );
+      }),
     );
+
+    void reportOpeningBuffer(Duration buffered, Duration? target) {
+      if (!current()) return;
+      final ticket = openingBuffer ??= beginReadingStage(
+        PreparationStage.synthesis,
+        producerId: 'book-opening-buffer',
+        scope: openingScope,
+      );
+      openingMillis = buffered.inMilliseconds;
+      publishReadingStage(
+        ticket,
+        PreparationProgress(
+          stage: PreparationStage.synthesis,
+          state: target == null
+              ? PreparationWorkState.waiting
+              : PreparationWorkState.working,
+          completed: openingMillis,
+          total: target?.inMilliseconds,
+          unit: 'ms of audio',
+          waitingReason: target == null
+              ? 'Preparing the audio player…'
+              : 'Buffering opening audio…',
+        ),
+      );
+    }
+
+    void acknowledgePlayback(RenderedAudioPlaybackAcknowledgment ack) {
+      if (!current() ||
+          ack.documentId != manifest.documentId ||
+          ack.manifestIdentity != session.book.manifestDigest ||
+          ack.intentRevision != playbackIntent) {
+        return;
+      }
+      _acknowledgedPlaybackIntent = playbackIntent;
+      if (openingGap != null && _audioGapWord == word) {
+        _audioGapWord = openingGap;
+      }
+      if (openingBuffer case final ticket? when !openingAdmitted) {
+        openingAdmitted = true;
+        publishReadingStage(
+          ticket,
+          PreparationProgress(
+            stage: PreparationStage.synthesis,
+            state: PreparationWorkState.complete,
+            completed: openingMillis,
+            total: openingMillis,
+            unit: 'ms of audio',
+          ),
+        );
+      }
+    }
 
     void prepareUpcomingGap() {
       final previous = previousScene;
@@ -905,10 +995,20 @@ extension ReaderAudioBookSupport on ReaderController {
       lookahead = (word: gap.word, scene: scene, cancel: cancel);
     }
 
+    int resumeWordForGap(int gapWord) {
+      if (bufferSynthesizedOpening &&
+          _acknowledgedPlaybackIntent != playbackIntent) {
+        openingGap = gapWord;
+        return word;
+      }
+      return gapWord;
+    }
+
     Future<TtsRenderedAudioRequest> request(
       _BookPlaybackPart part,
       int i,
     ) async {
+      final bufferOpening = i == 0 && bufferSynthesizedOpening;
       if (part.packet case final packet?) {
         final rangeIndex = manifest.preparedRanges.indexWhere(
           (r) =>
@@ -948,6 +1048,8 @@ extension ReaderAudioBookSupport on ReaderController {
           audioPath: packet.packet.audioPath,
           audioPacket: packet.packet,
           sceneCompletion: packet.sceneCompletion,
+          bufferSynthesizedOpening: bufferOpening,
+          onOpeningBufferProgress: bufferOpening ? reportOpeningBuffer : null,
           boundaryClass: packet.boundaryClass,
           isInitialScene: packet.isInitialScene,
           previousTrailingSilence: packet.previousTrailingSilence,
@@ -960,14 +1062,7 @@ extension ReaderAudioBookSupport on ReaderController {
           rangeSequence: i,
           isCurrent: current,
           continuation: continuation,
-          onPlaybackReady: (ack) {
-            if (current() &&
-                ack.documentId == manifest.documentId &&
-                ack.manifestIdentity == session.book.manifestDigest &&
-                ack.intentRevision == playbackIntent) {
-              _acknowledgedPlaybackIntent = playbackIntent;
-            }
-          },
+          onPlaybackReady: acknowledgePlayback,
           onRangeActive: () {
             final identity = '${packet.sceneId}:${packet.startWordIndex}';
             if (!current() || activePacketScene == identity) return;
@@ -1056,17 +1151,12 @@ extension ReaderAudioBookSupport on ReaderController {
           bitsPerSample: 16,
         ),
         duration: resolvedAudio.duration,
+        bufferSynthesizedOpening: bufferOpening,
+        onOpeningBufferProgress: bufferOpening ? reportOpeningBuffer : null,
         rangeSequence: i,
         isCurrent: current,
         continuation: continuation,
-        onPlaybackReady: (ack) {
-          if (current() &&
-              ack.documentId == manifest.documentId &&
-              ack.manifestIdentity == session.book.manifestDigest &&
-              ack.intentRevision == playbackIntent) {
-            _acknowledgedPlaybackIntent = playbackIntent;
-          }
-        },
+        onPlaybackReady: acknowledgePlayback,
         onRangeActive: () {
           if (!current()) return;
           _document = range.fragment;
@@ -1120,7 +1210,7 @@ extension ReaderAudioBookSupport on ReaderController {
       _BookPlaybackPart part;
       final prepared = lookahead;
       if (prepared != null && prepared.word == wordEnd) {
-        if (next == null) _audioGapWord = wordEnd;
+        if (next == null) _audioGapWord = resumeWordForGap(wordEnd);
         final scene = await Future.any<_BookScene?>([
           prepared.scene,
           cancelled.then((_) => null),
@@ -1164,6 +1254,7 @@ extension ReaderAudioBookSupport on ReaderController {
           () => !canceled && current(),
           cancelled: cancelled,
           previous: previousScene,
+          resumeWord: resumeWordForGap(wordEnd),
         );
         final first = await rendering!.take();
         if (first == null) throw StateError('Rendering produced no audio.');
@@ -1173,7 +1264,7 @@ extension ReaderAudioBookSupport on ReaderController {
       }
       if (canceled || !current()) throw const PlanningCancelled();
       if (part.startWord != wordEnd) {
-        _audioGapWord = wordEnd;
+        _audioGapWord = resumeWordForGap(wordEnd);
         throw StateError(
           'Audio ends at word $wordEnd. Press Play to render the next passage with its speech model.',
         );

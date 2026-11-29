@@ -239,18 +239,43 @@ the existing WorkCharacterStore without replacing newer local selections; an
 explicit republish also merges unread ranges before serializing their registry.
 Analysis records remain separately loadable through the existing analysis owner.
 
-Normal app startup keeps synthesis deferred while intake is unresolved or only
-the idle sample is visible. A Play request during import stays pending until
+Normal app startup keeps synthesis deferred while intake is unresolved, while
+the idle sample is visible and after passive restore of the remembered document.
+A Play request during import stays pending until
 the current document is prepared. Complete rendered books enter the existing
 player's rendered-audio capability without model initialization, voice loading,
 binding preparation or inference. The book also defers optional chapter analysis
-until an explicit synthesis path needs chapter evidence. Successfully opened source documents can
-still warm the engine at startup. A missing or invalid scene demands the
+until an explicit synthesis path needs chapter evidence. A source supplied as
+explicit launch input can warm the engine after intake. If a rendered book
+replaces that source, the single engine startup attempt may drain, with its
+model activity retained as nonblocking history. Its late result cannot change
+the book's voice selection or publish a reader startup failure. Model demand
+from the book waits for the old attempt to settle and captures its own voice
+intent if the document and Play request are still current. A missing or invalid
+scene demands the
 existing bounded export/synthesis path. [R04 evidence](https://github.com/kellyjanderson/readaloud/issues/158)
 Validated incremental audio packets can enter playback before that scene's final
 publication; the controller awaits completion before returning to saved-scene
-resolution. Valid following scenes
-are reused. Historical boundaries incompatible with prepared segments are refused
+resolution. When the opening passage needs synthesis, the same serial continuation
+collects contiguous, onset-corrected playable audio before native playback. It
+admits when four seconds of playable lead are available, the 64-source opening
+playlist is full, or verified end-of-book leaves a shorter prefix. A demanded
+engine handoff may admit earlier so the player can prove native consumption before
+the handoff. A long streaming scene can reach the lead target before publication.
+Ordinary published openings retain their existing admission and missing-scene
+lookahead behavior. Valid following scenes are reused.
+
+The rendered playback generation owns this prefix and uses the existing per-scene
+pull, format and source-span checks, render lane and cancellation signal. Pending
+playback reports the measured playable duration while the total source count is
+unknown, and neither activates a range nor acknowledges readiness until native
+installation. Cancellation before installation releases tentative playback pins.
+Failure surfaces through the existing playback error path and preserves the
+opening anchor for retry and any completed scene publications for reuse. Opening
+admission bounds work ahead of playback. Emitted-audio evidence is still required
+for scene joins and slow synthesis can still drain a playing queue. [R08](https://github.com/kellyjanderson/readaloud/issues/152)
+
+Historical boundaries incompatible with prepared segments are refused
 rather than expanded silently. Basic source spans remain approximate highlighting,
 not advanced alignment. The S6 acceptance/evidence authority is [#137](https://github.com/kellyjanderson/readaloud/issues/137);
 source implementation does not waive launch, emitted-audio or human gates.

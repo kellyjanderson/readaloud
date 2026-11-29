@@ -101,9 +101,9 @@ These legacy contracts describe intended behavior and acceptance; `final` denote
 
 ## MLX model preparation and replacement
 
-The controller prepares a selected MLX model after initial document intake and
-immediately on a Settings selection, independently of document binding
-preparation. Restoring an audio-only book deliberately defers model loading:
+The controller can warm a selected MLX model after explicit launch input and
+prepares it immediately on a Settings selection, independently of document
+binding preparation. Passive restore and rendered-book intake defer model loading:
 the engine session publishes `deferred`, with no active identity or fictitious
 progress. Settings explains model-free saved playback and offers an explicit
 load action through the existing initialization owner. New speech still demands

@@ -242,19 +242,19 @@ class _ReadAloudScreenState extends State<ReadAloudScreen> {
     }
     if (widget.initialInputPaths.isNotEmpty) {
       await _controller.importFilePaths(widget.initialInputPaths);
+      if (mounted &&
+          _intakeIntent == 0 &&
+          _controller.document.type != ReaderDocumentType.sample) {
+        await _controller.completeInitialIntake();
+      }
     } else {
       await WidgetsBinding.instance.endOfFrame;
       if (!mounted || _intakeIntent != 0) {
         return;
       }
+      // Passive restore displays the last document. Play can demand synthesis
+      // if the user resumes it.
       await _controller.restoreLastOpenedDocument();
-    }
-    // The idle sample does not justify warming a synthesis model. Let Play
-    // demand it if the user chooses the sample before opening another file.
-    if (mounted &&
-        _intakeIntent == 0 &&
-        _controller.document.type != ReaderDocumentType.sample) {
-      await _controller.completeInitialIntake();
     }
   }
 
