@@ -4428,6 +4428,7 @@ class ReaderController extends ChangeNotifier {
       return;
     }
     _recordProgress(update);
+    update = _mapCrossRangeBookProgress(update);
     final wordOffset = _activePreparedRange?.range.wordStart ?? 0;
     if (wordOffset != 0 && update.wordStartIndex != null) {
       update = TtsProgressUpdate(
@@ -5681,7 +5682,10 @@ class ReaderController extends ChangeNotifier {
       wordCount:
           (math.max(existing?.endWordIndex ?? wordEndIndex, wordEndIndex) -
                   (existing?.startWordIndex ?? wordStartIndex))
-              .clamp(1, _document.wordCount),
+              .clamp(
+                1,
+                _audioBook?.book.manifest.totalWords ?? _document.wordCount,
+              ),
       // Early packets establish source ownership before a scene duration is
       // known. Zero on an incomplete record is unknown, not measured silence;
       // replace it with the real total once final publication supplies it.

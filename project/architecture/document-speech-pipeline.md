@@ -275,10 +275,23 @@ opening anchor for retry and any completed scene publications for reuse. Opening
 admission bounds work ahead of playback. Emitted-audio evidence is still required
 for scene joins and slow synthesis can still drain a playing queue. [R08](https://github.com/kellyjanderson/readaloud/issues/152)
 
-Historical boundaries incompatible with prepared segments are refused
-rather than expanded silently. Basic source spans remain approximate highlighting,
-not advanced alignment. The S6 acceptance/evidence authority is [#137](https://github.com/kellyjanderson/readaloud/issues/137);
-source implementation does not waive launch, emitted-audio or human gates.
+A saved scene can cover adjoining prepared members. Playback checks only the
+members intersecting its global word span, within the eight-range preparation
+capacity. It checks the joined source projection, canonical directions and
+applicable voice ownership before admission. A missing interval or a split word
+at a member join prevents reuse. The player keeps one audio request per saved
+scene. Global word progress switches the active member at its first spoken word
+and resolves display positions in that member. The scene and member activation
+remain fenced by the original playback intent. Highlighting follows estimated
+source-word progress. [R09 #224](https://github.com/kellyjanderson/readaloud/issues/224)
+
+Scoped regeneration composes those same prepared members on a worker and
+plans with member-local graph data rebased to the scene's planning span. The
+controller preserves the global audio span and requires a whole-segment plan
+that covers the original crossing. It uses the same worker composition when
+updated predecessor audio requires republishing a crossing successor's
+boundary derivative from its retained raw PCM. The S6 acceptance authority is
+[#137](https://github.com/kellyjanderson/readaloud/issues/137).
 
 Finalized Fish separate-turn publications retain a canonical single-turn envelope
 with the actual cast, voice and prepared binding, independently of the native

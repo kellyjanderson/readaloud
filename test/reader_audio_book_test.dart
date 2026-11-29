@@ -17,6 +17,7 @@ import 'package:read_aloud/src/models/prepared_voice_binding.dart';
 import 'package:read_aloud/src/models/chunk_plan.dart';
 import 'package:read_aloud/src/models/reader_document.dart';
 import 'package:read_aloud/src/models/speech_annotation.dart';
+import 'package:read_aloud/src/models/spoken_chunk_record.dart';
 import 'package:read_aloud/src/services/base_speech_annotation_inference_service.dart';
 import 'package:read_aloud/src/services/document_preparation_supervisor.dart';
 import 'package:read_aloud/src/services/reader_document_repository.dart';
@@ -86,6 +87,8 @@ void main() {
     bool paragraphBreak = false,
     bool changedSource = false,
     bool middleGap = false,
+    bool crossingScene = false,
+    bool ambiguousJoin = false,
     bool historicalEndInsideSegment = false,
     String? publishedEngine,
     int? savedPrefixScenes,
@@ -98,17 +101,26 @@ void main() {
         ? [
             paragraphBreak ? 'Stay.\n\nClose.' : 'Stay close.',
             'Wait here.',
-            if (middleGap) 'Keep quiet.',
+            if (middleGap || crossingScene) 'Keep quiet.',
+            if (crossingScene) 'Stay still.',
           ]
         : [
             'Stay close.',
             ...List.filled(savedPrefixScenes - 1, 'Keep quiet.'),
             'Wait here.',
           ];
+    final importer = DocumentImportService();
+    var sourceStart = 0;
     for (var i = 0; i < texts.length; i++) {
-      final doc = DocumentImportService().importPastedText(
-        middleGap ? texts.join(' ') : texts[i],
-      );
+      final doc = crossingScene
+          ? importer.importTextFragment(
+              text: texts[i],
+              title: 'Crossing book',
+              sessionId: 'synthetic-crossing',
+              sourceStart: sourceStart,
+            )
+          : importer.importPastedText(middleGap ? texts.join(' ') : texts[i]);
+      sourceStart += texts[i].length + 1;
       final name = 'prepared/$i.json';
       if (!middleGap || i == 0) {
         members[name] = await const ReaderDocumentSerializationService()
@@ -148,17 +160,24 @@ void main() {
             member: name,
             startWord: middleGap ? 0 : i * 2,
             endWord: middleGap ? 6 : i * 2 + 2,
+            continuesWord: ambiguousJoin && i == 2,
           ),
         );
       }
       if (i == 1 && (!secondAudio || middleGap)) continue;
       if (i == savedPrefixScenes) continue;
+      if (crossingScene && i == 2) continue;
       final audio = 'audio/$i.wav';
-      members[audio] = await File('${temp.path}/$i.wav').writeAsBytes(_wav());
+      members[audio] = await File(
+        '${temp.path}/$i.wav',
+      ).writeAsBytes(_wav(sample: crossingScene ? i + 1 : 0));
+      final crosses = crossingScene && i == 1;
+      final text = crosses ? '${texts[i]} ${texts[i + 1]}' : texts[i];
+      final checkSource = crossingScene ? crosses : i == 0;
       final dependencies = <String, dynamic>{
-        'text': texts[i],
+        'text': text,
         'rate': 1.0,
-        if (staleDirections && i == 0)
+        if (staleDirections && checkSource)
           'raw': {
             'canonicalDirections': [
               {'delivery': 'whispered'},
@@ -169,14 +188,16 @@ void main() {
         RadocAudioScene(
           sceneId: 'scene-$i',
           startWord: i * 2,
-          endWord: historicalEndInsideSegment && i == 0 ? 1 : i * 2 + 2,
+          endWord: historicalEndInsideSegment && i == 0
+              ? 1
+              : i * 2 + (crosses ? 4 : 2),
           audioMember: audio,
           dependencyDigest: artifactIdentity(dependencies),
           dependencies: dependencies,
           provenance: {
-            'text': changedSource && i == 0
-                ? 'Go close.'
-                : texts[i].replaceAll(RegExp(r'\s+'), ' '),
+            'text': changedSource && checkSource
+                ? (crosses ? 'Wait here. Keep moving.' : 'Go close.')
+                : text.replaceAll(RegExp(r'\s+'), ' '),
             'startOffset': 0,
           },
           sampleRate: 24000,
@@ -812,6 +833,113 @@ void main() {
     expect(engine.requests, isEmpty);
     expect(engine.modelCalls, 1);
   });
+  test('saved scene follows both prepared ranges and replays to EOF', () async {
+    await controller.importFilePaths([
+      (await fixture(crossingScene: true)).path,
+    ]);
+    await controller.startPlayback();
+    final first = engine.requests.single;
+    expect(controller.preparedRanges.map((range) => range.sequence), [1]);
+    final cancelled = Completer<void>();
+    final crossing = (await first.continuation!.next(0, cancelled.future))!;
+    expect((crossing.startWordIndex, crossing.endWordIndex), (2, 6));
+    expect(crossing.text, 'Wait here. Keep quiet.');
+    expect(await File(crossing.audioPath).readAsBytes(), _wav(sample: 2));
+    expect(controller.preparedRanges.map((range) => range.sequence), [1, 2, 3]);
+    expect(controller.activePreparedRangeSequence, 1);
+
+    void speakWord(TtsRenderedAudioRequest request, int word, String text) {
+      // The native player may reissue activation before every progress event.
+      request.onRangeActive!.call();
+      engine.onProgress!(
+        TtsProgressUpdate(
+          startOffset: 50,
+          endOffset: 50 + text.length,
+          word: text,
+          segmentId: 'scene-level-segment',
+          chunkId: request.sceneId,
+          documentId: request.documentId,
+          wordStartIndex: word,
+          wordEndIndex: word + 1,
+          chunkAudioDuration: request.duration,
+          voiceId: 'published',
+          rate: 1,
+        ),
+      );
+    }
+
+    speakWord(crossing, 2, 'Wait');
+    expect(controller.activePreparedRangeSequence, 2);
+    speakWord(crossing, 4, 'Keep');
+    expect(controller.activePreparedRangeSequence, 3);
+    expect(controller.spokenSelection.speechStartWordIndex, 0);
+    expect(
+      controller.spokenSelection.segmentId,
+      controller.document.speechDocument.segments.single.segmentId,
+    );
+    crossing.onRangeActive!.call();
+    expect(controller.activePreparedRangeSequence, 3);
+    speakWord(crossing, 5, 'quiet');
+    expect(controller.spokenChunkRecords.last.endWordIndex, 6);
+    expect(controller.spokenChunkRecords.last.wordCount, 4);
+
+    final last = (await crossing.continuation!.next(1, cancelled.future))!;
+    expect(await File(last.audioPath).readAsBytes(), _wav(sample: 4));
+    speakWord(last, 7, 'still');
+    expect(await last.continuation!.next(2, cancelled.future), isNull);
+    engine.onComplete!();
+    expect(controller.playbackState, ReaderPlaybackPrimaryState.completed);
+    expect(controller.activePreparedRangeSequence, 4);
+    expect(controller.currentWordIndex, 1);
+    expect(engine.modelCalls, 0);
+  });
+
+  test(
+    'regeneration uses the full prepared span and reuses its neighbors',
+    () async {
+      engine.renderAvailable = true;
+      await controller.importFilePaths([
+        (await fixture(crossingScene: true, staleDirections: true)).path,
+      ]);
+      await controller.startPlayback();
+      final first = engine.requests.single;
+      final cancelled = Completer<void>();
+      final rendered = (await first.continuation!.next(0, cancelled.future))!;
+      expect((rendered.startWordIndex, rendered.endWordIndex), (2, 6));
+      expect(rendered.text, 'Wait here. Keep quiet.');
+      final export = engine.exports.single;
+      expect(export.sourceWordOffset, 2);
+      expect(export.speechDocument!.totalWordCount, 4);
+      expect(await File(first.audioPath).readAsBytes(), _wav(sample: 1));
+      final last = (await rendered.continuation!.next(1, cancelled.future))!;
+      expect(await File(last.audioPath).readAsBytes(), _wav(sample: 4));
+      expect(await last.continuation!.next(2, cancelled.future), isNull);
+      expect(engine.exports, hasLength(1));
+    },
+  );
+
+  for (final ambiguous in [false, true]) {
+    test(
+      'refuses a ${ambiguous ? 'split-word' : 'mismatched-text'} crossing',
+      () async {
+        await controller.importFilePaths([
+          (await fixture(
+            crossingScene: true,
+            changedSource: !ambiguous,
+            ambiguousJoin: ambiguous,
+          )).path,
+        ]);
+        await controller.startPlayback();
+        final first = engine.requests.single;
+        await expectLater(
+          first.continuation!.next(0, Completer<void>().future),
+          throwsStateError,
+        );
+        expect(engine.exports, isEmpty);
+        expect(controller.activePreparedRangeSequence, 1);
+      },
+    );
+  }
   test(
     'missing middle scene stops at the next saved span in the same range',
     () async {
