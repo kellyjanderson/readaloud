@@ -196,6 +196,21 @@ class ReaderOperationProjection {
     return true;
   }
 
+  /// Keep the latest outcomes visible in Activity while removing their reader
+  /// priority. A later attempt can publish its own reader-blocking progress.
+  void stopBlockingOwner(OperationOwnerKind owner) {
+    for (final operation in _latest.values.toList()) {
+      if (operation.ownerKind != owner || !operation.readerBlocking) continue;
+      final history = operation.withState(
+        operation.state,
+        readerBlocking: false,
+        updatedAt: operation.updatedAt,
+      );
+      _latest[history.lane] = history;
+      _history[history.key] = history;
+    }
+  }
+
   void cancelOwner(OperationOwnerKind owner, {String? exceptStage}) {
     for (final value in _latest.values.toList()) {
       if (value.ownerKind == owner &&

@@ -250,8 +250,9 @@ explicit launch input can warm the engine after intake. If a rendered book
 replaces that source, the single engine startup attempt may drain, with its
 model activity retained as nonblocking history. Its late result cannot change
 the book's voice selection or publish a reader startup failure. Model demand
-from the book can join that attempt for its current document revision. A missing
-or invalid scene demands the
+from the book waits for the old attempt to settle and captures its own voice
+intent if the document and Play request are still current. A missing or invalid
+scene demands the
 existing bounded export/synthesis path. [R04 evidence](https://github.com/kellyjanderson/readaloud/issues/158)
 Validated incremental audio packets can enter playback before that scene's final
 publication; the controller awaits completion before returning to saved-scene

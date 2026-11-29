@@ -173,6 +173,12 @@ extension ReaderAudioBookSupport on ReaderController {
         _requireRevision(revision);
         session = _ReaderAudioBook(package, book, _selectedTtsEngineId, lease);
         _audioBook = session;
+        if (_startupSupersededByBook) {
+          _operations.stopBlockingOwner(OperationOwnerKind.model);
+          _speechResourceProgress = null;
+          _isInitializing = false;
+          _startupError = null;
+        }
         characterAnalysis.loadBookRecord = (request, isCurrent) async {
           final member =
               'analysis/${DocumentAnalysisRecord.requestKey(request)}.json';
@@ -249,9 +255,6 @@ extension ReaderAudioBookSupport on ReaderController {
         _hasCompleteDocumentSnapshot =
             book.manifest.preparationComplete &&
             book.manifest.preparedRanges.length == 1;
-        _isInitializing = false;
-        _startupError = null;
-        _speechResourceProgress = null;
         await _rememberOpenedDocumentPath(path, revision: revision);
         _requireRevision(revision);
         _notifyAudioBookChanged();
@@ -588,7 +591,12 @@ extension ReaderAudioBookSupport on ReaderController {
       _statusMessage = 'This passage needs audio. Preparing its speech model…';
       _notifyAudioBookChanged();
     }
-    if (!_synthesisInitialized) await retryInitialization();
+    if (!_synthesisInitialized) {
+      await Future.any<void>([
+        _retryInitialization(isCurrent: current),
+        cancelled ?? _playbackCancellation.future,
+      ]);
+    }
     if (!current()) throw const PlanningCancelled();
     if (_startupError != null) {
       throw StateError('This passage needs rendering: $_startupError');
