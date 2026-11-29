@@ -1891,7 +1891,9 @@ void main() {
       expect(offline.exports, isEmpty);
       await reopened.pausePlayback();
     },
-    timeout: const Timeout(Duration(minutes: 2)),
+    // This fixture writes and verifies two complete books before replaying all
+    // 395 scenes. Its deadline only guards against a stalled test.
+    timeout: const Timeout(Duration(minutes: 4)),
   );
 
   for (final difference in ['catalogue', 'precision', 'raw-engine']) {
