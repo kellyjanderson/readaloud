@@ -326,7 +326,11 @@ Offline Open and Save can therefore share the original engine's catalogue across
 its compacted scenes without preparing a model. Narrator, Character, multi-voice
 and rate edits update root intent independently. A deliberate engine change
 sets the publication root even when returning to the preference active at Open.
-Retained scenes preserve their captured intent and dependency digests.
+The original shared voice descriptions remain available to retained scenes
+when a same-engine model load refreshes profile metadata. Newly rendered scenes
+retain their own descriptions when they differ. A selected voice absent from
+the original catalogue adds its description to the root when available from the
+same engine. Retained scenes preserve their captured intent and dependency digests.
 [Offline republication evidence](https://github.com/kellyjanderson/readaloud/issues/222)
 
 The macOS Save Audio Book path obtains only the chosen destination through the

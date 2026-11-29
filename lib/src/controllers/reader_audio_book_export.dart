@@ -71,13 +71,31 @@ extension ReaderAudioBookPersistence on ReaderController {
     if (imported.publicationEngineOverride case final engine?) {
       intent['engineId'] = engine;
     } else {
-      // An offline player can open a book published by another engine.
-      // Retain the source catalogue so compact scenes still share its copy.
       final published = imported.book.manifest.intent;
       if (published['engineId'] case final String engine
           when engine.isNotEmpty) {
+        final catalogue = published['voices'] as List?;
         if (intent['engineId'] != engine) {
-          intent['voices'] = published['voices'] ?? const [];
+          // A different offline player cannot supply this engine's profiles.
+          intent['voices'] = catalogue ?? const [];
+        } else if (catalogue != null) {
+          // Existing scenes share these exact descriptions. Loading a model
+          // may refresh display metadata while rendering just one passage.
+          // Its new scene captures that catalogue independently.
+          final publishedIds = {
+            for (final voice in catalogue.cast<Map>()) voice['id'],
+          };
+          final selectedIds = {
+            intent['defaultVoiceId'],
+            ...(intent['characterSelections'] as Map<String, String>).values,
+          };
+          intent['voices'] = [
+            ...catalogue,
+            for (final voice in (intent['voices'] as List).cast<Map>())
+              if (selectedIds.contains(voice['id']) &&
+                  !publishedIds.contains(voice['id']))
+                voice,
+          ];
         }
         intent['engineId'] = engine;
       }

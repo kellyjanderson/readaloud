@@ -1346,6 +1346,43 @@ void main() {
   });
 
   test(
+    'republication includes a newly selected profile absent from the source',
+    () async {
+      final player = _ScopedOfflineEngine('fish_drama3_8bit')
+        ..renderAvailable = true;
+      final c = await fishController(player);
+      final input = await legacyFishFixture(compactCatalogue: true);
+      await c.importFilePaths([input.path]);
+      await c.retryInitialization();
+      await c.selectVoiceById('other');
+      final output = await c.exportDocumentToPath(
+        '${temp.path}/new-profile.radoc',
+        audioBook: true,
+      );
+      expect(output, isNotNull, reason: c.statusMessage);
+      final package = RadocAudioPackage();
+      try {
+        final before = (await package.open(input)).manifest;
+        final after = (await package.open(output!)).manifest;
+        final originalCatalogue = before.intent['voices'] as List;
+        expect(after.intent['defaultVoiceId'], 'other');
+        expect(after.intent['voices'], [
+          ...originalCatalogue,
+          {'id': 'other', 'label': 'other', 'locale': 'en-US', 'gender': null},
+        ]);
+        for (final scene in after.scenes) {
+          expect(
+            (scene.provenance['intent'] as Map)['voices'],
+            originalCatalogue,
+          );
+        }
+      } finally {
+        await package.dispose();
+      }
+    },
+  );
+
+  test(
     'republication uses an engine deliberately reselected after Open',
     () async {
       final c = await fishController(
@@ -2349,10 +2386,32 @@ void main() {
   }
 
   test(
-    'legacy Fish character edit regenerates only Mara and survives save/reopen',
+    'legacy Fish character edit retains the original catalogue after a profile refresh',
     () async {
+      final original =
+          jsonDecode(
+                await File(
+                  'test/fixtures/s11_fish_legacy/manifest.json',
+                ).readAsString(),
+              )
+              as Map;
+      final originalCatalogue = (original['intent'] as Map)['voices'] as List;
+      final refreshedCatalogue = [
+        for (final voice in originalCatalogue.cast<Map>())
+          {...voice, if (voice['id'] == 'library_fishfreya') 'locale': 'en-GB'},
+      ];
       final owner = _ScopedOfflineEngine('fish_drama3_8bit')
-        ..renderAvailable = true;
+        ..renderAvailable = true
+        ..voiceProfiles = [
+          for (final voice in refreshedCatalogue)
+            VoiceProfile(
+              id: voice['id'] as String,
+              label: voice['label'] as String,
+              locale: voice['locale'] as String,
+              gender: VoiceGender.values.byName(voice['gender'] as String),
+              rawValue: const {},
+            ),
+        ];
       final c = await fishController(
         owner,
         engineFactory: (id, _) =>
@@ -2411,13 +2470,7 @@ void main() {
           'library_fishadrian',
         );
         expect(book.manifest.scenes, hasLength(7));
-        final original =
-            jsonDecode(
-                  await File(
-                    'test/fixtures/s11_fish_legacy/manifest.json',
-                  ).readAsString(),
-                )
-                as Map;
+        expect(book.manifest.intent['voices'], originalCatalogue);
         for (final (i, scene) in book.manifest.scenes.indexed) {
           final file = await package.materializeMember(book, scene.audioMember);
           final raw = await package.materializeMember(
@@ -2438,6 +2491,12 @@ void main() {
                   'Native boundary policy must trim the fixture\'s long onset.',
             );
           }
+          final intent = scene.provenance['intent'] as Map;
+          if ([1, 5].contains(i)) {
+            expect(intent['voices'], refreshedCatalogue);
+          } else {
+            expect(intent, isNot(contains('voices')));
+          }
           if ([2, 6].contains(i)) {
             final historical = (original['scenes'] as List)[i] as Map;
             expect(
@@ -2448,10 +2507,10 @@ void main() {
               scene.provenance['bindings'],
               (historical['provenance'] as Map)['bindings'],
             );
-            expect(
-              scene.provenance['intent'],
-              (historical['provenance'] as Map)['intent'],
-            );
+            expect({
+              ...intent,
+              'voices': book.manifest.intent['voices'],
+            }, (historical['provenance'] as Map)['intent']);
             expect(
               scene.provenance['predecessorRawArtifactIdentity'],
               'wav-sha256:${sha256.convert(_boundaryWav(sample: 777))}',
@@ -2530,7 +2589,10 @@ void main() {
           expect(scene.provenance['bindings'], prior.provenance['bindings']);
           final captured = scene.provenance['intent'] as Map;
           expect(captured['engineId'], 'fish_drama3_8bit');
-          expect(captured['voices'], hasLength([1, 5].contains(i) ? 5 : 3));
+          expect(
+            captured['voices'],
+            [1, 5].contains(i) ? refreshedCatalogue : originalCatalogue,
+          );
         }
         await c.importFilePaths([moved.path]);
         final repeated = await c.exportDocumentToPath(
@@ -3198,6 +3260,10 @@ class _ScopedOfflineEngine extends _OfflineEngine
   String get engineId => fishEngineId;
   @override
   String get engineVersion => fishPublication ? _fishFixtureEngineVersion : '2';
+  List<VoiceProfile>? voiceProfiles;
+  @override
+  Future<List<VoiceProfile>> loadVoices() async =>
+      voiceProfiles ?? await super.loadVoices();
   Future<void>? consumerDrain;
   @override
   Future<void> stop() async => await consumerDrain;
