@@ -320,6 +320,15 @@ boundary derivative from retained raw PCM, without another inference. This
 publication preserves the source scene's captured intent, engine and resource
 identity, rather than labeling old raw audio with current synthesis choices.
 
+Republishing an imported v5 book keeps its published engine when the reader's
+engine preference has not been deliberately changed during that book session.
+Offline Open and Save can therefore share the original engine's catalogue across
+its compacted scenes without preparing a model. Narrator, Character, multi-voice
+and rate edits update root intent independently. A deliberate engine change
+sets the publication root even when returning to the preference active at Open.
+Retained scenes preserve their captured intent and dependency digests.
+[Offline republication evidence](https://github.com/kellyjanderson/readaloud/issues/222)
+
 The macOS Save Audio Book path obtains only the chosen destination through the
 native Save panel. A utility-queue Foundation `itemReplacementDirectory` request
 allocates private staging on the destination volume; it does not require access

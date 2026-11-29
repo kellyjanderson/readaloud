@@ -3282,6 +3282,10 @@ class ReaderController extends ChangeNotifier {
     }
     _rememberNarratorIntent();
     final publishedNarrator = preserveBookPlay ? _selectedVoiceId : null;
+    if (_audioBook case final book?
+        when !preserveBookPlay && _selectedTtsEngineId != engineId) {
+      book.publicationEngineOverride = engineId;
+    }
     _selectedTtsEngineId = engineId;
     if (publishedNarrator != null) {
       _narratorVoiceIds[_narratorScope] = publishedNarrator;

@@ -13,6 +13,7 @@ class _ReaderAudioBook {
   final RadocAudioPackage package;
   final RadocAudioBook book;
   String engineAtOpen;
+  String? publicationEngineOverride;
   final DocumentAccessLease? sourceLease;
   bool current = true;
   bool chapterAnalysisRequested = false;

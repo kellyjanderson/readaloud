@@ -1210,7 +1210,10 @@ void main() {
     expect(engine.requests, isEmpty);
   });
 
-  Future<File> legacyFishFixture({String? defect}) async {
+  Future<File> legacyFishFixture({
+    String? defect,
+    bool compactCatalogue = false,
+  }) async {
     const path = 'test/fixtures/s11_fish_legacy';
     final json =
         jsonDecode(await File('$path/manifest.json').readAsString())
@@ -1236,6 +1239,7 @@ void main() {
       (scene['format'] as Map)['frameCount'] = (bytes.length - 44) ~/ 2;
       final rawId = 'wav-sha256:${sha256.convert(bytes)}';
       final provenance = scene['provenance'] as Map;
+      if (compactCatalogue) (provenance['intent'] as Map).remove('voices');
       provenance['rawArtifactIdentity'] = rawId;
       provenance['predecessorRawArtifactIdentity'] = predecessor;
       provenance['trailingSilenceMicros'] = 100000;
@@ -1307,6 +1311,76 @@ void main() {
     await c.initialize();
     return c;
   }
+
+  test('saved voice and rate edits keep their imported engine scope', () async {
+    final player = _ScopedOfflineEngine('kokoro');
+    final c = await fishController(player, preference: 'kokoro');
+    final input = await legacyFishFixture(compactCatalogue: true);
+    await c.importFilePaths([input.path]);
+    await c.selectVoiceById('library_fishhannah');
+    await c.assignVoiceToCast('cast_character_mara', 'library_fishadrian');
+    await c.setVoiceSpeed(1.15);
+    final output = await c.exportDocumentToPath(
+      '${temp.path}/edited-voice-copy.radoc',
+      audioBook: true,
+    );
+    expect(output, isNotNull, reason: c.statusMessage);
+    final package = RadocAudioPackage();
+    try {
+      final before = (await package.open(input)).manifest;
+      final after = (await package.open(output!)).manifest;
+      expect(after.intent['engineId'], 'fish_drama3_8bit');
+      expect(after.intent['defaultVoiceId'], 'library_fishhannah');
+      expect(after.intent['characterSelections'], {
+        'cast_character_mara': 'library_fishadrian',
+      });
+      expect(after.intent['rate'], 1.15);
+      expect(
+        after.scenes.map((s) => s.toJson()),
+        before.scenes.map((s) => s.toJson()),
+      );
+      expect(player.modelCalls, 0);
+    } finally {
+      await package.dispose();
+    }
+  });
+
+  test(
+    'republication uses an engine deliberately reselected after Open',
+    () async {
+      final c = await fishController(
+        _ScopedOfflineEngine('kokoro'),
+        preference: 'kokoro',
+        engineFactory: (id, _) =>
+            _ScopedOfflineEngine(id)..renderAvailable = true,
+      );
+      final input = await legacyFishFixture(compactCatalogue: true);
+      await c.importFilePaths([input.path]);
+      await c.setTtsEngineId('fish_drama3_4bit');
+      await c.setTtsEngineId('kokoro');
+      final output = await c.exportDocumentToPath(
+        '${temp.path}/reselected-engine-copy.radoc',
+        audioBook: true,
+      );
+      expect(output, isNotNull, reason: c.statusMessage);
+      final package = RadocAudioPackage();
+      try {
+        final before = (await package.open(input)).manifest;
+        final after = (await package.open(output!)).manifest;
+        expect(after.intent['engineId'], 'kokoro');
+        for (final (i, scene) in after.scenes.indexed) {
+          final original = before.scenes[i];
+          expect(scene.dependencies, original.dependencies);
+          expect(scene.dependencyDigest, original.dependencyDigest);
+          final captured = scene.provenance['intent'] as Map;
+          expect(captured['engineId'], 'fish_drama3_8bit');
+          expect(captured['voices'], before.intent['voices']);
+        }
+      } finally {
+        await package.dispose();
+      }
+    },
+  );
 
   test(
     'verified book audio defers chapter analysis until a missing scene',
@@ -1482,7 +1556,7 @@ void main() {
   }
 
   test(
-    '395-scene 6661-word book shares its 43-voice catalogue under 2 MiB and reopens offline',
+    '395-scene Fish book stays under 2 MiB when republished and replayed under Kokoro',
     () async {
       final catalogue = <VoiceProfile>[];
       for (final path in [
@@ -1541,9 +1615,10 @@ void main() {
             '${c.statusMessage} ${c.feedbackOperations.map((op) => op.error).whereType<String>().join('; ')}',
       );
       final package = RadocAudioPackage();
+      late final RadocAudioManifest manifest;
       try {
         final book = await package.open(output!);
-        final manifest = book.manifest;
+        manifest = book.manifest;
         expect(manifest.renderingComplete, true);
         expect(manifest.scenes, hasLength(395));
         expect(manifest.intent['voices'], hasLength(43));
@@ -1592,15 +1667,45 @@ void main() {
         await package.dispose();
       }
       // A distinct repository and unavailable model force package-only replay.
-      final offline = _ScopedOfflineEngine('fish_drama3_8bit');
+      final offline = _ScopedOfflineEngine('kokoro');
       final reopened = await fishController(
         offline,
+        preference: 'kokoro',
         renderedSceneRepository: RenderedSceneRepository(
           Directory('${temp.path}/offline-scenes'),
         ),
       );
       await reopened.importFilePaths([output.path]);
       expect(reopened.voices.map((v) => v.id), catalogue.map((v) => v.id));
+      final copied = await reopened.exportDocumentToPath(
+        '${temp.path}/reopened-copy.radoc',
+        audioBook: true,
+      );
+      expect(
+        copied,
+        isNotNull,
+        reason:
+            '${reopened.statusMessage} ${reopened.feedbackOperations.map((op) => op.error).whereType<String>().join('; ')}',
+      );
+      final copyPackage = RadocAudioPackage();
+      try {
+        final copy = (await copyPackage.open(copied!)).manifest;
+        expect(copy.renderingComplete, true);
+        expect(copy.intent['engineId'], 'fish_drama3_8bit');
+        expect(copy.intent['voices'], manifest.intent['voices']);
+        expect(
+          copy.scenes.map((s) => s.toJson()),
+          manifest.scenes.map((s) => s.toJson()),
+        );
+        Map<String, String> audioHashes(RadocAudioManifest book) => {
+          for (final member in book.members)
+            if (member.name.endsWith('.wav')) member.name: member.sha256,
+        };
+        expect(audioHashes(copy), audioHashes(manifest));
+      } finally {
+        await copyPackage.dispose();
+      }
+      await reopened.importFilePaths([copied.path]);
       await reopened.startPlayback();
       expect(offline.requests, hasLength(1), reason: reopened.statusMessage);
       var playing = offline.requests.single;
