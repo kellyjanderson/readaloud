@@ -1,4 +1,6 @@
+import 'package:flutter/gestures.dart';
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter/rendering.dart';
 import 'package:flutter_html/flutter_html.dart';
 
@@ -25,6 +27,111 @@ HtmlExtension readerTextPositions(
   ),
 );
 
+/// A desktop secondary press targets the pointer even when there is no selection.
+/// Primary drags and touch selection remain owned by SelectionArea.
+class ReaderSelectionArea extends StatelessWidget {
+  const ReaderSelectionArea({
+    super.key,
+    required this.child,
+    this.onSelectionChanged,
+  });
+
+  final Widget child;
+  final ValueChanged<SelectedContent?>? onSelectionChanged;
+
+  @override
+  Widget build(BuildContext context) => SelectionArea(
+    onSelectionChanged: onSelectionChanged,
+    contextMenuBuilder: buildReaderTextContextMenu,
+    child: _ReaderPointerMenu(child: child),
+  );
+}
+
+class _ReaderPointerMenu extends StatefulWidget {
+  const _ReaderPointerMenu({required this.child});
+  final Widget child;
+
+  @override
+  State<_ReaderPointerMenu> createState() => _ReaderPointerMenuState();
+}
+
+class _ReaderPointerMenuState extends State<_ReaderPointerMenu> {
+  final _menu = MenuController();
+  List<ContextMenuButtonItem> _items = const [];
+
+  void _openAt(Offset position) {
+    final region = context.findAncestorStateOfType<SelectableRegionState>()!;
+    final box = context.findRenderObject()! as RenderBox;
+    final target = _targetAtPoint(box, position);
+    final items = region.contextMenuButtonItems;
+    if (_menu.isOpen) _menu.close();
+    region.hideToolbar();
+    setState(() {
+      _items = [
+        if (target != null)
+          ContextMenuButtonItem(
+            label: 'Jump to this position',
+            onPressed: () {
+              region.clearSelection();
+              target.seek();
+            },
+          ),
+        if (target != null &&
+            !items.any((item) => item.type == ContextMenuButtonType.copy))
+          ContextMenuButtonItem(
+            type: ContextMenuButtonType.copy,
+            onPressed: () =>
+                Clipboard.setData(ClipboardData(text: target.text)),
+          ),
+        ...items,
+      ];
+    });
+    if (_items.isNotEmpty) _menu.open(position: box.globalToLocal(position));
+  }
+
+  @override
+  Widget build(BuildContext context) => MenuAnchor(
+    controller: _menu,
+    menuChildren: [
+      for (final item in _items)
+        MenuItemButton(
+          autofocus: identical(item, _items.first),
+          onPressed: item.onPressed,
+          child: Text(
+            AdaptiveTextSelectionToolbar.getButtonLabel(context, item),
+          ),
+        ),
+    ],
+    child: RawGestureDetector(
+      excludeFromSemantics: true,
+      gestures: {
+        _ReaderSecondaryPress:
+            GestureRecognizerFactoryWithHandlers<_ReaderSecondaryPress>(
+              _ReaderSecondaryPress.new,
+              (recognizer) => recognizer.onDown = _openAt,
+            ),
+      },
+      child: widget.child,
+    ),
+  );
+}
+
+class _ReaderSecondaryPress extends EagerGestureRecognizer {
+  _ReaderSecondaryPress()
+    : super(
+        supportedDevices: {PointerDeviceKind.mouse, PointerDeviceKind.trackpad},
+        allowedButtonsFilter: (buttons) => buttons == kSecondaryMouseButton,
+      );
+
+  late ValueChanged<Offset> onDown;
+
+  @override
+  void addAllowedPointer(PointerDownEvent event) {
+    super.addAllowedPointer(event);
+    onDown(event.position);
+  }
+}
+
 Widget buildReaderTextContextMenu(
   BuildContext context,
   SelectableRegionState region,
@@ -32,7 +139,7 @@ Widget buildReaderTextContextMenu(
   final anchors = region.contextMenuAnchors;
   final renderObject = region.context.findRenderObject();
   final seek = renderObject is RenderBox
-      ? _seekAtPoint(renderObject, anchors.primaryAnchor)
+      ? _targetAtPoint(renderObject, anchors.primaryAnchor)?.seek
       : null;
   return AdaptiveTextSelectionToolbar.buttonItems(
     anchors: anchors,
@@ -51,7 +158,10 @@ Widget buildReaderTextContextMenu(
   );
 }
 
-VoidCallback? _seekAtPoint(RenderBox region, Offset globalPoint) {
+({String text, VoidCallback seek})? _targetAtPoint(
+  RenderBox region,
+  Offset globalPoint,
+) {
   final hit = BoxHitTestResult();
   region.hitTest(hit, position: region.globalToLocal(globalPoint));
   for (final entry in hit.path) {
@@ -79,7 +189,9 @@ VoidCallback? _seekAtPoint(RenderBox region, Offset globalPoint) {
     });
     if (index == -1) continue;
     final word = _mappedWordIndex(span.document, span.blockId, words, index);
-    if (word != null) return () => span.onSeek(word);
+    if (word != null) {
+      return (text: words[index].group(0)!, seek: () => span.onSeek(word));
+    }
   }
   return null;
 }

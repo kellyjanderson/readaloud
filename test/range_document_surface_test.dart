@@ -105,16 +105,59 @@ void main() {
         kind: PointerDeviceKind.mouse,
         buttons: kSecondaryMouseButton,
       );
+      await tester.pump(); // One frame, no clock advance or button release.
+      expect(find.text('Jump to this position'), findsOneWidget);
       await click.up();
       await tester.pumpAndSettle();
       expect(
         find.descendant(
-          of: find.byType(AdaptiveTextSelectionToolbar),
+          of: find.byType(MenuItemButton),
           matching: find.text('Copy'),
         ),
         findsOneWidget,
       );
+      await tester.sendKeyEvent(LogicalKeyboardKey.escape);
+      await tester.pumpAndSettle();
+      expect(find.text('Jump to this position'), findsNothing);
+
+      // Select the first occurrence, then open the menu on the second.
+      final firstWord = paragraph
+          .getBoxesForSelection(
+            const TextSelection(baseOffset: 0, extentOffset: 4),
+          )
+          .single
+          .toRect();
+      final startPoint = paragraph.localToGlobal(firstWord.centerLeft);
+      final endPoint = paragraph.localToGlobal(firstWord.centerRight);
+      final drag = await tester.startGesture(
+        startPoint,
+        kind: PointerDeviceKind.mouse,
+      );
+      await drag.moveTo(endPoint);
+      await tester.pump();
+      await drag.up();
+      await tester.pump();
+      final region = tester.state<SelectableRegionState>(
+        find
+            .ancestor(of: finder, matching: find.byType(SelectableRegion))
+            .first,
+      );
+      expect(
+        region.contextMenuButtonItems.any(
+          (item) => item.type == ContextMenuButtonType.copy,
+        ),
+        isTrue,
+      );
+      final secondary = await tester.startGesture(
+        point,
+        kind: PointerDeviceKind.mouse,
+        buttons: kSecondaryMouseButton,
+      );
+      await tester.pump();
       final jump = find.text('Jump to this position');
+      expect(jump, findsOneWidget);
+      await secondary.up();
+
       expect(jump, findsOneWidget);
       expect(reader.activePreparedRangeSequence, 1);
       await tester.tap(jump);

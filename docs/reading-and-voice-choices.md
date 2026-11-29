@@ -16,7 +16,8 @@ Downloaded models remain in Application Support and are reused by normal develop
 
 ## Jump to text
 
-Right-click a word in the reading text and choose **Jump to this position**.
+Right-click any mapped word in the reading text to open its menu immediately,
+even when another passage is selected. Choose **Jump to this position**.
 While paused, the next **Play** uses the new position. During playback, the
 reader buffers and resumes from the new position. Saved audio in a `.radoc`
 restarts at the beginning of the scene containing the word. The action appears

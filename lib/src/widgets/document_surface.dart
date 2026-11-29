@@ -258,9 +258,9 @@ class _DocumentSurfaceState extends State<DocumentSurface> {
 
   Widget _selectionScope({required Widget child}) {
     if (widget.inline) return child;
-    return SelectionArea(
+    return ReaderSelectionArea(
       key: ValueKey(widget.document.displayDocument.documentId),
-      contextMenuBuilder: buildReaderTextContextMenu,
+
       onSelectionChanged: (selection) {
         if (selection != null && widget.autoFollowActive) {
           widget.onManualScrollWhileFollowing?.call();
