@@ -714,7 +714,8 @@ class KokoroTtsEngine
     } catch (error) {
       _initializationMayRetry = false;
       _emitActivity(const TtsPlaybackActivity.idle());
-      _onError?.call('$_engineId could not be initialized: $error');
+      // The rejected initialization future reports this to its caller.
+      // Playback callbacks may already belong to an independent saved book.
       await _runtimeEventSubscription?.cancel();
       _runtimeEventSubscription = null;
       await _speechRuntime?.shutdownRuntime();

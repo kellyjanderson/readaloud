@@ -51,7 +51,7 @@ class _ReaderAudioBook {
 }
 
 extension ReaderAudioBookSupport on ReaderController {
-  /// The screen resolves launch/open/restore intake before synthesis startup.
+  /// An explicit launch input may warm synthesis after document intake.
   Future<void> completeInitialIntake() async {
     if (_disposed ||
         _modelPreparationCancelled ||
@@ -251,6 +251,7 @@ extension ReaderAudioBookSupport on ReaderController {
             book.manifest.preparedRanges.length == 1;
         _isInitializing = false;
         _startupError = null;
+        _speechResourceProgress = null;
         await _rememberOpenedDocumentPath(path, revision: revision);
         _requireRevision(revision);
         _notifyAudioBookChanged();

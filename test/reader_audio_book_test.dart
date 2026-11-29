@@ -296,6 +296,139 @@ void main() {
     },
   );
 
+  testWidgets('remembered text stays idle before an offline book plays to EOF', (
+    tester,
+  ) async {
+    const previousText = 'The previous source has no recorded audio.';
+    final previous = File('${temp.path}/previous.txt')
+      ..writeAsStringSync(previousText);
+    final book = (await tester.runAsync(fixture))!;
+    SharedPreferences.setMockInitialValues({
+      'reader.lastOpenedDocumentPath': previous.path,
+      'reader.ttsEngineId': 'fish_drama3_8bit',
+      'reader.chapterAnalysisEnabled': true,
+    });
+    final restoredEngine = _OfflineEngine();
+    final restored = _RestoreTrackingController(restoredEngine);
+    addTearDown(() async {
+      await restored.shutdownPreparation();
+      restored.dispose();
+    });
+    Future<void> pumpUntil(bool Function() ready) async {
+      final deadline = DateTime.now().add(const Duration(seconds: 5));
+      while (DateTime.now().isBefore(deadline) && !ready()) {
+        await tester.runAsync(
+          () => Future<void>.delayed(const Duration(milliseconds: 10)),
+        );
+        await tester.pump(const Duration(milliseconds: 10));
+      }
+      expect(ready(), isTrue);
+    }
+
+    await tester.pumpWidget(ReadAloudApp(controller: restored));
+    await pumpUntil(() => restored.restored);
+    expect(
+      restored.document.speakableText,
+      previousText,
+      reason:
+          'Current title: ${restored.document.title}. '
+          'Importing: ${restored.isImporting}. Status: ${restored.statusMessage}.',
+    );
+    await tester.pumpAndSettle();
+    expect(restoredEngine.modelCalls, 0);
+
+    final opening = restored.importOpenedUris([book.uri]);
+    await pumpUntil(() => restored.hasPublishedAudio && !restored.isImporting);
+    await opening;
+    final playing = restored.startPlayback();
+    await pumpUntil(() => restored.isPlaying);
+    await playing;
+    final first = restoredEngine.requests.single;
+    expect(restored.isPlaying, isTrue);
+    await tester.runAsync(() async {
+      final cancellation = Completer<void>();
+      final last = (await first.continuation!.next(
+        first.rangeSequence,
+        cancellation.future,
+      ))!;
+      last.onRangeActive!();
+      expect(
+        await last.continuation!.next(last.rangeSequence, cancellation.future),
+        isNull,
+      );
+      restoredEngine.onProgress!(
+        TtsProgressUpdate(
+          startOffset: 5,
+          endOffset: 10,
+          word: 'here.',
+          documentId: last.documentId,
+          chunkId: last.sceneId,
+          wordStartIndex: 3,
+          wordEndIndex: 4,
+        ),
+      );
+      restoredEngine.onComplete!();
+    });
+    await tester.pumpAndSettle();
+    expect(restored.isPlaying, isFalse);
+    expect(restored.hasPendingPlaybackIntent, isFalse);
+    expect(restored.playbackState.name, 'completed');
+    expect(find.bySemanticsLabel('Play'), findsOneWidget);
+    expect(restored.startupError, isNull);
+    expect(find.text('Retry speech'), findsNothing);
+    expect(restoredEngine.modelCalls, 0);
+
+    final reopening = restored.importOpenedUris([previous.uri]);
+    await pumpUntil(() => restored.document.speakableText == previousText);
+    await pumpUntil(() => !restored.isImporting);
+    await reopening;
+    final synthesizing = restored.startPlayback();
+    await pumpUntil(() => restored.startupError != null);
+    await synthesizing;
+    await tester.pumpAndSettle();
+    expect(restoredEngine.modelCalls, 1);
+    expect(restored.startupError, contains('No installed model'));
+    expect(find.text('Retry speech'), findsOneWidget);
+    var drained = false;
+    final shutdown = restored.shutdownPreparation().then((_) => drained = true);
+    await pumpUntil(() => drained);
+    await shutdown;
+    await tester.pumpWidget(const SizedBox());
+  });
+
+  test(
+    'earlier explicit warmup cannot replace the opened book status',
+    () async {
+      final book = await fixture();
+      final previous = await File(
+        '${temp.path}/explicit.txt',
+      ).writeAsString('This explicit launch input needs synthesis.');
+      await controller.importFilePaths([previous.path]);
+      final preparing = engine.holdModelPreparation();
+      final warmup = controller.completeInitialIntake();
+      await preparing.started.future;
+      try {
+        await controller.importOpenedUris([book.uri]);
+        await controller.startPlayback();
+        expect(engine.requests, hasLength(1));
+        expect(controller.isPlaying, isTrue);
+      } finally {
+        preparing.finish.complete();
+        await warmup;
+      }
+      expect(controller.startupError, isNull);
+      expect(controller.speechResourceProgress, isNull);
+      expect(controller.engineSession.phase.name, 'deferred');
+      expect(controller.selectedVoice?.id, 'published');
+      final modelFailure = controller.feedbackOperations.singleWhere(
+        (p) => p.ownerKind == OperationOwnerKind.model,
+      );
+      expect(modelFailure.state, OperationState.failed);
+      expect(modelFailure.readerBlocking, isFalse);
+      expect(controller.isPlaying, isTrue);
+    },
+  );
+
   test('Play during offline book intake waits for verified audio', () async {
     debugDefaultTargetPlatformOverride = TargetPlatform.macOS;
     addTearDown(() => debugDefaultTargetPlatformOverride = null);
@@ -2587,6 +2720,23 @@ void main() {
   );
 }
 
+class _RestoreTrackingController extends ReaderController {
+  _RestoreTrackingController(TtsEngine engine)
+    : super(
+        ttsEngine: engine,
+        deferInitialSynthesis: true,
+        enablePlatformIntakeChannels: false,
+      );
+
+  bool restored = false;
+
+  @override
+  Future<bool> restoreLastOpenedDocument() async {
+    restored = await super.restoreLastOpenedDocument();
+    return restored;
+  }
+}
+
 Future<void> _until(bool Function() ready) async {
   final deadline = DateTime.now().add(const Duration(seconds: 5));
   while (!ready()) {
@@ -2602,7 +2752,8 @@ class _OfflineEngine
         TtsEngine,
         RenderedAudioPlaybackCapable,
         AudioExportCapable,
-        ModelPreparationCapable {
+        ModelPreparationCapable,
+        TtsResourceProgressCapable {
   int modelCalls = 0;
   int modelPreparations = 0;
   bool renderAvailable = false;
@@ -2610,6 +2761,12 @@ class _OfflineEngine
   String fishEngineId = 'fish_drama3_8bit';
   Completer<void>? packetGate;
   bool failAfterPacket = false;
+  ({Completer<void> started, Completer<void> finish})? _heldPreparation;
+  ({Completer<void> started, Completer<void> finish}) holdModelPreparation() =>
+      _heldPreparation = (
+        started: Completer<void>(),
+        finish: Completer<void>(),
+      );
   final exports = <TtsExportRequest>[];
   final requests = <TtsRenderedAudioRequest>[];
   @override
@@ -2627,13 +2784,42 @@ class _OfflineEngine
   @override
   void Function(TtsDebugTraceSnapshot)? onDebugTrace;
   @override
+  void Function(TtsResourceProgress?)? onResourceProgress;
+  @override
   Future<void> initialize() async {
     modelCalls++;
-    if (!renderAvailable) throw StateError('No installed model');
+    if (!renderAvailable && _heldPreparation == null) {
+      throw StateError('No installed model');
+    }
   }
 
   @override
-  Future<void> prepareSelectedModel() async => modelPreparations++;
+  Future<void> prepareSelectedModel() async {
+    modelPreparations++;
+    final held = _heldPreparation;
+    if (held == null) return;
+    onResourceProgress?.call(
+      const TtsResourceProgress(
+        operationId: 'model-test',
+        ownerEpoch: 1,
+        stage: 'modelLoad',
+        message: 'Loading speech model',
+      ),
+    );
+    held.started.complete();
+    await held.finish.future;
+    onResourceProgress?.call(
+      const TtsResourceProgress(
+        operationId: 'model-test',
+        ownerEpoch: 1,
+        stage: 'modelLoad',
+        message: 'Model preparation failed',
+        state: OperationState.failed,
+        error: 'No installed model',
+      ),
+    );
+    throw StateError('No installed model');
+  }
 
   @override
   Future<List<VoiceProfile>> loadVoices() async => [

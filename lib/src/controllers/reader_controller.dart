@@ -289,7 +289,15 @@ class ReaderController extends ChangeNotifier {
   final _operations = ReaderOperationProjection();
   final _operationAttempts = <String, String>{};
   final _preparationRetryLinks = <String, String>{};
-  List<ReaderOperation> get feedbackOperations => _operations.operations;
+  List<ReaderOperation> get feedbackOperations => _startupSupersededByBook
+      ? [
+          for (final operation in _operations.operations)
+            if (operation.ownerKind == OperationOwnerKind.model)
+              operation.withState(operation.state, readerBlocking: false)
+            else
+              operation,
+        ]
+      : _operations.operations;
 
   void clearFeedbackFailure(ReaderOperation expected) {
     if (expected.ownerKind != OperationOwnerKind.readingStage ||
@@ -404,6 +412,9 @@ class ReaderController extends ChangeNotifier {
   String? _startupError;
   Future<void>? _engineStartup;
   int _startupRevision = 0;
+  int? _startupDocumentRevision;
+  bool get _startupSupersededByBook =>
+      _audioBook != null && _startupDocumentRevision != _documentRevision;
   bool _pendingPlayUntilReady = false;
   final Completer<void> _intakeReady = Completer<void>();
   final Completer<void> _preferencesReady = Completer<void>();
@@ -1770,40 +1781,45 @@ class ReaderController extends ChangeNotifier {
     };
     _ttsEngine.onStatus = (message) {
       if (!_ownsEngine(engine, epoch)) return;
-      if (_activePreviewVoiceId != null) {
+      if (_activePreviewVoiceId != null ||
+          (_startupSupersededByBook && _engineStartup != null)) {
         return;
       }
       _statusMessage = message;
       notifyListeners();
     };
     if (_ttsEngine is TtsResourceProgressCapable) {
-      (_ttsEngine as TtsResourceProgressCapable)
-          .onResourceProgress = (progress) {
-        if (!_ownsEngine(engine, epoch)) return;
-        if (_disposed) return;
-        // A legacy clear is not a terminal receipt, and cannot clear a
-        // newer owned attempt. New producers always publish an outcome.
-        if (progress == null) return;
-        final operation = progress.toOperation(
-          epoch: (epoch << 32) + progress.ownerEpoch,
-        );
-        final accepted = _recordOperation(operation);
-        if (!accepted) return;
-        _speechResourceProgress =
-            progress.state.isTerminal && progress.state != OperationState.failed
-            ? null
-            : progress;
-        if (_isInitializing && !progress.state.isTerminal) {
-          _publishEnginePhase(
-            progress.stage.toLowerCase().contains('download') ||
-                    progress.stage == 'acquiring' ||
-                    progress.stage == 'modelCache'
-                ? EngineSessionPhase.acquiring
-                : EngineSessionPhase.loading,
-          );
-        }
-        notifyListeners();
-      };
+      (_ttsEngine as TtsResourceProgressCapable).onResourceProgress =
+          (progress) {
+            if (!_ownsEngine(engine, epoch)) return;
+            if (_disposed) return;
+            // A legacy clear is not a terminal receipt, and cannot clear a
+            // newer owned attempt. New producers always publish an outcome.
+            if (progress == null) return;
+            final operation = progress.toOperation(
+              epoch: (epoch << 32) + progress.ownerEpoch,
+            );
+            final accepted = _recordOperation(operation);
+            if (!accepted) return;
+            _speechResourceProgress =
+                _startupSupersededByBook ||
+                    (progress.state.isTerminal &&
+                        progress.state != OperationState.failed)
+                ? null
+                : progress;
+            if (!_startupSupersededByBook &&
+                _isInitializing &&
+                !progress.state.isTerminal) {
+              _publishEnginePhase(
+                progress.stage.toLowerCase().contains('download') ||
+                        progress.stage == 'acquiring' ||
+                        progress.stage == 'modelCache'
+                    ? EngineSessionPhase.acquiring
+                    : EngineSessionPhase.loading,
+              );
+            }
+            notifyListeners();
+          };
     }
     _ttsEngine.onComplete = () {
       if (!_ownsEngine(engine, epoch)) return;
@@ -1956,6 +1972,8 @@ class ReaderController extends ChangeNotifier {
   Future<void> retryInitialization() {
     if (_modelPreparationCancelled) return _resumeModelPreparation();
     if (_runningEngineRetired && _engineSwitch == null) return _switchEngine();
+    // A book that actually needs synthesis can adopt the one shared attempt.
+    _startupDocumentRevision = _documentRevision;
     return _engineStartup ??= _initializeEngine().whenComplete(
       () => _engineStartup = null,
     );
@@ -2009,8 +2027,9 @@ class ReaderController extends ChangeNotifier {
     final epoch = _engineEpoch;
     final engine = _ttsEngine;
     final identity = EngineSessionIdentity(_loadingEngineId, _loadingBits);
-    bool current() =>
+    bool ownsAttempt() =>
         _ownsEngine(engine, epoch) && revision == _startupRevision;
+    bool current() => ownsAttempt() && !_startupSupersededByBook;
     _isInitializing = true;
     _startupError = null;
     _synthesisInitialized = false;
@@ -2084,9 +2103,12 @@ class ReaderController extends ChangeNotifier {
       _statusMessage = _startupError;
       _pendingPlayUntilReady = false;
     } finally {
-      if (current()) {
+      if (ownsAttempt()) {
         _speechResourceProgress = null;
         _isInitializing = false;
+        if (_startupSupersededByBook) {
+          _publishEnginePhase(EngineSessionPhase.deferred);
+        }
         notifyListeners();
         _resumePendingPlay();
       }

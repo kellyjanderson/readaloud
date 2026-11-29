@@ -239,13 +239,19 @@ the existing WorkCharacterStore without replacing newer local selections; an
 explicit republish also merges unread ranges before serializing their registry.
 Analysis records remain separately loadable through the existing analysis owner.
 
-Normal app startup keeps synthesis deferred while intake is unresolved or only
-the idle sample is visible. A Play request during import stays pending until
+Normal app startup keeps synthesis deferred while intake is unresolved, while
+the idle sample is visible and after passive restore of the remembered document.
+A Play request during import stays pending until
 the current document is prepared. Complete rendered books enter the existing
 player's rendered-audio capability without model initialization, voice loading,
 binding preparation or inference. The book also defers optional chapter analysis
-until an explicit synthesis path needs chapter evidence. Successfully opened source documents can
-still warm the engine at startup. A missing or invalid scene demands the
+until an explicit synthesis path needs chapter evidence. A source supplied as
+explicit launch input can warm the engine after intake. If a rendered book
+replaces that source, the single engine startup attempt may drain, with its
+model activity retained as nonblocking history. Its late result cannot change
+the book's voice selection or publish a reader startup failure. Model demand
+from the book can join that attempt for its current document revision. A missing
+or invalid scene demands the
 existing bounded export/synthesis path. [R04 evidence](https://github.com/kellyjanderson/readaloud/issues/158)
 Validated incremental audio packets can enter playback before that scene's final
 publication; the controller awaits completion before returning to saved-scene
