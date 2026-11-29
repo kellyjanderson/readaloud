@@ -2262,6 +2262,9 @@ class ReaderController extends ChangeNotifier {
   }
 
   Future<bool> restoreLastOpenedDocument() async {
+    // Native Open can already own intake before the screen's first frame.
+    // Startup restore is a fallback for an untouched document session.
+    if (_disposed || _documentRevision != 0) return false;
     final lastPath = _lastOpenedDocumentPath;
     if (lastPath == null || lastPath.trim().isEmpty) {
       _logRestoreDiagnostic(

@@ -2329,6 +2329,45 @@ void main() {
       expect(controller.document.speakableText, 'Current.');
     });
 
+    test('startup restore yields to an earlier external open', () async {
+      final directory = Directory.systemTemp.createTempSync('reader-cold-open');
+      addTearDown(() => directory.delete(recursive: true));
+      final previous = File('${directory.path}/previous.txt')
+        ..writeAsStringSync('Previous document.');
+      final requested = File('${directory.path}/requested.txt')
+        ..writeAsStringSync('Requested document.');
+      SharedPreferences.setMockInitialValues({
+        'reader.lastOpenedDocumentPath': previous.path,
+      });
+      final importer = _ControlledPreparationImporter();
+      final controller = ReaderController(
+        importer: importer,
+        ttsEngine: _FakeTtsEngine(),
+        enablePlatformIntakeChannels: false,
+      );
+      addTearDown(controller.dispose);
+      await controller.initialize();
+      final opening = controller.importOpenedUris([requested.uri]);
+      await importer.started(0);
+      final restoring = controller.restoreLastOpenedDocument();
+      importer.results[0].complete(
+        DocumentImportService().importPastedText('Requested document.'),
+      );
+      final restoreStarted = await Future.any([
+        restoring.then((_) => false),
+        importer.started(1).then((_) => true),
+      ]);
+      if (restoreStarted) {
+        importer.results[1].complete(
+          DocumentImportService().importPastedText('Previous document.'),
+        );
+      }
+      await opening;
+      expect(await restoring, isFalse);
+      expect(controller.document.speakableText, 'Requested document.');
+      await controller.shutdownPreparation();
+    });
+
     for (final cancelLive in [false, true]) {
       for (final failOld in [false, true]) {
         testWidgets(
