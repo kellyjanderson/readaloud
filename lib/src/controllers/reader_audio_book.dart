@@ -21,6 +21,7 @@ class _ReaderAudioBook {
   Future<void>? renderWork;
   _BookRenderStream? renderStream;
   ({int word, _BookScene? scene})? demandedPredecessor;
+  ({String sceneId, int intent, _BookSceneSource source})? activeSceneSource;
   void cancelRender() {
     final cancellation = renderCancellation;
     if (cancellation != null && !cancellation.isCompleted) {
@@ -374,14 +375,11 @@ extension ReaderAudioBookSupport on ReaderController {
   /// Match only effective choices used by this scene. An unrelated Character
   /// edit cannot invalidate this scene. Native resource identities remain in
   /// dependencies; replay itself does not need the corresponding model.
-  Future<bool> _bookSceneMatches(
+  bool _bookSceneMatches(
     _ReaderAudioBook book,
     RadocAudioScene scene,
-    bool Function() current,
-  ) async {
-    if (artifactIdentity(scene.dependencies) != scene.dependencyDigest) {
-      return false;
-    }
+    _BookSceneSource source,
+  ) {
     final intent =
         (scene.provenance['intent'] as Map?) ?? book.book.manifest.intent;
     if (_selectedTtsEngineId != book.engineAtOpen &&
@@ -402,8 +400,7 @@ extension ReaderAudioBookSupport on ReaderController {
         const [];
     final raw = scene.dependencies['raw'] as Map?;
     if (turns.isEmpty && isDramaEngine(raw?['engineId'] as String? ?? '')) {
-      turns = await _legacyFishBookOwnership(book, scene, current);
-      if (!current()) throw const PlanningCancelled();
+      turns = _legacyFishBookOwnership(scene, source);
     }
     if (turns.isEmpty &&
         intent['defaultVoiceId'] != null &&
@@ -432,11 +429,10 @@ extension ReaderAudioBookSupport on ReaderController {
   /// only canonical ownership from the saved prepared source; never infer a
   /// speaker from prose, a current automatic choice or another Fish variant.
   /// The original dependency digest remains unchanged and is checked above.
-  Future<List<Map<String, Object?>>> _legacyFishBookOwnership(
-    _ReaderAudioBook book,
+  List<Map<String, Object?>> _legacyFishBookOwnership(
     RadocAudioScene scene,
-    bool Function() current,
-  ) async {
+    _BookSceneSource source,
+  ) {
     const missing = FormatException(
       'This saved Fish passage lacks unambiguous voice ownership. '
       'Open the original document and prepare a new audio book.',
@@ -459,32 +455,27 @@ extension ReaderAudioBookSupport on ReaderController {
         binding.modelDigest.isEmpty) {
       throw missing;
     }
-    final index = book.book.manifest.preparedRanges.indexWhere(
-      (r) => r.startWord <= scene.startWord && scene.endWord <= r.endWord,
-    );
-    if (index < 0) throw missing;
-    final prepared = await readPreparedRange(index + 1);
-    if (!current() || prepared == null) throw const PlanningCancelled();
-    if (binding.documentId != prepared.fragment.displayDocument.documentId) {
-      throw missing;
-    }
-    final offset = prepared.range.wordStart;
-    final ownership = prepared.fragment.documentVoiceAttribution.ranges.where(
-      (r) =>
-          r.startWordIndex + offset < scene.endWord &&
-          scene.startWord < r.endWordIndex + offset,
-    );
     var covered = scene.startWord;
     final result = <Map<String, Object?>>[];
-    for (final range in ownership) {
-      final start = math.max(scene.startWord, range.startWordIndex + offset);
-      final end = math.min(scene.endWord, range.endWordIndex + offset);
-      if (start != covered || end <= start) throw missing;
-      result.add({
-        'castId': capturedIntent?['multiVoice'] == false ? null : range.castId,
-        'voice': binding.voiceId,
-      });
-      covered = end;
+    for (final prepared in source.ranges) {
+      final document = prepared.fragment;
+      if (binding.documentId != document.displayDocument.documentId) {
+        throw missing;
+      }
+      final offset = prepared.range.wordStart;
+      for (final range in document.documentVoiceAttribution.ranges) {
+        final start = math.max(scene.startWord, range.startWordIndex + offset);
+        final end = math.min(scene.endWord, range.endWordIndex + offset);
+        if (start >= end) continue;
+        if (start != covered) throw missing;
+        result.add({
+          'castId': capturedIntent?['multiVoice'] == false
+              ? null
+              : range.castId,
+          'voice': binding.voiceId,
+        });
+        covered = end;
+      }
     }
     if (covered != scene.endWord || result.isEmpty) throw missing;
     return result;
@@ -499,6 +490,24 @@ extension ReaderAudioBookSupport on ReaderController {
         .where((s) => s.startWord <= word && word < s.endWord)
         .firstOrNull;
     final start = descriptor?.startWord ?? word;
+    Future<_BookSceneSource?> matchingSource(RadocAudioScene scene) async {
+      if (artifactIdentity(scene.dependencies) != scene.dependencyDigest) {
+        return null;
+      }
+      final source = await _readBookSceneSource(
+        session,
+        scene.startWord,
+        scene.endWord,
+        current,
+      );
+      if (source == null ||
+          !_bookSceneSourceMatches(scene, source) ||
+          !_bookSceneMatches(session, scene, source)) {
+        return null;
+      }
+      return source;
+    }
+
     final repository = _renderedScenes;
     if (repository != null) {
       final reader = RenderedSceneRepository(repository.root);
@@ -510,12 +519,13 @@ extension ReaderAudioBookSupport on ReaderController {
         );
         if (saved != null) {
           final scene = _publishedScene(saved);
-          if (await _bookSceneMatches(session, scene, current) &&
-              await _bookSceneSourceMatches(session, scene, current)) {
+          final source = await matchingSource(scene);
+          if (source != null) {
             return _BookScene(
               scene,
               audioPath: saved.audioPath,
               rawAudioPath: saved.rawAudioPath,
+              source: source,
             );
           }
         }
@@ -523,56 +533,141 @@ extension ReaderAudioBookSupport on ReaderController {
         await reader.dispose();
       }
     }
-    if (descriptor == null ||
-        !await _bookSceneMatches(session, descriptor, current) ||
-        !await _bookSceneSourceMatches(session, descriptor, current)) {
-      return null;
-    }
-    return _BookScene(descriptor);
+    if (descriptor == null) return null;
+    final source = await matchingSource(descriptor);
+    return source == null ? null : _BookScene(descriptor, source: source);
   }
 
-  Future<bool> _bookSceneSourceMatches(
+  Future<_BookSceneSource?> _readBookSceneSource(
     _ReaderAudioBook book,
-    RadocAudioScene scene,
+    int startWord,
+    int endWord,
     bool Function() current,
   ) async {
-    final index = book.book.manifest.preparedRanges.indexWhere(
-      (r) => r.startWord <= scene.startWord && scene.endWord <= r.endWord,
+    final descriptors = book.book.manifest.preparedRanges;
+    final first = descriptors.indexWhere(
+      (r) => r.startWord <= startWord && startWord < r.endWord,
     );
-    if (index < 0) return false;
-    final range = await readPreparedRange(index + 1);
-    if (!current() || range == null) throw const PlanningCancelled();
-    final start = range.fragment.charOffsetForWord(
-      scene.startWord - range.range.wordStart,
+    if (first < 0 || endWord <= startWord) return null;
+    var nextWord = startWord;
+    var count = 0;
+    for (var index = first; nextWord < endWord; index++) {
+      if (index >= descriptors.length) return null;
+      final descriptor = descriptors[index];
+      if (index != first &&
+          (descriptor.startWord != nextWord || descriptor.continuesWord)) {
+        return null;
+      }
+      if (++count > ReaderController.preparedRangeCapacity) {
+        throw const FormatException(
+          'Saved scene exceeds prepared range limit.',
+        );
+      }
+      nextWord = descriptor.endWord;
+    }
+    final cancelled = _playbackCancellation.future;
+    Future<_BookSceneSource> read([
+      void Function(RadocPackageProgress)? report,
+    ]) async {
+      final ranges = <DocumentPreparationPublication>[];
+      for (var index = first; index < first + count; index++) {
+        if (!current()) throw const PlanningCancelled();
+        report?.call(
+          RadocPackageProgress(
+            stage: 'Reading checked prepared text',
+            completed: ranges.length,
+            total: count,
+            unit: 'ranges',
+          ),
+        );
+        final range = await readPreparedRange(index + 1, cancelled: cancelled);
+        if (!current() || range == null) throw const PlanningCancelled();
+        ranges.add(range);
+      }
+      report?.call(
+        RadocPackageProgress(
+          stage: 'Prepared text read',
+          completed: ranges.length,
+          total: count,
+          unit: 'ranges',
+        ),
+      );
+      return _BookSceneSource(ranges, startWord, endWord);
+    }
+
+    final resident = _preparedRanges.where(
+      (range) => first < range.sequence && range.sequence <= first + count,
     );
-    final end = scene.endWord == range.range.wordEnd
-        ? range.fragment.speakableText.length
-        : range.fragment.charOffsetForWord(
-            scene.endWord - range.range.wordStart,
-          );
+    return count > 1 && resident.length < count
+        ? _trackBookOperation(_documentRevision, 'Read saved scene text', read)
+        : read();
+  }
+
+  bool _bookSceneSourceMatches(RadocAudioScene scene, _BookSceneSource source) {
     // Native scenes join complete prepared segments with spaces. The prepared
     // surface retains paragraph breaks; compare that same textual projection,
     // while directions below retain their independent semantic identity.
     final sceneText = scene.provenance['text'] as String?;
-    if (sceneText == null ||
-        _joinedBookSource(sceneText) !=
-            _joinedBookSource(
-              range.fragment.speakableText.substring(start, end),
-            )) {
+    if (sceneText == null || _joinedBookSource(sceneText) != source.text) {
       return false;
     }
     final raw = scene.dependencies['raw'] as Map?;
     final directions = raw?['canonicalDirections'];
     return directions == null ||
-        artifactIdentity(directions) ==
-            artifactIdentity(
-              _canonicalSceneDirections(
-                range.fragment,
-                range.range.wordStart,
-                scene.startWord,
-                scene.endWord,
-              ),
-            );
+        artifactIdentity(directions) == artifactIdentity(source.directions);
+  }
+
+  void _activateBookSceneRange(DocumentPreparationPublication range, int word) {
+    if (!identical(_activePreparedRange, range)) {
+      _resetFollowerProgressSynchronization();
+      _spokenSelection = const SpokenSelection.none();
+    }
+    _document = range.fragment;
+    _activePreparedRange = range;
+    _currentWordIndex = word - range.range.wordStart;
+    _utteranceStartOffset = 0;
+    _mergeDiscoveredCast(
+      range.fragment.characterCastRegistry,
+      document: range.fragment,
+    );
+  }
+
+  TtsProgressUpdate _mapCrossRangeBookProgress(TtsProgressUpdate update) {
+    final active = _audioBook?.activeSceneSource;
+    final word = update.wordStartIndex;
+    if (active == null ||
+        active.intent != _playbackIntent ||
+        active.sceneId != update.chunkId ||
+        word == null) {
+      return update;
+    }
+    final range = active.source.rangeForWord(word);
+    if (range == null) return update;
+    if (!identical(_activePreparedRange, range)) {
+      _activateBookSceneRange(range, word);
+    }
+    final local = word - range.range.wordStart;
+    final span = range.fragment.wordSpans[local];
+    // Rendered offsets describe the contiguous scene text. Display lookup
+    // uses the active member's own segment IDs and character offsets instead.
+    return TtsProgressUpdate(
+      sceneTurns: update.sceneTurns,
+      startOffset: span.start,
+      endOffset: span.end,
+      word: update.word,
+      documentId: update.documentId,
+      chunkId: update.chunkId,
+      segmentId: range.fragment.segmentForWordIndex(local)?.segmentId,
+      wordStartIndex: word,
+      wordEndIndex: update.wordEndIndex,
+      elapsedInChunk: update.elapsedInChunk,
+      chunkAudioDuration: update.chunkAudioDuration,
+      voiceId: update.voiceId,
+      rate: update.rate,
+      routeId: update.routeId,
+      castId: update.castId,
+      dialogueSpanId: update.dialogueSpanId,
+    );
   }
 
   /// One missing native scene uses the existing export owner. It commits raw
@@ -613,26 +708,36 @@ extension ReaderAudioBookSupport on ReaderController {
     if (index < 0) throw StateError('No prepared text for this passage.');
     final range = await readPreparedRange(index + 1);
     if (!current() || range == null) throw const PlanningCancelled();
-    await _awaitChapterAnalysis(
-      range.fragment,
-      current: current,
-      cancelled: cancelled,
-    );
     final original = manifest.scenes
         .where((s) => s.startWord <= word && word < s.endWord)
         .firstOrNull;
     final following = manifest.scenes
         .where((s) => s.startWord > word && s.startWord < range.range.wordEnd)
         .firstOrNull;
-    final start = (original?.startWord ?? word) - range.range.wordStart;
-    final end =
-        (original?.endWord ?? following?.startWord ?? range.range.wordEnd) -
-        range.range.wordStart;
-    final base = _planningContext(fromStart: true, document: range.fragment);
+    final sceneSource = await _readBookSceneSource(
+      session,
+      original?.startWord ?? word,
+      original?.endWord ?? following?.startWord ?? range.range.wordEnd,
+      current,
+    );
+    if (sceneSource == null) {
+      throw StateError('Saved scene has incompatible prepared source ranges.');
+    }
+    final document = await sceneSource.planningDocument(manifest.documentId);
+    if (!current()) throw const PlanningCancelled();
+    await _awaitChapterAnalysis(
+      document,
+      current: current,
+      cancelled: cancelled,
+    );
+    final offset = sceneSource.ranges.first.range.wordStart;
+    final start = sceneSource.startWord - offset;
+    final end = sceneSource.endWord - offset;
+    final base = _planningContext(fromStart: true, document: document);
     if (base == null) throw StateError('Choose a voice before rendering.');
     final source = base.realization;
     final bounded = _bookSpeechPrefix(source.speechDocument, end);
-    final segment = range.fragment.segmentForWordIndex(start);
+    final segment = document.segmentForWordIndex(start);
     if (segment == null) {
       throw StateError('Prepared scene has no source segment.');
     }
@@ -686,24 +791,26 @@ extension ReaderAudioBookSupport on ReaderController {
         final chunk = window.plan.chunks.single;
         // Native scene boundaries are whole prepared segments. Refuse an
         // incompatible historical partition instead of synthesizing past it.
-        if (chunk.startWordIndex != start || chunk.endWordIndex > end) {
+        if (chunk.startWordIndex != start ||
+            chunk.endWordIndex > end ||
+            (sceneSource.ranges.length > 1 && chunk.endWordIndex != end)) {
           throw StateError('Saved scene boundaries need renewed preparation.');
         }
         staging = await Directory.systemTemp.createTemp('radoc-scene-render-');
         await (engine as AudioExportCapable).exportAudio(
           TtsExportRequest(
-            text: range.fragment.speakableText,
+            text: document.speakableText,
             outputPath: p.join(staging.path, 'scene.wav'),
             documentId: manifest.documentId,
-            documentTitle: range.fragment.title,
-            sourceDescription: range.fragment.sourceDescription,
+            documentTitle: document.title,
+            sourceDescription: document.sourceDescription,
             sessionId: 'book_${_playbackIntent}_$word',
             normalizationVersion: bounded.normalizationVersion,
             chunkPlan: ChunkPlan(planId: window.plan.planId, chunks: [chunk]),
             speechDocument: bounded,
             ttsArtifactSet: window.realization.ttsArtifactSet,
             planningContext: context,
-            sourceWordOffset: range.range.wordStart,
+            sourceWordOffset: offset,
             assignmentRevision: voiceAssignmentState.requestedRevision,
             isCurrent: renderCurrent,
             cancelled: cancellation.future,
@@ -717,8 +824,8 @@ extension ReaderAudioBookSupport on ReaderController {
               if (!prepareAhead) stream.add(packet);
             },
             onRenderedScene: _renderedSceneWriter(
-              document: range.fragment,
-              sourceWordOffset: range.range.wordStart,
+              document: document,
+              sourceWordOffset: offset,
             ),
           ),
         );
@@ -839,7 +946,7 @@ extension ReaderAudioBookSupport on ReaderController {
     var sequence = 0;
     var wordEnd = firstPart.endWord;
     _BookScene? previousScene;
-    String? activePacketScene;
+    ({String id, int word})? activeScene;
     late TtsRenderedAudioContinuation continuation;
     ({int word, Future<_BookScene> scene, Completer<void> cancel})? lookahead;
     ReadingStageTicket? openingBuffer;
@@ -1004,34 +1111,30 @@ extension ReaderAudioBookSupport on ReaderController {
       return gapWord;
     }
 
+    void activate(String sceneId, _BookSceneSource source) {
+      final identity = (id: sceneId, word: source.startWord);
+      if (!current() || activeScene == identity) return;
+      activeScene = identity;
+      session.activeSceneSource = source.ranges.length == 1
+          ? null
+          : (sceneId: sceneId, intent: playbackIntent, source: source);
+      _activateBookSceneRange(source.ranges.first, source.startWord);
+      _notifyAudioBookChanged();
+    }
+
     Future<TtsRenderedAudioRequest> request(
       _BookPlaybackPart part,
       int i,
     ) async {
       final bufferOpening = i == 0 && bufferSynthesizedOpening;
       if (part.packet case final packet?) {
-        final rangeIndex = manifest.preparedRanges.indexWhere(
-          (r) =>
-              r.startWord <= packet.startWordIndex &&
-              packet.endWordIndex <= r.endWord,
+        final source = await _readBookSceneSource(
+          session,
+          packet.startWordIndex,
+          packet.endWordIndex,
+          current,
         );
-        if (rangeIndex < 0) {
-          throw const FormatException('Packet scene crosses prepared range.');
-        }
-        final range = await readPreparedRange(rangeIndex + 1);
-        if (!current() || range == null) throw const PlanningCancelled();
-        final start = range.fragment.charOffsetForWord(
-          packet.startWordIndex - range.range.wordStart,
-        );
-        final end = packet.endWordIndex == range.range.wordEnd
-            ? range.fragment.speakableText.length
-            : range.fragment.charOffsetForWord(
-                packet.endWordIndex - range.range.wordStart,
-              );
-        if (_joinedBookSource(packet.text) !=
-            _joinedBookSource(
-              range.fragment.speakableText.substring(start, end),
-            )) {
+        if (source == null || _joinedBookSource(packet.text) != source.text) {
           throw const FormatException('Packet scene does not match source.');
         }
         return TtsRenderedAudioRequest(
@@ -1063,61 +1166,23 @@ extension ReaderAudioBookSupport on ReaderController {
           isCurrent: current,
           continuation: continuation,
           onPlaybackReady: acknowledgePlayback,
-          onRangeActive: () {
-            final identity = '${packet.sceneId}:${packet.startWordIndex}';
-            if (!current() || activePacketScene == identity) return;
-            activePacketScene = identity;
-            _document = range.fragment;
-            _activePreparedRange = range;
-            _currentWordIndex = packet.startWordIndex - range.range.wordStart;
-            _utteranceStartOffset = 0;
-            _mergeDiscoveredCast(
-              range.fragment.characterCastRegistry,
-              document: range.fragment,
-            );
-            _notifyAudioBookChanged();
-          },
+          onRangeActive: () => activate(packet.sceneId, source),
         );
       }
       final value = part.scene!;
       final scene = value.scene;
-      final rangeIndex = manifest.preparedRanges.indexWhere(
-        (r) => r.startWord <= scene.startWord && scene.endWord <= r.endWord,
-      );
-      if (rangeIndex < 0) {
-        throw const FormatException('Audio scene crosses its prepared range.');
-      }
-      final range = await readPreparedRange(rangeIndex + 1);
-      if (!current() || range == null) throw const PlanningCancelled();
+      final source = value.source!;
       final evidence = scene.provenance;
       final text =
           evidence['text'] as String? ?? scene.dependencies['text'] as String?;
       if (text == null) {
         throw const FormatException('Audio scene is missing source text.');
       }
-      final sourceStart = range.fragment.charOffsetForWord(
-        scene.startWord - range.range.wordStart,
-      );
-      final sourceEnd = scene.endWord == range.range.wordEnd
-          ? range.fragment.speakableText.length
-          : range.fragment.charOffsetForWord(
-              scene.endWord - range.range.wordStart,
-            );
-      if (_joinedBookSource(text) !=
-          _joinedBookSource(
-            range.fragment.speakableText.substring(sourceStart, sourceEnd),
-          )) {
-        throw const FormatException(
-          'Saved audio text does not match its prepared source.',
-        );
-      }
       final resolvedAudio = await _resolveBookAudio(
         session,
         value,
         previousScene,
         current,
-        document: range.fragment,
-        sourceWordOffset: range.range.wordStart,
       );
       final file = File(resolvedAudio.path);
       previousScene = _BookScene(
@@ -1137,7 +1202,7 @@ extension ReaderAudioBookSupport on ReaderController {
         startWordIndex: scene.startWord,
         endWordIndex: scene.endWord,
         sourceEndWordIndex: manifest.totalWords,
-        startOffset: evidence['startOffset'] as int? ?? sourceStart,
+        startOffset: evidence['startOffset'] as int? ?? source.startOffset,
         sceneTurns: turnMaps
             .map(
               (t) =>
@@ -1157,18 +1222,7 @@ extension ReaderAudioBookSupport on ReaderController {
         isCurrent: current,
         continuation: continuation,
         onPlaybackReady: acknowledgePlayback,
-        onRangeActive: () {
-          if (!current()) return;
-          _document = range.fragment;
-          _activePreparedRange = range;
-          _currentWordIndex = scene.startWord - range.range.wordStart;
-          _utteranceStartOffset = 0;
-          _mergeDiscoveredCast(
-            range.fragment.characterCastRegistry,
-            document: range.fragment,
-          );
-          _notifyAudioBookChanged();
-        },
+        onRangeActive: () => activate(scene.sceneId, source),
       );
     }
 
@@ -1328,11 +1382,73 @@ class _BookScene {
     this.audioPath,
     this.rawAudioPath,
     this.trailingMicros,
+    this.source,
   });
   final RadocAudioScene scene;
   final String? audioPath, rawAudioPath;
   final int? trailingMicros;
+  final _BookSceneSource? source;
 }
+
+/// Verified members intersecting one scene, retaining each member's own
+/// display coordinates and the scene's global source coordinates.
+class _BookSceneSource {
+  _BookSceneSource(this.ranges, this.startWord, this.endWord);
+  final List<DocumentPreparationPublication> ranges;
+  final int startWord, endWord;
+
+  Future<ReaderDocument> planningDocument(String documentId) =>
+      ranges.length == 1
+      ? Future.value(ranges.single.fragment)
+      : _combineBookSceneRanges(ranges, documentId);
+
+  int get startOffset => ranges.first.fragment.charOffsetForWord(
+    startWord - ranges.first.range.wordStart,
+  );
+
+  DocumentPreparationPublication? rangeForWord(int word) =>
+      word < startWord || word >= endWord
+      ? null
+      : ranges
+            .where((r) => r.range.wordStart <= word && word < r.range.wordEnd)
+            .firstOrNull;
+
+  String get text => _joinedBookSource(
+    ranges
+        .map((range) {
+          final start = range.fragment.charOffsetForWord(
+            math.max(0, startWord - range.range.wordStart),
+          );
+          final end = endWord >= range.range.wordEnd
+              ? range.fragment.speakableText.length
+              : range.fragment.charOffsetForWord(
+                  endWord - range.range.wordStart,
+                );
+          return range.fragment.speakableText.substring(start, end);
+        })
+        .join(' '),
+  );
+
+  List<Map<String, Object?>> get directions => [
+    for (final range in ranges)
+      ..._canonicalSceneDirections(
+        range.fragment,
+        range.range.wordStart,
+        startWord,
+        endWord,
+      ),
+  ]..sort((a, b) => artifactIdentity(a).compareTo(artifactIdentity(b)));
+}
+
+Future<ReaderDocument> _combineBookSceneRanges(
+  List<DocumentPreparationPublication> ranges,
+  String documentId,
+) => Isolate.run(
+  () => const ReaderDocumentSerializationService().combineBookSceneRanges(
+    ranges,
+    documentId: documentId,
+  ),
+);
 
 /// Inspect a bounded prefix of validated manifest metadata. The normal player
 /// still checks each saved scene against its current source and voice intent.
@@ -1491,10 +1607,8 @@ extension ReaderAudioBookBoundaries on ReaderController {
     _ReaderAudioBook session,
     _BookScene value,
     _BookScene? previous,
-    bool Function() current, {
-    required ReaderDocument document,
-    required int sourceWordOffset,
-  }) async {
+    bool Function() current,
+  ) async {
     final scene = value.scene;
     final previousRaw =
         previous?.scene.provenance['rawArtifactIdentity'] as String?;
@@ -1547,10 +1661,15 @@ extension ReaderAudioBookBoundaries on ReaderController {
     if (raw == null || bindings == null) {
       throw const FormatException('Missing reusable scene dependencies.');
     }
+    final source = value.source!;
+    final document = await source.planningDocument(
+      session.book.manifest.documentId,
+    );
+    if (!current()) throw const PlanningCancelled();
     final cancelled = Completer<void>();
     await _renderedSceneWriter(
       document: document,
-      sourceWordOffset: sourceWordOffset,
+      sourceWordOffset: source.ranges.first.range.wordStart,
       preservedIntent: Map<String, dynamic>.from(
         _capturedBookSceneIntent(scene, session.book.manifest.intent) ??
             session.book.manifest.intent,
