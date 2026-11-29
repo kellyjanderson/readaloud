@@ -126,13 +126,44 @@ These probes require normal Quit and process cleanup even on failure.
 
 For the ordinary macOS opening path, use
 `ruby tools/run_radoc_launch_services_smoke.rb APP_BUNDLE BOOK NEW_OUTPUT_DIRECTORY CAPTURE_EXECUTABLE`.
-This launches the same offline target with `open -W -n`, starts the clock before
+This launches the same offline target with `open -g -W -n`, starts the clock before
 LaunchServices, discovers the new app process before Dart readiness, and starts
 app-only capture without delaying Play. It tracks app descendants and requires
 normal Quit and verified process exit. LaunchServices owns the app's exit status;
 the receipt records the launcher's exit separately and never invents an app exit
 code. Use the same waveform comparison/startup summarizer as the direct runner.
 Both launch methods report the two-second goal and the five-second reusable-`.radoc` hard limit. The startup summarizer accepts an optional final `first-load` argument for a first load requiring preparation or synthesis, applying its ten-second hard limit. Its default class is `radoc` for these offline saved-book probes. Classification depends on the document reuse state, independently of cold/warm process state. The report records goal and hard-limit outcomes separately. `rc2_timing_report.rb` accepts `load_class: radoc|first-load` per case, independently of its process condition. Legacy `condition: radoc` selects the reusable-book limit; other legacy conditions select the first-load limit. Set `load_class` explicitly when cold/warm process state and document reuse differ.
+
+### Quiet macOS QA with BlackHole 16ch
+
+For an ordinary app build, launch a new background instance with the virtual output selected:
+
+```sh
+ruby tools/open_blackhole_qa.rb /path/to/read_aloud.app /path/to/book.radoc
+```
+
+With no arguments the launcher uses the Release build in its own checkout. To open another document in the running instance, use
+`open -g -a /path/to/read_aloud.app /path/to/next.radoc`. The launcher checks
+the bundle's routing capability and the installed driver before starting the app.
+Each QA player checks the requested Core Audio device before load and Play and sets
+its AVQueuePlayer output before enqueuing audio. The setting lasts for that launch.
+Other Mac apps keep their usual output. Use an isolated QA bundle for test data.
+
+For automated playback and capture, use the **offline playback test target**
+described above. Put the new output directory inside that app's sandbox:
+
+```sh
+ruby tools/run_radoc_launch_services_smoke.rb --blackhole /path/to/test.app book.radoc /path/to/new-output
+```
+
+The runner starts FFmpeg with BlackHole as its input, then launches the test in
+the background. It writes `capture.wav` at the device rate. Channels 1 and 2
+carry left and right. AVQueuePlayer can send mono narration to center on
+channel 3, so the recorder mixes center into both sides at −3 dB. Reserve those
+three channels for the test. The runner fails on recorder errors or digital
+silence and records the peak level in `runner.json`. Compare the WAV with the
+source speech for content evidence. The virtual recording has no physical
+speaker-onset measurement. Dipper can also record the virtual output manually.
 
 The [engine support matrix](../docs/mlx-tts-engines.md#support-and-evidence) indexes the later S7/S8 M5 qualification and its limits. The R5 receipt below is retained historical evidence, not current-candidate certification.
 

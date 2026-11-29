@@ -14,6 +14,10 @@
 #import <objc/runtime.h>
 #include <TargetConditionals.h>
 
+#if TARGET_OS_OSX
+#import <CoreAudio/CoreAudio.h>
+#endif
+
 #define TREADMILL_SIZE 2
 #define ERROR_ABORT 10000000
 
@@ -37,6 +41,9 @@ static NSString *readAloudAuditIdentity(id object) {
     BetterEventChannel *_dataEventChannel;
     NSString *_playerId;
     AVQueuePlayer *_player;
+#if TARGET_OS_OSX
+    NSString *_qaOutputDeviceUID;
+#endif
     AudioSource *_audioSource;
     NSMutableArray<IndexedAudioSource *> *_indexedAudioSources;
     NSArray<NSNumber *> *_order;
@@ -94,6 +101,9 @@ static NSString *readAloudAuditIdentity(id object) {
 - (instancetype)init {
     self = [super init];
     if (self) {
+#if TARGET_OS_OSX
+        _qaOutputDeviceUID = NSProcessInfo.processInfo.environment[@"READALOUD_QA_OUTPUT_DEVICE_UID"];
+#endif
         _queueBoundaryAuditEnabled = [AudioPlayer readAloudQueueBoundaryAuditEnabled];
         const char *skipRewind = getenv("READALOUD_QUEUE_SKIP_LOOP_OFF_REWIND");
         _readAloudQueueSkipLoopOffRewind = skipRewind && strcmp(skipRewind, "1") == 0;
@@ -964,7 +974,44 @@ static NSString *readAloudAuditIdentity(id object) {
     _updateTime = (long long)([[NSDate date] timeIntervalSince1970] * 1000.0);
 }
 
+#if TARGET_OS_OSX
+// The default playback path never queries HAL. A requested QA route must exist
+// before loading media and again when a paused player is asked to play.
+- (FlutterError *)qaOutputRouteError {
+    if (!_qaOutputDeviceUID) return nil;
+    CFStringRef uid = (__bridge CFStringRef)_qaOutputDeviceUID;
+    AudioObjectPropertyAddress address = { kAudioHardwarePropertyTranslateUIDToDevice,
+        kAudioObjectPropertyScopeGlobal, kAudioObjectPropertyElementMain };
+    AudioDeviceID device = kAudioObjectUnknown;
+    UInt32 size = sizeof(device);
+    OSStatus status = AudioObjectGetPropertyData(kAudioObjectSystemObject, &address,
+        sizeof(uid), &uid, &size, &device);
+    if (status == noErr && device != kAudioObjectUnknown) {
+        address.mSelector = kAudioDevicePropertyDeviceIsAlive;
+        UInt32 alive = 0;
+        size = sizeof(alive);
+        status = AudioObjectGetPropertyData(device, &address, 0, NULL, &size, &alive);
+        if (status == noErr && alive) {
+            address.mSelector = kAudioDevicePropertyStreams;
+            address.mScope = kAudioDevicePropertyScopeOutput;
+            status = AudioObjectGetPropertyDataSize(device, &address, 0, NULL, &size);
+            if (status == noErr && size >= sizeof(AudioStreamID)) return nil;
+        }
+    }
+    NSString *message = [NSString stringWithFormat:@"Required QA audio output '%@' is unavailable. Restore the device and retry playback.", _qaOutputDeviceUID];
+    return [FlutterError errorWithCode:@"qa_output_unavailable" message:message details:nil];
+}
+#endif
+
 - (void)load:(NSDictionary *)source initialPosition:(CMTime)initialPosition initialIndex:(NSNumber *)initialIndex result:(FlutterResult)result {
+#if TARGET_OS_OSX
+    FlutterError *routeError = [self qaOutputRouteError];
+    if (routeError) {
+        [self pause];
+        if (result) result(routeError);
+        return;
+    }
+#endif
     AudioSource *validatedSource = nil;
     if (_readAloudFiniteLocalWavQueue) {
         if ([self isFiniteLocalWavDefinition:source]) validatedSource = [self decodeAudioSource:source];
@@ -1049,6 +1096,11 @@ static NSString *readAloudAuditIdentity(id object) {
     // Set up an empty player
     if (!_player) {
         _player = [[AVQueuePlayer alloc] initWithItems:@[]];
+#if TARGET_OS_OSX
+        if (_qaOutputDeviceUID) {
+            _player.audioOutputDeviceUniqueID = _qaOutputDeviceUID;
+        }
+#endif
         if (@available(macOS 10.12, iOS 10.0, *)) {
             _player.automaticallyWaitsToMinimizeStalling = _automaticallyWaitsToMinimizeStalling;
             // TODO: Remove these observers in dispose.
@@ -1515,6 +1567,14 @@ static NSString *readAloudAuditIdentity(id object) {
 }
 
 - (void)play:(FlutterResult)result {
+#if TARGET_OS_OSX
+    FlutterError *routeError = [self qaOutputRouteError];
+    if (routeError) {
+        [self pause];
+        if (result) result(routeError);
+        return;
+    }
+#endif
     if (_playing) {
         if (result) {
             result(@{});
