@@ -136,17 +136,30 @@ Both launch methods report the two-second goal and the five-second reusable-`.ra
 
 ### Quiet macOS QA with BlackHole 16ch
 
-For an ordinary app build, launch a new background instance with the virtual output selected:
+Set up a dedicated Mission Control desktop once per Mac user:
+
+```sh
+ruby tools/open_blackhole_qa.rb --setup-desktop
+```
+
+Setup opens Mission Control. On a single display it tries the Add Desktop button
+using any existing Accessibility grant. If setup asks, click **+** once. Press
+**Escape** to return to your current desktop. Setup remembers the new desktop by UUID and shares that
+selection across QA builds and checkouts. Reordering desktops preserves the
+assignment. Repeat setup if you delete the QA desktop.
+
+Launch the ordinary QA app on that desktop with BlackHole selected:
 
 ```sh
 ruby tools/open_blackhole_qa.rb /path/to/read_aloud.app /path/to/book.radoc
 ```
 
 With no arguments the launcher uses the Release build in its own checkout. To open another document in the running instance, use
-`open -g -a /path/to/read_aloud.app /path/to/next.radoc`. The launcher checks
+`ruby tools/open_blackhole_qa.rb --open-document /path/to/read_aloud.app /path/to/next.radoc`.
+It passes the same launch settings if the original QA instance has exited. The launcher checks
 the bundle's routing capability and the installed driver before starting the app.
 Each QA player checks the requested Core Audio device before load and Play and sets
-its AVQueuePlayer output before enqueuing audio. The setting lasts for that launch.
+its AVQueuePlayer output before enqueuing audio. Before AppKit loads the main window, the process assigns itself to the saved Space. It checks the ordered window’s membership before revealing it. A missing or currently visible QA Space prevents launch. These settings last for that launch.
 Other Mac apps keep their usual output. Use an isolated QA bundle for test data.
 
 For automated playback and capture, use the **offline playback test target**

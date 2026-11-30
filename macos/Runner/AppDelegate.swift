@@ -4,6 +4,11 @@ import Darwin
 
 @main
 class AppDelegate: FlutterAppDelegate {
+  static func main() {
+    QADesktop.assignBeforeLaunch()
+    _ = NSApplicationMain(CommandLine.argc, CommandLine.unsafeArgv)
+  }
+
   private let documentAccessChannelName = "read_aloud/document_access"
   private let mlxLifecycleChannelName = "read_aloud/mlx_tts_lifecycle"
   private var activeSecurityScopedURLs: [String: URL] = [:]

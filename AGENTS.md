@@ -41,7 +41,7 @@ Every asynchronous producer names its owner, execution context, bounded queue, r
 
 Audio changes need comparable emitted-audio evidence; source tests, hashes, listening and native runtime checks answer different questions. User-facing acceptance requires the running app. Keep automatic speaker routing distinct from user assignment edits and preserve uncertainty. macOS is the current functional target; verify SDK architecture before use. Never report unrun tests as passed.
 
-For unattended macOS playback tests on a host with BlackHole 16ch, prefer the [background QA launcher and recorder](tools/README.md#quiet-macos-qa-with-blackhole-16ch). Open subsequent documents with `open -g` and omit explicit app activation. Schedule foreground interaction or physical listening with the user when a case requires it.
+For unattended macOS playback tests on a host with BlackHole 16ch, prefer the [background QA launcher and recorder](tools/README.md#quiet-macos-qa-with-blackhole-16ch). Use the dedicated QA desktop for windowed tests. Use the launcher’s `--open-document` option for subsequent documents in the isolated QA bundle and omit explicit app activation. Schedule foreground interaction or physical listening with the user when a case requires it.
 
 Any agent that launches the application for UI, native, audio, or acceptance testing must quit the application when that test session ends, including when the test fails or is blocked. Use the app's normal Quit action, then verify its process has exited before finishing the test or development task. Do not leave a test build running between cases. Record inability to close or verify as a test blocker. Automated test commands that launch a UI app must likewise clean up their owned process before returning.
 

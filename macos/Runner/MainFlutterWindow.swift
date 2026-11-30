@@ -22,6 +22,45 @@ private final class StartupTracingRegistry: NSObject, FlutterPluginRegistry {
 }
 
 class MainFlutterWindow: NSWindow {
+  private var placementTimer: Timer?
+  private var savedOpacity: CGFloat?
+
+  override func order(_ place: NSWindow.OrderingMode, relativeTo otherWin: Int) {
+    guard QADesktop.spaceID != nil else {
+      super.order(place, relativeTo: otherWin)
+      return
+    }
+    if place == .out {
+      super.order(place, relativeTo: otherWin)
+      finishPlacementCheck()
+      return
+    }
+    if savedOpacity == nil { savedOpacity = alphaValue }
+    alphaValue = 0
+    super.order(place, relativeTo: otherWin)
+    guard placementTimer == nil else { return }
+    // AppKit commits ordering after this run-loop pass. Keep the window
+    // transparent until WindowServer publishes its membership.
+    let deadline = ProcessInfo.processInfo.systemUptime + 2
+    let timer = Timer(timeInterval: 0.025, repeats: true) { [weak self] timer in
+      guard let self, self.placementTimer === timer else { timer.invalidate(); return }
+      if QADesktop.isPlaced(self) {
+        self.finishPlacementCheck()
+      } else if ProcessInfo.processInfo.systemUptime >= deadline {
+        QADesktop.fail("WindowServer did not confirm the QA window's desktop within two seconds.")
+      }
+    }
+    placementTimer = timer
+    RunLoop.main.add(timer, forMode: .common)
+  }
+
+  private func finishPlacementCheck() {
+    placementTimer?.invalidate()
+    placementTimer = nil
+    if let savedOpacity { alphaValue = savedOpacity }
+    savedOpacity = nil
+  }
+
   override func awakeFromNib() {
     traceStartup("awake enter")
     let flutterViewController = FlutterViewController()
