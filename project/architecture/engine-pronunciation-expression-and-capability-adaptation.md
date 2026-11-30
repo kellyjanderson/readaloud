@@ -60,7 +60,7 @@ overrides retain their prior provenance.
 The Python protocol thread takes a Hub file lock per repository and revision,
 then rechecks the manifest. It publishes verified blobs and relative pointers by
 atomic rename. macOS imports use independent APFS clones where available. Only
-a complete stable set earns a stat-bound receipt. A pending download decision
+a complete stable set earns a receipt bound to its file metadata in the reader’s private support directory. Each client verifies a newly granted store independently. A pending download decision
 releases the lock and child. The Flutter resource owner presents one cancellable
 decision bound to the pin, destination, missing files and resume offsets. A new
 worker rechecks under lock before transferring. Its successful load spec carries

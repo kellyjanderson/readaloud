@@ -340,6 +340,11 @@ end
         expect(request['requireVerifiedModelAssets'], isTrue);
         expect(request['sizingEstimateBytes'], variant.estimatedPeakBytes);
         expect(request['modelCacheDirectories'], contains(cache.path));
+        expect(request['fishStorePath'], endsWith('/fish-store/hub'));
+        expect(
+          request['snapshotSources'],
+          contains(endsWith('/mlx-tts/fish_drama3')),
+        );
         expect(
           processor.supportsNativeScenes,
           isFalse,

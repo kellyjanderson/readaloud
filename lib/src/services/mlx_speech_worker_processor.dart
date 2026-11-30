@@ -519,7 +519,9 @@ class MlxSpeechWorkerChunkProcessor
     // Model startup needs no voice recordings. prepareResources materializes
     // only voices bound to the demanded scene, including cancellation.
     if (_closed) throw StateError('MLX inference owner is closed.');
-    final modelDirectory = await _findInstalledModelDirectory(mlxRoot, variant);
+    final modelDirectory = requireVerifiedAssets
+        ? null
+        : await _findInstalledModelDirectory(mlxRoot);
     final helperBytes = await rootBundle.load('assets/mlx_tts_worker.py');
     final bytes = helperBytes.buffer.asUint8List(
       helperBytes.offsetInBytes,
@@ -587,7 +589,14 @@ class MlxSpeechWorkerChunkProcessor
       final env = Platform.environment;
       final loaded = await worker.loadModel(
         modelId: engineId,
-        modelPath: locations?['snapshot'] ?? modelDirectory?.path ?? '',
+        modelPath: modelDirectory?.path ?? '',
+        snapshotSources: requireVerifiedAssets
+            ? [
+                if (locations?['snapshot'] case final String path) path,
+                for (final directory in _installedModelCandidates(mlxRoot))
+                  directory.path,
+              ]
+            : const [],
         fishStorePath: requireVerifiedAssets
             ? (locations?['store'] ?? '${mlxRoot.path}/fish-store/hub')
             : null,
@@ -642,10 +651,7 @@ class MlxSpeechWorkerChunkProcessor
     }
   }
 
-  Future<Directory?> _findInstalledModelDirectory(
-    Directory mlxRoot,
-    FishDramaVariantDescriptor? variant,
-  ) async {
+  Future<Directory?> _findInstalledModelDirectory(Directory mlxRoot) async {
     if (modelPath.isNotEmpty) {
       final explicit = Directory(modelPath);
       if (!await File(
@@ -658,9 +664,15 @@ class MlxSpeechWorkerChunkProcessor
       return explicit;
     }
 
-    // Managed Hub snapshots stay with the Python acquisition owner, including
-    // those in older app-support roots. Passing one as an explicit folder would
-    // bypass that owner's corrupt-file repair and retry path.
+    for (final directory in _installedModelCandidates(mlxRoot)) {
+      if (await File('${directory.path}/config.json').exists()) {
+        return directory;
+      }
+    }
+    return null;
+  }
+
+  List<Directory> _installedModelCandidates(Directory mlxRoot) {
     final candidates = <Directory>[
       Directory('${mlxRoot.path}${Platform.pathSeparator}$engineId'),
       // path_provider appends the bundle ID; the runtime installer predates
@@ -677,21 +689,7 @@ class MlxSpeechWorkerChunkProcessor
         ),
       );
     }
-    for (final candidate in candidates) {
-      if (await File(
-        '${candidate.path}${Platform.pathSeparator}config.json',
-      ).exists()) {
-        var complete = true;
-        for (final file in variant?.requiredFiles ?? const <String>[]) {
-          if (!await File('${candidate.path}/$file').exists()) {
-            complete = false;
-            break;
-          }
-        }
-        if (complete) return candidate;
-      }
-    }
-    return null;
+    return candidates;
   }
 
   Future<String> _findPythonRuntime(
@@ -1169,6 +1167,7 @@ class MlxTtsPythonProcess {
     int? sizingEstimateBytes,
     List<String> modelCacheDirectories = const [],
     String? fishStorePath,
+    List<String> snapshotSources = const [],
     Future<bool> Function(FishDownloadChoice)? onDownloadChoice,
   }) async {
     if (requireVerifiedModelAssets &&
@@ -1183,6 +1182,8 @@ class MlxTtsPythonProcess {
       'quantizationBits': quantizationBits,
       'privateCachePath': privateCachePath,
       'fishStorePath': ?fishStorePath,
+      if (snapshotSources.isNotEmpty)
+        'snapshotSources': List<String>.unmodifiable(snapshotSources),
       'sizingEstimateBytes': ?sizingEstimateBytes,
       if (modelCacheDirectories.isNotEmpty)
         'modelCacheDirectories': List<String>.unmodifiable(

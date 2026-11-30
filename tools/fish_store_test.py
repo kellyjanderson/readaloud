@@ -32,7 +32,7 @@ def client():
     from huggingface_hub import constants
     constants.DOWNLOAD_CHUNK_SIZE = 1024
     assert constants.ENDPOINT.startswith('http://127.0.0.1:')
-    store, model, source, ticket = sys.argv[3:]
+    store, model, sources, ticket = sys.argv[3:]
     # Prevent accidental connections to a proxy or a real Hub endpoint.
     connect = socket.socket.connect
     def loopback(sock, address):
@@ -41,7 +41,8 @@ def client():
         return connect(sock, address)
     with patch.object(worker, '_model_manifest', side_effect=manifest), patch.object(socket.socket, 'connect', loopback):
         try:
-            pin = worker._fish_store(model, store, [], source or None, ticket or None)
+            pin = worker._fish_store(model, store, [], json.loads(sources), ticket or None,
+                                     Path(sys.argv[2]) / 'private-receipts')
             print(json.dumps(dict(pin=str(pin))))
         except worker.FishDownloadRequired as error:
             print(json.dumps(error.choice))
@@ -88,7 +89,7 @@ class StoreTest(unittest.TestCase):
         self.env = dict(os.environ, HF_ENDPOINT=f'http://127.0.0.1:{server.server_port}',
                         HF_HUB_OFFLINE='0', NO_PROXY='127.0.0.1', no_proxy='127.0.0.1')
 
-    def start(self, ticket='', model=MODEL, source='', version='installed'):
+    def start(self, ticket='', model=MODEL, sources=(), version='installed'):
         # Every operation uses a fresh process. Move the helper between launches
         # for the upgrade case, retaining only the store and immutable catalog.
         import shutil
@@ -98,7 +99,7 @@ class StoreTest(unittest.TestCase):
             if not (helper / name).exists():
                 shutil.copyfile(ROOT / 'assets' / name, helper / name)
         proc = subprocess.Popen([sys.executable, '-B', __file__, 'client', str(helper), str(self.store),
-                                 model, str(source), ticket], stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                                 model, json.dumps([str(source) for source in sources]), ticket], stdout=subprocess.PIPE, stderr=subprocess.PIPE,
                                 text=True, env=self.env)
         def cleanup():
             if proc.poll() is None:
@@ -130,7 +131,7 @@ class StoreTest(unittest.TestCase):
         other.mkdir()
         for name, data in FILES.items():
             (other / name).write_bytes(data)
-        self.assertNotEqual(self.run_client(model='fish_drama3_8bit', source=other)['pin'], str(pin))
+        self.assertNotEqual(self.run_client(model='fish_drama3_8bit', sources=[other])['pin'], str(pin))
         self.assertEqual(self.run_client()['pin'], str(pin))
         self.assertEqual(self.requests, [])
 
@@ -146,7 +147,7 @@ class StoreTest(unittest.TestCase):
         choice = self.run_client()
         self.pause = True
         process = self.start(ticket=choice['ticket'])
-        partial = blob.with_suffix('.partial')
+        partial = blob.parent.parent / '.staging' / pin.name / (blob.name + '.partial')
         deadline = time.monotonic() + 5
         while time.monotonic() < deadline and (not partial.exists() or partial.stat().st_size != 4096):
             time.sleep(.02)
@@ -171,10 +172,15 @@ class StoreTest(unittest.TestCase):
         # Only matching files enter the store. A partial can be supplemented
         # later without granting write access to the legacy source.
         (source / 'one.safetensors').write_bytes(b'x' * 8192)
-        choice = self.run_client(source=source)
+        choice = self.run_client(sources=[source])
         self.assertEqual(choice['remainingBytes'], 8192)
-        (source / 'one.safetensors').write_bytes(FILES['one.safetensors'])
-        pin = Path(self.run_client(source=source)['pin'])
+        second = self.root / 'other-legacy'
+        second.mkdir()
+        (second / 'one.safetensors').write_bytes(FILES['one.safetensors'])
+        (source / 'one.safetensors').unlink()
+        (source / 'one.safetensors').symlink_to(second / 'one.safetensors')
+        self.assertEqual(self.run_client(sources=[source])['remainingBytes'], 8192)
+        pin = Path(self.run_client(sources=[source, second])['pin'])
         self.assertEqual(self.requests, [])
         self.assertFalse((pin / 'private.txt').exists())
         for name in FILES:

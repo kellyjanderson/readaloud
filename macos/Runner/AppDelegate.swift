@@ -20,9 +20,16 @@ class AppDelegate: FlutterAppDelegate {
     for (role, bookmark) in fishBookmarks {
       if fishFolders[role] == nil {
         var stale = false
-        let url = try URL(resolvingBookmarkData: bookmark, options: [.withSecurityScope, .withoutUI],
-                          relativeTo: nil, bookmarkDataIsStale: &stale)
-        guard url.startAccessingSecurityScopedResource() else { throw CocoaError(.fileReadNoPermission) }
+        let url: URL
+        do {
+          url = try URL(resolvingBookmarkData: bookmark, options: [.withSecurityScope, .withoutUI],
+                        relativeTo: nil, bookmarkDataIsStale: &stale)
+          guard url.startAccessingSecurityScopedResource() else { throw CocoaError(.fileReadNoPermission) }
+        } catch {
+          // A disconnected import source must not hide already imported weights.
+          if role == "snapshot" { continue }
+          throw error
+        }
         fishFolders[role] = url
         if stale, let data = try? url.bookmarkData(options: .withSecurityScope,
           includingResourceValuesForKeys: nil, relativeTo: nil),
