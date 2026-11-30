@@ -56,6 +56,11 @@ STDIN.each_line do |line|
     File.write(ARGV[0] || 'python-home',ENV.fetch('PYTHONHOME','unset'))
     File.write('load.pid',Process.pid.to_s)
     File.write('cache-directories.json',JSON.generate(r['modelCacheDirectories'] || []))
+    if r['fishStorePath']=='fixture' && r['downloadApproval']!='a'*64
+      puts JSON.generate(id:r['id'],ok:false,downloadChoice:{repo:'owner/checkpoint',
+        revision:'a'*40,remainingBytes:171,ticket:'a'*64})
+      next
+    end
     loaded=true
     response={id:r['id'],ok:true,modelIdentity:'pinned-model'}
     if r['requireVerifiedModelAssets'] && r['modelPath']!='missing-verification'
@@ -162,6 +167,29 @@ end
     final status = await Process.run('/bin/kill', ['-0', pid]);
     expect(status.exitCode, isNot(0), reason: 'Rejected child must be reaped');
   }
+
+  test('only explicit consent retries the exact missing-file ticket', () async {
+    var decisions = 0;
+    Future<Map<String, Object?>> attempt(bool allow) => worker.loadModel(
+      modelId: 'fish_drama3',
+      modelPath: '',
+      quantizationBits: 0,
+      privateCachePath: root.path,
+      fishStorePath: 'fixture',
+      requireVerifiedModelAssets: true,
+      expectedVerifiedModelIdentity: 'owner/checkpoint@${'a' * 40}',
+      onProgress: (_) {},
+      onDownloadChoice: (choice) async {
+        decisions++;
+        expect(choice.remainingBytes, 171);
+        await expectLoadedChildReaped();
+        return allow;
+      },
+    );
+    await expectLater(attempt(false), throwsA(isA<MlxTtsRequestCancelled>()));
+    expect((await attempt(true))['modelAssetsVerified'], true);
+    expect(decisions, 2);
+  });
 
   test(
     'verified loading requires a pinned identity before starting a child',

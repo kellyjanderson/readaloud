@@ -21,6 +21,7 @@ import 'tts_engine.dart';
 import 'mlx_voice_library.dart';
 import 'packaged_python_runtime.dart';
 import 'fish_drama_catalog_store.dart';
+import 'fish_download_choice.dart';
 import 'qualified_engine_selection_service.dart';
 
 const String mlxTtsModelVersion = 'mlx-audio-0.6.3-mlx-0.32.4-complete-v3';
@@ -283,6 +284,7 @@ class MlxSpeechWorkerChunkProcessor
       MlxTtsPythonProcess.observedLastMemorySnapshot;
   String? _modelRoot;
   String? _helperPath;
+  FishDownloadChoice? _downloadChoice;
   String? _resolvedPythonPath;
   String? _resolvedPythonHome;
   PackagedRuntimeLease? _runtimeLease;
@@ -575,9 +577,38 @@ class MlxSpeechWorkerChunkProcessor
       ),
     );
     try {
+      final locations = requireVerifiedAssets && Platform.isMacOS
+          ? await _mlxLifecycleChannel.invokeMapMethod<String, String>(
+              'fishModelLocations',
+            )
+          : null;
+      if (_closed) throw const MlxTtsRequestCancelled();
+      final legacy = '${mlxRoot.parent.parent.parent.path}/read_aloud/mlx-tts';
+      final env = Platform.environment;
       final loaded = await worker.loadModel(
         modelId: engineId,
-        modelPath: modelDirectory?.path ?? '',
+        modelPath: locations?['snapshot'] ?? modelDirectory?.path ?? '',
+        fishStorePath: requireVerifiedAssets
+            ? (locations?['store'] ?? '${mlxRoot.path}/fish-store/hub')
+            : null,
+        onDownloadChoice: (choice) async {
+          if (_closed) return false;
+          _downloadChoice = choice;
+          onResourceProgress?.call(
+            TtsResourceProgress(
+              operationId: operationId,
+              ownerEpoch: epoch,
+              stage: 'modelCache',
+              state: OperationState.waiting,
+              message: choice.toString(),
+            ),
+          );
+          try {
+            return await choice.ask();
+          } finally {
+            _downloadChoice = null;
+          }
+        },
         quantizationBits: quantizationBits,
         privateCachePath:
             '${mlxRoot.path}${Platform.pathSeparator}runtime-cache${Platform.pathSeparator}hub',
@@ -592,7 +623,15 @@ class MlxSpeechWorkerChunkProcessor
             ? const []
             : [
                 '${mlxRoot.path}/models',
-                '${mlxRoot.parent.parent.parent.path}/read_aloud/mlx-tts/models',
+                '$legacy/models',
+                '$legacy/runtime-cache/hub',
+                '$legacy/hub',
+                '${mlxRoot.path}/hub',
+                if (env['HF_HUB_CACHE'] case final String hub) hub,
+                if (env['HUGGINGFACE_HUB_CACHE'] case final String hub) hub,
+                if (env['HF_HOME'] case final String home) '$home/hub',
+                if (env['HOME'] case final String home)
+                  '$home/.cache/huggingface/hub',
               ],
       );
       _modelIdentity = loaded['modelIdentity'] as String;
@@ -1052,6 +1091,7 @@ class MlxSpeechWorkerChunkProcessor
   Future<void> _close() async {
     if (_closed) return;
     _closed = true;
+    _downloadChoice?.resolve(false);
     if (!_closedSignal.isCompleted) _closedSignal.complete();
     _bindings.clear();
     await _catalogStore?.close();
@@ -1128,6 +1168,8 @@ class MlxTtsPythonProcess {
     String? expectedVerifiedModelIdentity,
     int? sizingEstimateBytes,
     List<String> modelCacheDirectories = const [],
+    String? fishStorePath,
+    Future<bool> Function(FishDownloadChoice)? onDownloadChoice,
   }) async {
     if (requireVerifiedModelAssets &&
         (expectedVerifiedModelIdentity == null ||
@@ -1140,6 +1182,7 @@ class MlxTtsPythonProcess {
       'modelPath': modelPath,
       'quantizationBits': quantizationBits,
       'privateCachePath': privateCachePath,
+      'fishStorePath': ?fishStorePath,
       'sizingEstimateBytes': ?sizingEstimateBytes,
       if (modelCacheDirectories.isNotEmpty)
         'modelCacheDirectories': List<String>.unmodifiable(
@@ -1150,12 +1193,28 @@ class MlxTtsPythonProcess {
         'expectedVerifiedModelIdentity': expectedVerifiedModelIdentity,
       },
     };
-    final response = await _request(
-      spec,
-      timeout:
-          null, // Hub bounds network requests; selection owns cancellation.
-      progress: onProgress,
-    );
+    Map<String, Object?> response;
+    String? approval;
+    while (true) {
+      try {
+        response = await _request(
+          {...spec, 'downloadApproval': ?approval},
+          timeout: null,
+          progress: onProgress,
+        );
+        break;
+      } on FishDownloadChoice catch (choice) {
+        if (onDownloadChoice == null ||
+            '${choice.repo}@${choice.revision}' !=
+                expectedVerifiedModelIdentity) {
+          rethrow;
+        }
+        if (!await onDownloadChoice(choice) || _disposed) {
+          throw const MlxTtsRequestCancelled();
+        }
+        approval = choice.ticket;
+      }
+    }
     _loadSpec = spec;
     _modelIdentity = response['modelIdentity'] as String;
     return response;
@@ -1299,6 +1358,17 @@ class MlxTtsPythonProcess {
       await child.stdin.flush();
       final response = await responseFuture;
       if (response['ok'] != true) {
+        if ((body['command'], response['downloadChoice']) case (
+          'load',
+          {
+            'repo': final String repo,
+            'revision': final String revision,
+            'remainingBytes': final int bytes,
+            'ticket': final String ticket,
+          },
+        ) when bytes > 0 && ticket.length == 64) {
+          throw FishDownloadChoice(repo, revision, bytes, ticket);
+        }
         throw StateError('${response['error']}');
       }
       if (body['command'] == 'load' &&

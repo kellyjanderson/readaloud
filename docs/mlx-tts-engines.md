@@ -9,7 +9,7 @@ Read Aloud offers Fish Audio Drama 3 (bf16, 8-bit and 4-bit), Qwen3-TTS
 headroom and the 100,000,000,000-byte process-tree ceiling. Exact checkpoint,
 runtime and device qualification is required; unknown devices use a disclosed
 Kokoro fallback. Existing explicit choices remain selected. On macOS choose **Read Aloud > Settings… > Text-to-speech engine**.
-Selecting an engine starts its download and loading immediately. A saved MLX
+Selecting an engine starts preparation. Fish asks before transferring missing checkpoint bytes. A saved MLX
 selection does the same at launch. Settings shows measured progress, model-file totals and a fresh available-volume
 measurement with its timestamp. The total is not the remaining download size or
 a guarantee of future space. Cancel retains resumable data; Retry resumes
@@ -94,24 +94,22 @@ inside those clocks; no warmup shift or guessed startup subtraction is allowed.
 
 ## Model downloads and cache
 
-For new speech after launch, or when selecting an MLX engine in Settings, Read Aloud checks for a compatible local
-checkpoint and then downloads it automatically if needed. Downloads use the
-standard Hugging Face Hub cache, shared with other tools and applications when
-the app can access it. If macOS sandbox permissions prevent access, Read Aloud
-uses a reusable app-support cache instead. Interrupted Hub downloads can resume
-on retry or a later selection. Download progress reports bytes when the Hub provides a
-total, followed by a separate model-loading stage.
-There is no fixed elapsed-time cutoff for downloading a model. The Hub bounds
-individual network requests; changing the selected engine cancels preparation.
+When a Fish variant is selected, the reader checks its pinned files offline. It
+imports matching files from accessible older installations and Hub caches into
+a persistent model-only store. On a miss, Settings shows the repository and
+remaining bytes. **Download missing files** authorizes that request. Cancel,
+switch engines or quit to stop preparation. Retry uses completed blobs and the
+saved HTTP range offset. Verification and loading into memory have separate stages.
 
-Fish variants are pinned to specific checkpoint revisions. Normal installed and
-downloaded models must pass the bundled file-integrity checks before loading.
-Valid cached files work offline; retries resume missing files and repair corrupt
-files in the managed Hub cache without removing other variants. When several
-accessible caches are incomplete, Retry uses the pinned snapshot with the most
-verified completed bytes and keeps that destination after an interruption.
-Older app-support Hub caches are checked before starting a new download. An invalid legacy unpacked
-folder fails with an integrity error rather than being rewritten automatically.
+The default store is `read_aloud/mlx-tts/fish-store/hub` in Application Support.
+To share files between sandboxed reader apps, choose the same parent using
+**Choose shared model folder** in each app, then relaunch each. The store is
+`Read Aloud Fish Models/hub` under that folder. Each app remembers its own
+macOS access grant. **Import installed snapshot** grants access to an existing
+snapshot for the next launch. Import copies only matching manifest files and
+leaves the source in place. The store contains no documents or voice recordings.
+Other MLX engines retain their existing Hub download behavior.
+
 File verification does not establish listening quality, memory fit or native
 playback qualification. The support matrix records separate bounded M5 evidence;
 M3 and current human acceptance remain open.

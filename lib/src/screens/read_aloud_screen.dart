@@ -661,7 +661,7 @@ class _ReadAloudScreenState extends State<ReadAloudScreen> {
                             'fish_drama3' ||
                             'fish_drama3_8bit' ||
                             'fish_drama3_4bit' =>
-                              'Fish Official reference voices plus the existing voice bank. Memory needs vary; smaller variants may still exceed available memory. Downloads when selected.',
+                              'Fish Official reference voices plus the existing voice bank. Memory needs vary; smaller variants may still exceed available memory. Choose whether to download missing files.',
                             'qwen3_tts_base_1_7b' || 'moss_tts_8b' =>
                               '43 reference voices, including 13 Fish voices. Choose and preview them in Voice Management; the same library is available for character assignments.',
                             'qwen3_tts_1_7b' =>

@@ -50,32 +50,24 @@ compatibility or acoustic qualification.
 This implements the catalog and managed-acquisition boundary for
 [ACD-M1 R1 / #112](https://github.com/kellyjanderson/readaloud/issues/112#acd-m1--verified-model-assets-and-live-engine-sessions).
 The MLX resource owner uses the typed descriptor for installed-file requirements
-and the expected pinned identity. Managed Hub cache roots, including older
-app-support locations, go to the existing Python acquisition owner rather than
-being passed as explicit model folders: direct passthrough would bypass its
-corrupt-file repair on retry. The same Hugging Face downloader checks accessible
-caches offline first, verifies required bytes, repairs only corrupt owned files
-and resumes missing files in one chosen cache. It publishes atomic stat-bound
-verification receipts after complete validation. Other variants and partials
-are retained. Legacy unpacked folders are read-only candidates; invalid bytes
-fail verification rather than authorizing arbitrary-folder repair. Explicit
-developer overrides retain their existing provenance and qualification checks.
+and the expected pinned identity. The normal Fish load imports matching manifest files from
+read-only legacy sources into a dedicated Hub-layout store. App Support is the
+default. A user-selected folder can be shared by separately sandboxed clients
+with independent app-scoped bookmarks. Each process retains its grants for its
+lifetime. A new selection applies after relaunch. Explicit developer model
+overrides retain their prior provenance.
 
-The main-isolate processor owns its frozen catalog/load specification. One
-Python protocol request owns hashing and the maintained Hub transfer workers;
-no new acquisition scheduler or queue is introduced. Existing cancellation
-retires the helper out of band and joins it before reuse, retaining resumable
-files. The Dart exchange requires verified bytes and the exact pinned reply
-before publishing a normal managed model, including automatic reload after
-cancellation. Missing or mismatched verification poisons and reaps that child.
-The existing request/child identities still reject stale progress and results.
-
-Hub 2.4 rejects incomplete local snapshots before returning their path. The
-application therefore inventories only safely owned exact pins after that
-exception, verifies their required files, and selects the candidate with the
-most stable verified bytes. A failed attempt retains that one destination.
-Hub still owns transfer, locks, resumable partials and atomic publication; a
-missing file cannot redirect Retry into a second full model download.
+The Python protocol thread takes a Hub file lock per repository and revision,
+then rechecks the manifest. It publishes verified blobs and relative pointers by
+atomic rename. macOS imports use independent APFS clones where available. Only
+a complete stable set earns a stat-bound receipt. A pending download decision
+releases the lock and child. The Flutter resource owner presents one cancellable
+decision bound to the pin, destination, missing files and resume offsets. A new
+worker rechecks under lock before transferring. Its successful load spec carries
+no download authority into automatic reload. Cancelling a transfer retires the
+worker and releases its lock. Hub 2.4 allocates fresh temporary names in its
+high-level downloader, so Fish uses the same package's HTTP Range reader with a
+durable partial per digest. Other MLX engines keep their existing Hub path.
 
 Focused [catalog fixtures](../../test/speech_engine_catalog_test.dart),
 [real-child protocol tests](../../test/mlx_python_process_test.dart) and

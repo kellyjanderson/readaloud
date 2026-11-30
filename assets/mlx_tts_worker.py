@@ -282,6 +282,168 @@ def _validated_model_cache_directories(value: Any) -> list[str]:
     return value
 
 
+class FishDownloadRequired(Exception):
+    def __init__(self, repo, revision, remaining, ticket):
+        super().__init__(f'{repo} needs {remaining:,} more model bytes. Choose Download in Settings.')
+        self.choice = dict(repo=repo, revision=revision, remainingBytes=remaining, ticket=ticket)
+
+
+def _matches_pin(path, entry):
+    from huggingface_hub.utils._verification import compute_file_hash
+    return (path.is_file() and path.stat().st_size == entry['size'] and
+            compute_file_hash(path, entry['algorithm']) == entry['digest'])
+
+
+def _import_blob(source, blob, entry):
+    """Publish an independent copy. clonefile avoids duplicating APFS extents."""
+    import errno
+    import shutil
+    with tempfile.TemporaryDirectory(dir=blob.parent) as staging:
+        copy = Path(staging) / 'payload'
+        if sys.platform == 'darwin':
+            libc = ctypes.CDLL(None, use_errno=True)
+            if libc.clonefile(os.fsencode(source), os.fsencode(copy), 0) != 0:
+                error = ctypes.get_errno()
+                if error not in (errno.ENOTSUP, errno.EXDEV, errno.EINVAL):
+                    raise OSError(error, os.strerror(error), str(source))
+        if not copy.exists():
+            shutil.copyfile(source, copy)
+        if not _matches_pin(copy, entry):
+            return False
+        copy.replace(blob)
+        return True
+
+
+def _pin_pointer(path, blob):
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with tempfile.TemporaryDirectory(dir=path.parent) as staging:
+        link = Path(staging) / 'pointer'
+        link.symlink_to(os.path.relpath(blob, path.parent))
+        link.replace(path)
+
+
+def _fish_store(model_id, store, roots, local_snapshot, approval):
+    """One process-owned pin lock. Returning for consent releases the lock."""
+    from huggingface_hub import constants, hf_hub_url
+    from huggingface_hub.file_download import http_get
+    from huggingface_hub.utils import WeakFileLock
+    from tqdm import tqdm
+    tqdm.set_lock(threading.RLock())
+
+    manifest = _model_manifest(model_id)
+    repo, revision = manifest['repo'], manifest['revision']
+    folder = 'models--' + repo.replace('/', '--')
+    if (len(revision) != 40 or any(c not in '0123456789abcdef' for c in revision)
+            or not all(part and part not in ('.', '..') for part in repo.split('/'))):
+        raise ValueError('Invalid Fish checkpoint identity')
+    relative = Path(folder) / 'snapshots' / revision
+    store = Path(store).expanduser().resolve()
+    pin = store / relative
+    receipts = store / '.qualification'
+    lock = store / '.locks' / folder / (revision + '.pin.lock')
+    if (not _owned_hf_cache_layout(store, repo, revision) or
+            not all(_owned_cache_path(p, store) for p in (receipts, lock))):
+        raise ValueError('Fish store contains a redirected directory or lock')
+    sources = []
+    if local_snapshot:
+        source = Path(local_snapshot).expanduser().resolve()
+        sources.append((source, source.parts[-3:] == relative.parts))
+    for root in dict.fromkeys(roots):
+        root = Path(root).expanduser().resolve()
+        if root != store and _owned_hf_cache_layout(root, repo, revision):
+            sources.append((root / relative, True))
+
+    _progress('Waiting for checkpoint access…', stage='modelCache')
+    with WeakFileLock(str(lock)):
+        entries = manifest['files']
+        invalid = []
+        for name, entry in entries.items():
+            path = pin / name
+            if (not _owned_cache_path(path, store, allow_leaf_symlink=True) or
+                    (path.is_symlink() and not _owned_hf_file(path, pin, entry))):
+                raise ValueError(f'Invalid Fish store pointer: {name}')
+        if _verify_scene_model(pin, manifest, receipts, invalid_files=invalid):
+            return pin
+        if not invalid:
+            raise ValueError('Fish store contains unexpected weights or changed during verification')
+        blobs = store / folder / 'blobs'
+        blobs.mkdir(parents=True, exist_ok=True)
+        missing = {}
+        for name in invalid:
+            entry = entries[name]
+            blob = blobs / entry['digest']
+            # This dedicated store creates only regular, independently owned blobs.
+            if not _owned_cache_path(blob, store):
+                raise ValueError(f'Invalid Fish store blob: {name}')
+            ready = _matches_pin(blob, entry)
+            if not ready:
+                for source, managed in sources:
+                    candidate = source / name
+                    if not candidate.is_file() or candidate.stat().st_size != entry['size']:
+                        continue
+                    owned = (_owned_hf_file(candidate, source, entry) if managed
+                             else _owned_cache_path(candidate, source))
+                    if owned:
+                        _progress(f'Importing and verifying {name}…', stage='modelVerification')
+                        if _import_blob(candidate, blob, entry):
+                            ready = True
+                            break
+            if ready:
+                _pin_pointer(pin / name, blob)
+                continue
+            partial = blob.with_suffix('.partial')
+            if (not _owned_cache_path(partial, store) or
+                    (partial.exists() and (not partial.is_file() or partial.stat().st_nlink != 1))):
+                raise ValueError(f'Invalid Fish store partial: {name}')
+            offset = partial.stat().st_size if partial.exists() else 0
+            if offset >= entry['size']:
+                if _matches_pin(partial, entry):
+                    partial.replace(blob)
+                    _pin_pointer(pin / name, blob)
+                    continue
+                partial.unlink()
+                offset = 0
+            missing[name] = offset
+
+        if missing:
+            remaining = sum(entries[n]['size'] - offset for n, offset in missing.items())
+            ticket = hashlib.sha256(json.dumps([str(store), manifest, missing],
+                                               sort_keys=True).encode()).hexdigest()
+            if constants.HF_HUB_OFFLINE:
+                raise FileNotFoundError(f'{repo} is missing {remaining:,} bytes. Connect or import the pinned files.')
+            if approval != ticket:
+                raise FishDownloadRequired(repo, revision, remaining, ticket)
+            completed = 0
+            for name, offset in missing.items():
+                entry = entries[name]
+                blob = blobs / entry['digest']
+                partial = blob.with_suffix('.partial')
+                _progress(f'Downloading {name}…', stage='modelDownload', completed=completed, total=remaining)
+
+                class FileProgress(tqdm):
+                    def update(self, n=1):
+                        result = super().update(n)
+                        if result:
+                            _progress(f'Downloading {name}…', stage='modelDownload',
+                                      completed=completed + max(0, self.n - offset), total=remaining)
+                        return result
+
+                # Hub 2.4's high-level download creates a different temporary
+                # name per attempt. Its HTTP reader accepts a durable Range offset.
+                with partial.open('ab', buffering=0) as stream:
+                    http_get(hf_hub_url(repo, name, revision=revision), stream, resume_size=offset,
+                             expected_size=entry['size'], displayed_filename=name, tqdm_class=FileProgress)
+                if not _matches_pin(partial, entry):
+                    partial.unlink()
+                    raise ValueError(f'Downloaded {name} failed its pinned checksum. Retry to repair it.')
+                partial.replace(blob)
+                _pin_pointer(pin / name, blob)
+                completed += entry['size'] - offset
+        if not _verify_scene_model(pin, manifest, receipts):
+            raise ValueError('Fish checkpoint changed before publication. Retry verification.')
+        return pin
+
+
 def _download_model(model_id: str, private_cache_path: str,
                     additional_cache_paths: tuple[str, ...] | list[str] = ()) -> Path:
     # The protocol thread owns this one acquisition. HF provides file locking,
@@ -631,7 +793,8 @@ def _verify_scene_model(directory: Path, manifest: dict, receipt_root: Path,
 def _load(model_id: str, model_path: str, private_cache_path: str, quantization_bits: int = 0,
           require_verified_model_assets: bool = False,
           model_cache_directories: list[str] | None = None,
-          runtime_memory_limit_bytes: int | None = None) -> dict[str, Any]:
+          runtime_memory_limit_bytes: int | None = None, *,
+          fish_store_path: str | None = None, download_approval: str | None = None) -> dict[str, Any]:
     global _model, _model_id, _model_path, _model_bits, _model_native_scenes
     global _model_load_stream, _model_pending_parameters
     load_started = time.monotonic()
@@ -651,15 +814,21 @@ def _load(model_id: str, model_path: str, private_cache_path: str, quantization_
         estimated = DRAMA_MODELS[model_id]['estimatedPeakBytes']
         if estimated > min(100_000_000_000, physical * .85):
             raise MemoryError('This Drama variant needs more memory than this Mac can safely provide. Select a smaller variant.')
-    directory = (Path(model_path).expanduser().resolve() if model_path else
-                 _download_model(model_id, private_cache_path, model_cache_directories).resolve())
+    if fish_store_path:
+        if not require_verified_model_assets or model_id not in DRAMA_MODELS:
+            raise ValueError('Persistent Fish acquisition requires an exact verified variant')
+        directory = _fish_store(model_id, fish_store_path, [private_cache_path, *model_cache_directories],
+                                model_path, download_approval)
+    else:
+        directory = (Path(model_path).expanduser().resolve() if model_path else
+                     _download_model(model_id, private_cache_path, model_cache_directories).resolve())
     if not (directory / "config.json").is_file():
         raise FileNotFoundError(f"Model config is missing: {directory / 'config.json'}")
     verified = False
     verified_identity = None
     if require_verified_model_assets:
         manifest = _model_manifest(model_id)
-        verified = _verify_scene_model(directory, manifest,
+        verified = bool(fish_store_path) or _verify_scene_model(directory, manifest,
                     Path(private_cache_path).expanduser().parent / 'model-qualification')
         if not verified:
             raise ValueError(f'{model_id} assets failed pinned integrity verification at {directory}. '
@@ -1127,6 +1296,9 @@ def main() -> int:
                         request.get('requireVerifiedModelAssets', False),
                         _validated_model_cache_directories(request.get('modelCacheDirectories', [])),
                         request.get('runtimeMemoryLimitBytes'),
+                        **({'fish_store_path': request['fishStorePath'],
+                            'download_approval': request.get('downloadApproval')}
+                           if 'fishStorePath' in request else {}),
                     )
                 elif command == "synthesize":
                     response = _synthesize(request)
@@ -1137,6 +1309,8 @@ def main() -> int:
                 else:
                     raise ValueError(f"Unknown command: {command}")
             _reply(request_id, ok=True, **response)
+        except FishDownloadRequired as choice:
+            _reply(request_id, ok=False, error=str(choice), downloadChoice=choice.choice)
         except Exception as error:  # Keep the protocol alive after a failed request.
             traceback.print_exc(file=sys.stderr)
             request_id = str(request.get("id", "")) if isinstance(request, dict) else ""
