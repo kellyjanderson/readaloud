@@ -1,0 +1,22 @@
+{
+  "schema_version": 1,
+  "package_revision": "R4",
+  "publication": "https://github.com/kellyjanderson/readaloud/issues/170#issuecomment-7272855337",
+  "implementation_baseline": "bdb30980227a45a8af496a2c4979eaae33a58985",
+  "documents": [
+    {
+      "path": "README.md",
+      "revision": "R4",
+      "source": "https://github.com/kellyjanderson/readaloud/issues/170#issuecomment-7272855337",
+      "source_section_sha256": "1cd16b61bd8ad1faf35b035f8bbf6edac99044e652ace591a900444ac500b60d",
+      "sha256": "e89baebad483c1549ecf12c5dd23694dd881b323bacfb4c636af97db3fb4120a"
+    },
+    {
+      "path": "slices.md",
+      "revision": "R4",
+      "source": "https://github.com/kellyjanderson/readaloud/issues/170#issuecomment-7272855337",
+      "source_section_sha256": "1cd16b61bd8ad1faf35b035f8bbf6edac99044e652ace591a900444ac500b60d",
+      "sha256": "e411d7c9ff65c2699bcf3e9c5129afce3dd1419e7b8e8976769f104e0cefe736"
+    }
+  ]
+}
