@@ -3282,6 +3282,10 @@ class ReaderController extends ChangeNotifier {
     }
     _rememberNarratorIntent();
     final publishedNarrator = preserveBookPlay ? _selectedVoiceId : null;
+    if (_audioBook case final book?
+        when !preserveBookPlay && _selectedTtsEngineId != engineId) {
+      book.publicationEngineOverride = engineId;
+    }
     _selectedTtsEngineId = engineId;
     if (publishedNarrator != null) {
       _narratorVoiceIds[_narratorScope] = publishedNarrator;
@@ -3545,6 +3549,7 @@ class ReaderController extends ChangeNotifier {
     final exportAssignmentRevision = voiceAssignmentState.requestedRevision;
     final exportRate = currentSpeed;
     final exportBindingIntent = _resourceBindingIntent;
+    final exportBook = _audioBook;
     var exportActive = true;
     var exportCancelled = false;
     bool ownsContext() =>
@@ -3574,6 +3579,7 @@ class ReaderController extends ChangeNotifier {
     );
     var completedScenes = 0;
     var progressSettled = false;
+    RadocPackageProgress? bookProgress;
     void reportExport(PreparationWorkState state, {String? error}) {
       if (progressSettled) return;
       progressSettled =
@@ -3585,14 +3591,15 @@ class ReaderController extends ChangeNotifier {
         PreparationProgress(
           stage: PreparationStage.persistence,
           state: state,
-          completed: completedScenes,
+          completed: bookProgress?.completed ?? completedScenes,
           total: state == PreparationWorkState.complete && completedScenes > 0
               ? completedScenes
-              : null,
-          unit: 'scenes',
+              : bookProgress?.total,
+          unit: bookProgress?.unit ?? 'scenes',
           waitingReason: progressSettled
               ? null
-              : 'Saving audio; total scene count unknown',
+              : bookProgress?.stage ??
+                    'Saving audio; total scene count unknown',
           error: error,
         ),
       );
@@ -3608,8 +3615,21 @@ class ReaderController extends ChangeNotifier {
       );
       requireCapturedIntent();
       exportStage = 'document';
-      final document = await _completeExportDocument(exportRevision);
+      final document = exportBook != null && !_hasCompleteDocumentSnapshot
+          ? await _completeBookExportDocument(
+              exportBook,
+              isCurrent: () => current() && ownsPublicationIntent(),
+              onProgress: (progress) {
+                bookProgress = progress;
+                reportExport(PreparationWorkState.working);
+              },
+            )
+          : await _completeExportDocument(exportRevision);
       requireCapturedIntent();
+      if (bookProgress != null) {
+        bookProgress = null;
+        reportExport(PreparationWorkState.working);
+      }
       if (exportAssignmentRevision != voiceAssignmentState.requestedRevision) {
         throw const PlanningCancelled();
       }
@@ -3695,6 +3715,7 @@ class ReaderController extends ChangeNotifier {
           error is PlanningCancelled ||
           error is _SupersededPreparation ||
           error is RenderedSceneCancelled ||
+          error is RadocPackageCancelled ||
           (error is StateError &&
               (error.message == 'Export cancelled.' ||
                   error.message == 'Export cancelled or superseded.'));
@@ -3726,9 +3747,11 @@ class ReaderController extends ChangeNotifier {
           error: error,
           stackTrace: stack,
         );
-        _recordCheckpointExportFailure(error);
+        if (exportBook == null) _recordCheckpointExportFailure(error);
         _statusMessage = _preparationFailed
             ? 'The prepared checkpoint is damaged. Retry document preparation before saving.'
+            : exportBook != null && exportStage == 'document'
+            ? 'Could not read the complete audio book. Reopen it and try again.'
             : error is PlatformException &&
                   error.code.startsWith('audio_export_')
             ? error.message ??
@@ -4405,6 +4428,7 @@ class ReaderController extends ChangeNotifier {
       return;
     }
     _recordProgress(update);
+    update = _mapCrossRangeBookProgress(update);
     final wordOffset = _activePreparedRange?.range.wordStart ?? 0;
     if (wordOffset != 0 && update.wordStartIndex != null) {
       update = TtsProgressUpdate(
@@ -5658,7 +5682,10 @@ class ReaderController extends ChangeNotifier {
       wordCount:
           (math.max(existing?.endWordIndex ?? wordEndIndex, wordEndIndex) -
                   (existing?.startWordIndex ?? wordStartIndex))
-              .clamp(1, _document.wordCount),
+              .clamp(
+                1,
+                _audioBook?.book.manifest.totalWords ?? _document.wordCount,
+              ),
       // Early packets establish source ownership before a scene duration is
       // known. Zero on an incomplete record is unknown, not measured silence;
       // replace it with the real total once final publication supplies it.

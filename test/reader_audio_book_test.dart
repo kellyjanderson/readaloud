@@ -17,6 +17,7 @@ import 'package:read_aloud/src/models/prepared_voice_binding.dart';
 import 'package:read_aloud/src/models/chunk_plan.dart';
 import 'package:read_aloud/src/models/reader_document.dart';
 import 'package:read_aloud/src/models/speech_annotation.dart';
+import 'package:read_aloud/src/models/spoken_chunk_record.dart';
 import 'package:read_aloud/src/services/base_speech_annotation_inference_service.dart';
 import 'package:read_aloud/src/services/document_preparation_supervisor.dart';
 import 'package:read_aloud/src/services/reader_document_repository.dart';
@@ -86,6 +87,8 @@ void main() {
     bool paragraphBreak = false,
     bool changedSource = false,
     bool middleGap = false,
+    bool crossingScene = false,
+    bool ambiguousJoin = false,
     bool historicalEndInsideSegment = false,
     String? publishedEngine,
     int? savedPrefixScenes,
@@ -98,17 +101,26 @@ void main() {
         ? [
             paragraphBreak ? 'Stay.\n\nClose.' : 'Stay close.',
             'Wait here.',
-            if (middleGap) 'Keep quiet.',
+            if (middleGap || crossingScene) 'Keep quiet.',
+            if (crossingScene) 'Stay still.',
           ]
         : [
             'Stay close.',
             ...List.filled(savedPrefixScenes - 1, 'Keep quiet.'),
             'Wait here.',
           ];
+    final importer = DocumentImportService();
+    var sourceStart = 0;
     for (var i = 0; i < texts.length; i++) {
-      final doc = DocumentImportService().importPastedText(
-        middleGap ? texts.join(' ') : texts[i],
-      );
+      final doc = crossingScene
+          ? importer.importTextFragment(
+              text: texts[i],
+              title: 'Crossing book',
+              sessionId: 'synthetic-crossing',
+              sourceStart: sourceStart,
+            )
+          : importer.importPastedText(middleGap ? texts.join(' ') : texts[i]);
+      sourceStart += texts[i].length + 1;
       final name = 'prepared/$i.json';
       if (!middleGap || i == 0) {
         members[name] = await const ReaderDocumentSerializationService()
@@ -148,17 +160,24 @@ void main() {
             member: name,
             startWord: middleGap ? 0 : i * 2,
             endWord: middleGap ? 6 : i * 2 + 2,
+            continuesWord: ambiguousJoin && i == 2,
           ),
         );
       }
       if (i == 1 && (!secondAudio || middleGap)) continue;
       if (i == savedPrefixScenes) continue;
+      if (crossingScene && i == 2) continue;
       final audio = 'audio/$i.wav';
-      members[audio] = await File('${temp.path}/$i.wav').writeAsBytes(_wav());
+      members[audio] = await File(
+        '${temp.path}/$i.wav',
+      ).writeAsBytes(_wav(sample: crossingScene ? i + 1 : 0));
+      final crosses = crossingScene && i == 1;
+      final text = crosses ? '${texts[i]} ${texts[i + 1]}' : texts[i];
+      final checkSource = crossingScene ? crosses : i == 0;
       final dependencies = <String, dynamic>{
-        'text': texts[i],
+        'text': text,
         'rate': 1.0,
-        if (staleDirections && i == 0)
+        if (staleDirections && checkSource)
           'raw': {
             'canonicalDirections': [
               {'delivery': 'whispered'},
@@ -169,14 +188,16 @@ void main() {
         RadocAudioScene(
           sceneId: 'scene-$i',
           startWord: i * 2,
-          endWord: historicalEndInsideSegment && i == 0 ? 1 : i * 2 + 2,
+          endWord: historicalEndInsideSegment && i == 0
+              ? 1
+              : i * 2 + (crosses ? 4 : 2),
           audioMember: audio,
           dependencyDigest: artifactIdentity(dependencies),
           dependencies: dependencies,
           provenance: {
-            'text': changedSource && i == 0
-                ? 'Go close.'
-                : texts[i].replaceAll(RegExp(r'\s+'), ' '),
+            'text': changedSource && checkSource
+                ? (crosses ? 'Wait here. Keep moving.' : 'Go close.')
+                : text.replaceAll(RegExp(r'\s+'), ' '),
             'startOffset': 0,
           },
           sampleRate: 24000,
@@ -812,6 +833,113 @@ void main() {
     expect(engine.requests, isEmpty);
     expect(engine.modelCalls, 1);
   });
+  test('saved scene follows both prepared ranges and replays to EOF', () async {
+    await controller.importFilePaths([
+      (await fixture(crossingScene: true)).path,
+    ]);
+    await controller.startPlayback();
+    final first = engine.requests.single;
+    expect(controller.preparedRanges.map((range) => range.sequence), [1]);
+    final cancelled = Completer<void>();
+    final crossing = (await first.continuation!.next(0, cancelled.future))!;
+    expect((crossing.startWordIndex, crossing.endWordIndex), (2, 6));
+    expect(crossing.text, 'Wait here. Keep quiet.');
+    expect(await File(crossing.audioPath).readAsBytes(), _wav(sample: 2));
+    expect(controller.preparedRanges.map((range) => range.sequence), [1, 2, 3]);
+    expect(controller.activePreparedRangeSequence, 1);
+
+    void speakWord(TtsRenderedAudioRequest request, int word, String text) {
+      // The native player may reissue activation before every progress event.
+      request.onRangeActive!.call();
+      engine.onProgress!(
+        TtsProgressUpdate(
+          startOffset: 50,
+          endOffset: 50 + text.length,
+          word: text,
+          segmentId: 'scene-level-segment',
+          chunkId: request.sceneId,
+          documentId: request.documentId,
+          wordStartIndex: word,
+          wordEndIndex: word + 1,
+          chunkAudioDuration: request.duration,
+          voiceId: 'published',
+          rate: 1,
+        ),
+      );
+    }
+
+    speakWord(crossing, 2, 'Wait');
+    expect(controller.activePreparedRangeSequence, 2);
+    speakWord(crossing, 4, 'Keep');
+    expect(controller.activePreparedRangeSequence, 3);
+    expect(controller.spokenSelection.speechStartWordIndex, 0);
+    expect(
+      controller.spokenSelection.segmentId,
+      controller.document.speechDocument.segments.single.segmentId,
+    );
+    crossing.onRangeActive!.call();
+    expect(controller.activePreparedRangeSequence, 3);
+    speakWord(crossing, 5, 'quiet');
+    expect(controller.spokenChunkRecords.last.endWordIndex, 6);
+    expect(controller.spokenChunkRecords.last.wordCount, 4);
+
+    final last = (await crossing.continuation!.next(1, cancelled.future))!;
+    expect(await File(last.audioPath).readAsBytes(), _wav(sample: 4));
+    speakWord(last, 7, 'still');
+    expect(await last.continuation!.next(2, cancelled.future), isNull);
+    engine.onComplete!();
+    expect(controller.playbackState, ReaderPlaybackPrimaryState.completed);
+    expect(controller.activePreparedRangeSequence, 4);
+    expect(controller.currentWordIndex, 1);
+    expect(engine.modelCalls, 0);
+  });
+
+  test(
+    'regeneration uses the full prepared span and reuses its neighbors',
+    () async {
+      engine.renderAvailable = true;
+      await controller.importFilePaths([
+        (await fixture(crossingScene: true, staleDirections: true)).path,
+      ]);
+      await controller.startPlayback();
+      final first = engine.requests.single;
+      final cancelled = Completer<void>();
+      final rendered = (await first.continuation!.next(0, cancelled.future))!;
+      expect((rendered.startWordIndex, rendered.endWordIndex), (2, 6));
+      expect(rendered.text, 'Wait here. Keep quiet.');
+      final export = engine.exports.single;
+      expect(export.sourceWordOffset, 2);
+      expect(export.speechDocument!.totalWordCount, 4);
+      expect(await File(first.audioPath).readAsBytes(), _wav(sample: 1));
+      final last = (await rendered.continuation!.next(1, cancelled.future))!;
+      expect(await File(last.audioPath).readAsBytes(), _wav(sample: 4));
+      expect(await last.continuation!.next(2, cancelled.future), isNull);
+      expect(engine.exports, hasLength(1));
+    },
+  );
+
+  for (final ambiguous in [false, true]) {
+    test(
+      'refuses a ${ambiguous ? 'split-word' : 'mismatched-text'} crossing',
+      () async {
+        await controller.importFilePaths([
+          (await fixture(
+            crossingScene: true,
+            changedSource: !ambiguous,
+            ambiguousJoin: ambiguous,
+          )).path,
+        ]);
+        await controller.startPlayback();
+        final first = engine.requests.single;
+        await expectLater(
+          first.continuation!.next(0, Completer<void>().future),
+          throwsStateError,
+        );
+        expect(engine.exports, isEmpty);
+        expect(controller.activePreparedRangeSequence, 1);
+      },
+    );
+  }
   test(
     'missing middle scene stops at the next saved span in the same range',
     () async {
@@ -1210,7 +1338,10 @@ void main() {
     expect(engine.requests, isEmpty);
   });
 
-  Future<File> legacyFishFixture({String? defect}) async {
+  Future<File> legacyFishFixture({
+    String? defect,
+    bool compactCatalogue = false,
+  }) async {
     const path = 'test/fixtures/s11_fish_legacy';
     final json =
         jsonDecode(await File('$path/manifest.json').readAsString())
@@ -1236,6 +1367,7 @@ void main() {
       (scene['format'] as Map)['frameCount'] = (bytes.length - 44) ~/ 2;
       final rawId = 'wav-sha256:${sha256.convert(bytes)}';
       final provenance = scene['provenance'] as Map;
+      if (compactCatalogue) (provenance['intent'] as Map).remove('voices');
       provenance['rawArtifactIdentity'] = rawId;
       provenance['predecessorRawArtifactIdentity'] = predecessor;
       provenance['trailingSilenceMicros'] = 100000;
@@ -1307,6 +1439,113 @@ void main() {
     await c.initialize();
     return c;
   }
+
+  test('saved voice and rate edits keep their imported engine scope', () async {
+    final player = _ScopedOfflineEngine('kokoro');
+    final c = await fishController(player, preference: 'kokoro');
+    final input = await legacyFishFixture(compactCatalogue: true);
+    await c.importFilePaths([input.path]);
+    await c.selectVoiceById('library_fishhannah');
+    await c.assignVoiceToCast('cast_character_mara', 'library_fishadrian');
+    await c.setVoiceSpeed(1.15);
+    final output = await c.exportDocumentToPath(
+      '${temp.path}/edited-voice-copy.radoc',
+      audioBook: true,
+    );
+    expect(output, isNotNull, reason: c.statusMessage);
+    final package = RadocAudioPackage();
+    try {
+      final before = (await package.open(input)).manifest;
+      final after = (await package.open(output!)).manifest;
+      expect(after.intent['engineId'], 'fish_drama3_8bit');
+      expect(after.intent['defaultVoiceId'], 'library_fishhannah');
+      expect(after.intent['characterSelections'], {
+        'cast_character_mara': 'library_fishadrian',
+      });
+      expect(after.intent['rate'], 1.15);
+      expect(
+        after.scenes.map((s) => s.toJson()),
+        before.scenes.map((s) => s.toJson()),
+      );
+      expect(player.modelCalls, 0);
+    } finally {
+      await package.dispose();
+    }
+  });
+
+  test(
+    'republication includes a newly selected profile absent from the source',
+    () async {
+      final player = _ScopedOfflineEngine('fish_drama3_8bit')
+        ..renderAvailable = true;
+      final c = await fishController(player);
+      final input = await legacyFishFixture(compactCatalogue: true);
+      await c.importFilePaths([input.path]);
+      await c.retryInitialization();
+      await c.selectVoiceById('other');
+      final output = await c.exportDocumentToPath(
+        '${temp.path}/new-profile.radoc',
+        audioBook: true,
+      );
+      expect(output, isNotNull, reason: c.statusMessage);
+      final package = RadocAudioPackage();
+      try {
+        final before = (await package.open(input)).manifest;
+        final after = (await package.open(output!)).manifest;
+        final originalCatalogue = before.intent['voices'] as List;
+        expect(after.intent['defaultVoiceId'], 'other');
+        expect(after.intent['voices'], [
+          ...originalCatalogue,
+          {'id': 'other', 'label': 'other', 'locale': 'en-US', 'gender': null},
+        ]);
+        for (final scene in after.scenes) {
+          expect(
+            (scene.provenance['intent'] as Map)['voices'],
+            originalCatalogue,
+          );
+        }
+      } finally {
+        await package.dispose();
+      }
+    },
+  );
+
+  test(
+    'republication uses an engine deliberately reselected after Open',
+    () async {
+      final c = await fishController(
+        _ScopedOfflineEngine('kokoro'),
+        preference: 'kokoro',
+        engineFactory: (id, _) =>
+            _ScopedOfflineEngine(id)..renderAvailable = true,
+      );
+      final input = await legacyFishFixture(compactCatalogue: true);
+      await c.importFilePaths([input.path]);
+      await c.setTtsEngineId('fish_drama3_4bit');
+      await c.setTtsEngineId('kokoro');
+      final output = await c.exportDocumentToPath(
+        '${temp.path}/reselected-engine-copy.radoc',
+        audioBook: true,
+      );
+      expect(output, isNotNull, reason: c.statusMessage);
+      final package = RadocAudioPackage();
+      try {
+        final before = (await package.open(input)).manifest;
+        final after = (await package.open(output!)).manifest;
+        expect(after.intent['engineId'], 'kokoro');
+        for (final (i, scene) in after.scenes.indexed) {
+          final original = before.scenes[i];
+          expect(scene.dependencies, original.dependencies);
+          expect(scene.dependencyDigest, original.dependencyDigest);
+          final captured = scene.provenance['intent'] as Map;
+          expect(captured['engineId'], 'fish_drama3_8bit');
+          expect(captured['voices'], before.intent['voices']);
+        }
+      } finally {
+        await package.dispose();
+      }
+    },
+  );
 
   test(
     'verified book audio defers chapter analysis until a missing scene',
@@ -1482,7 +1721,7 @@ void main() {
   }
 
   test(
-    '395-scene 6661-word book shares its 43-voice catalogue under 2 MiB and reopens offline',
+    '395-scene Fish book stays under 2 MiB when republished and replayed under Kokoro',
     () async {
       final catalogue = <VoiceProfile>[];
       for (final path in [
@@ -1541,9 +1780,10 @@ void main() {
             '${c.statusMessage} ${c.feedbackOperations.map((op) => op.error).whereType<String>().join('; ')}',
       );
       final package = RadocAudioPackage();
+      late final RadocAudioManifest manifest;
       try {
         final book = await package.open(output!);
-        final manifest = book.manifest;
+        manifest = book.manifest;
         expect(manifest.renderingComplete, true);
         expect(manifest.scenes, hasLength(395));
         expect(manifest.intent['voices'], hasLength(43));
@@ -1592,15 +1832,45 @@ void main() {
         await package.dispose();
       }
       // A distinct repository and unavailable model force package-only replay.
-      final offline = _ScopedOfflineEngine('fish_drama3_8bit');
+      final offline = _ScopedOfflineEngine('kokoro');
       final reopened = await fishController(
         offline,
+        preference: 'kokoro',
         renderedSceneRepository: RenderedSceneRepository(
           Directory('${temp.path}/offline-scenes'),
         ),
       );
       await reopened.importFilePaths([output.path]);
       expect(reopened.voices.map((v) => v.id), catalogue.map((v) => v.id));
+      final copied = await reopened.exportDocumentToPath(
+        '${temp.path}/reopened-copy.radoc',
+        audioBook: true,
+      );
+      expect(
+        copied,
+        isNotNull,
+        reason:
+            '${reopened.statusMessage} ${reopened.feedbackOperations.map((op) => op.error).whereType<String>().join('; ')}',
+      );
+      final copyPackage = RadocAudioPackage();
+      try {
+        final copy = (await copyPackage.open(copied!)).manifest;
+        expect(copy.renderingComplete, true);
+        expect(copy.intent['engineId'], 'fish_drama3_8bit');
+        expect(copy.intent['voices'], manifest.intent['voices']);
+        expect(
+          copy.scenes.map((s) => s.toJson()),
+          manifest.scenes.map((s) => s.toJson()),
+        );
+        Map<String, String> audioHashes(RadocAudioManifest book) => {
+          for (final member in book.members)
+            if (member.name.endsWith('.wav')) member.name: member.sha256,
+        };
+        expect(audioHashes(copy), audioHashes(manifest));
+      } finally {
+        await copyPackage.dispose();
+      }
+      await reopened.importFilePaths([copied.path]);
       await reopened.startPlayback();
       expect(offline.requests, hasLength(1), reason: reopened.statusMessage);
       var playing = offline.requests.single;
@@ -1621,7 +1891,9 @@ void main() {
       expect(offline.exports, isEmpty);
       await reopened.pausePlayback();
     },
-    timeout: const Timeout(Duration(minutes: 2)),
+    // This fixture writes and verifies two complete books before replaying all
+    // 395 scenes. Its deadline only guards against a stalled test.
+    timeout: const Timeout(Duration(minutes: 4)),
   );
 
   for (final difference in ['catalogue', 'precision', 'raw-engine']) {
@@ -2244,10 +2516,32 @@ void main() {
   }
 
   test(
-    'legacy Fish character edit regenerates only Mara and survives save/reopen',
+    'legacy Fish character edit retains the original catalogue after a profile refresh',
     () async {
+      final original =
+          jsonDecode(
+                await File(
+                  'test/fixtures/s11_fish_legacy/manifest.json',
+                ).readAsString(),
+              )
+              as Map;
+      final originalCatalogue = (original['intent'] as Map)['voices'] as List;
+      final refreshedCatalogue = [
+        for (final voice in originalCatalogue.cast<Map>())
+          {...voice, if (voice['id'] == 'library_fishfreya') 'locale': 'en-GB'},
+      ];
       final owner = _ScopedOfflineEngine('fish_drama3_8bit')
-        ..renderAvailable = true;
+        ..renderAvailable = true
+        ..voiceProfiles = [
+          for (final voice in refreshedCatalogue)
+            VoiceProfile(
+              id: voice['id'] as String,
+              label: voice['label'] as String,
+              locale: voice['locale'] as String,
+              gender: VoiceGender.values.byName(voice['gender'] as String),
+              rawValue: const {},
+            ),
+        ];
       final c = await fishController(
         owner,
         engineFactory: (id, _) =>
@@ -2306,13 +2600,7 @@ void main() {
           'library_fishadrian',
         );
         expect(book.manifest.scenes, hasLength(7));
-        final original =
-            jsonDecode(
-                  await File(
-                    'test/fixtures/s11_fish_legacy/manifest.json',
-                  ).readAsString(),
-                )
-                as Map;
+        expect(book.manifest.intent['voices'], originalCatalogue);
         for (final (i, scene) in book.manifest.scenes.indexed) {
           final file = await package.materializeMember(book, scene.audioMember);
           final raw = await package.materializeMember(
@@ -2333,6 +2621,12 @@ void main() {
                   'Native boundary policy must trim the fixture\'s long onset.',
             );
           }
+          final intent = scene.provenance['intent'] as Map;
+          if ([1, 5].contains(i)) {
+            expect(intent['voices'], refreshedCatalogue);
+          } else {
+            expect(intent, isNot(contains('voices')));
+          }
           if ([2, 6].contains(i)) {
             final historical = (original['scenes'] as List)[i] as Map;
             expect(
@@ -2343,10 +2637,10 @@ void main() {
               scene.provenance['bindings'],
               (historical['provenance'] as Map)['bindings'],
             );
-            expect(
-              scene.provenance['intent'],
-              (historical['provenance'] as Map)['intent'],
-            );
+            expect({
+              ...intent,
+              'voices': book.manifest.intent['voices'],
+            }, (historical['provenance'] as Map)['intent']);
             expect(
               scene.provenance['predecessorRawArtifactIdentity'],
               'wav-sha256:${sha256.convert(_boundaryWav(sample: 777))}',
@@ -2425,7 +2719,10 @@ void main() {
           expect(scene.provenance['bindings'], prior.provenance['bindings']);
           final captured = scene.provenance['intent'] as Map;
           expect(captured['engineId'], 'fish_drama3_8bit');
-          expect(captured['voices'], hasLength([1, 5].contains(i) ? 5 : 3));
+          expect(
+            captured['voices'],
+            [1, 5].contains(i) ? refreshedCatalogue : originalCatalogue,
+          );
         }
         await c.importFilePaths([moved.path]);
         final repeated = await c.exportDocumentToPath(
@@ -3093,6 +3390,10 @@ class _ScopedOfflineEngine extends _OfflineEngine
   String get engineId => fishEngineId;
   @override
   String get engineVersion => fishPublication ? _fishFixtureEngineVersion : '2';
+  List<VoiceProfile>? voiceProfiles;
+  @override
+  Future<List<VoiceProfile>> loadVoices() async =>
+      voiceProfiles ?? await super.loadVoices();
   Future<void>? consumerDrain;
   @override
   Future<void> stop() async => await consumerDrain;

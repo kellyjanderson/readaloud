@@ -65,6 +65,44 @@ extension ReaderAudioBookPersistence on ReaderController {
     ),
   };
 
+  Map<String, dynamic> _bookPublicationIntent(_ReaderAudioBook? imported) {
+    final intent = _bookIntent();
+    if (imported == null) return intent;
+    if (imported.publicationEngineOverride case final engine?) {
+      intent['engineId'] = engine;
+    } else {
+      final published = imported.book.manifest.intent;
+      if (published['engineId'] case final String engine
+          when engine.isNotEmpty) {
+        final catalogue = published['voices'] as List?;
+        if (intent['engineId'] != engine) {
+          // A different offline player cannot supply this engine's profiles.
+          intent['voices'] = catalogue ?? const [];
+        } else if (catalogue != null) {
+          // Existing scenes share these exact descriptions. Loading a model
+          // may refresh display metadata while rendering just one passage.
+          // Its new scene captures that catalogue independently.
+          final publishedIds = {
+            for (final voice in catalogue.cast<Map>()) voice['id'],
+          };
+          final selectedIds = {
+            intent['defaultVoiceId'],
+            ...(intent['characterSelections'] as Map<String, String>).values,
+          };
+          intent['voices'] = [
+            ...catalogue,
+            for (final voice in (intent['voices'] as List).cast<Map>())
+              if (selectedIds.contains(voice['id']) &&
+                  !publishedIds.contains(voice['id']))
+                voice,
+          ];
+        }
+        intent['engineId'] = engine;
+      }
+    }
+    return intent;
+  }
+
   Future<void> Function(TtsFinalizedAudioScene) _renderedSceneWriter({
     ReaderDocument? document,
     int? sourceWordOffset,
@@ -185,7 +223,8 @@ extension ReaderAudioBookPersistence on ReaderController {
     bool force = false,
     void Function(ReadingStageTicket)? onOperation,
   }) async {
-    final intent = _bookIntent();
+    final imported = _audioBook;
+    final intent = _bookPublicationIntent(imported);
     final assignment = voiceAssignmentState.requestedRevision;
     final speed = currentSpeed;
     final epoch = _engineEpoch;
@@ -200,10 +239,9 @@ extension ReaderAudioBookPersistence on ReaderController {
     }
 
     final source =
-        _audioBook?.book.manifest.sourceId ??
+        imported?.book.manifest.sourceId ??
         _activeSourceRevision ??
         _document.normalizedImportResult.sourceFingerprint;
-    final imported = _audioBook;
     // A cold plain-document session may already have committed scenes from an
     // earlier run, without opening a v5 book or producing new audio this run.
     await _ensureSceneRepository();

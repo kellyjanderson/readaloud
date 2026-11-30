@@ -96,8 +96,22 @@ class ReaderDocumentSerializationService {
   ReaderDocument combinePreparedRanges(
     List<DocumentPreparationPublication> ranges, {
     required String documentId,
+  }) => _combinePreparedRanges(ranges, documentId, completeCheckpoint: true);
+
+  /// Compose the already verified members needed for one saved scene. Book
+  /// members carry global word positions and member-local source and segment
+  /// positions. The resulting planning graph has positions local to the span.
+  ReaderDocument combineBookSceneRanges(
+    List<DocumentPreparationPublication> ranges, {
+    required String documentId,
+  }) => _combinePreparedRanges(ranges, documentId, completeCheckpoint: false);
+
+  ReaderDocument _combinePreparedRanges(
+    List<DocumentPreparationPublication> ranges,
+    String documentId, {
+    required bool completeCheckpoint,
   }) {
-    if (ranges.isEmpty || !ranges.last.isLast) {
+    if (ranges.isEmpty || completeCheckpoint && !ranges.last.isLast) {
       throw const FormatException('A complete checkpoint is required');
     }
     final first = ranges.first.fragment;
@@ -108,6 +122,8 @@ class ReaderDocumentSerializationService {
     var segmentEnd = 0;
     var blockEnd = 0;
     var paragraphEnd = 0;
+    final firstSequence = completeCheckpoint ? 1 : ranges.first.sequence;
+    final firstWord = completeCheckpoint ? 0 : ranges.first.range.wordStart;
     final cast = <String, Map<String, Object?>>{};
     final redirects = <String, String>{};
     Map<String, Object?> graph(Map<String, Object?> m, String name) =>
@@ -130,12 +146,13 @@ class ReaderDocumentSerializationService {
     for (var index = 0; index < ranges.length; index++) {
       final publication = ranges[index];
       final r = publication.range;
-      if (publication.sequence != index + 1 ||
+      if (publication.sequence != firstSequence + index ||
           publication.request.effectiveSourceRevision !=
               ranges.first.request.effectiveSourceRevision ||
-          r.sourceStart != sourceEnd ||
-          r.wordStart != wordEnd ||
-          r.segmentStart != segmentEnd ||
+          (completeCheckpoint &&
+              (r.sourceStart != sourceEnd || r.segmentStart != segmentEnd)) ||
+          (!completeCheckpoint && index > 0 && r.continuesWord) ||
+          r.wordStart != firstWord + wordEnd ||
           r.sourceEnd < r.sourceStart ||
           r.wordEnd - r.wordStart != publication.fragment.wordCount ||
           r.segmentEnd - r.segmentStart !=
@@ -200,9 +217,9 @@ class ReaderDocumentSerializationService {
         (graph(m, 'characterCastRegistry')['castIdRedirects'] as Map)
             .cast<String, String>(),
       );
-      sourceEnd = r.sourceEnd;
-      wordEnd = r.wordEnd;
-      segmentEnd = r.segmentEnd;
+      sourceEnd += r.sourceEnd - r.sourceStart;
+      wordEnd += r.wordEnd - r.wordStart;
+      segmentEnd += r.segmentEnd - r.segmentStart;
     }
     for (final item in lists.entries) {
       graph(output, item.key)[item.value] = [
@@ -246,8 +263,10 @@ class ReaderDocumentSerializationService {
     output['displayHtml'] = ranges
         .map((p) => p.fragment.displayHtml)
         .join('\n');
-    output['sourceDescription'] =
-        'Complete prepared document ($sourceEnd source units)';
+    if (completeCheckpoint) {
+      output['sourceDescription'] =
+          'Complete prepared document ($sourceEnd source units)';
+    }
     output['attachments'] = [
       for (final m in maps) ...(m['attachments'] as List),
     ];

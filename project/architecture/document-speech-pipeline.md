@@ -275,10 +275,23 @@ opening anchor for retry and any completed scene publications for reuse. Opening
 admission bounds work ahead of playback. Emitted-audio evidence is still required
 for scene joins and slow synthesis can still drain a playing queue. [R08](https://github.com/kellyjanderson/readaloud/issues/152)
 
-Historical boundaries incompatible with prepared segments are refused
-rather than expanded silently. Basic source spans remain approximate highlighting,
-not advanced alignment. The S6 acceptance/evidence authority is [#137](https://github.com/kellyjanderson/readaloud/issues/137);
-source implementation does not waive launch, emitted-audio or human gates.
+A saved scene can cover adjoining prepared members. Playback checks only the
+members intersecting its global word span, within the eight-range preparation
+capacity. It checks the joined source projection, canonical directions and
+applicable voice ownership before admission. A missing interval or a split word
+at a member join prevents reuse. The player keeps one audio request per saved
+scene. Global word progress switches the active member at its first spoken word
+and resolves display positions in that member. The scene and member activation
+remain fenced by the original playback intent. Highlighting follows estimated
+source-word progress. [R09 #224](https://github.com/kellyjanderson/readaloud/issues/224)
+
+Scoped regeneration composes those same prepared members on a worker and
+plans with member-local graph data rebased to the scene's planning span. The
+controller preserves the global audio span and requires a whole-segment plan
+that covers the original crossing. It uses the same worker composition when
+updated predecessor audio requires republishing a crossing successor's
+boundary derivative from its retained raw PCM. The S6 acceptance authority is
+[#137](https://github.com/kellyjanderson/readaloud/issues/137).
 
 Finalized Fish separate-turn publications retain a canonical single-turn envelope
 with the actual cast, voice and prepared binding, independently of the native
@@ -319,6 +332,19 @@ Changed predecessors may republish the immediate following scene's finalized
 boundary derivative from retained raw PCM, without another inference. This
 publication preserves the source scene's captured intent, engine and resource
 identity, rather than labeling old raw audio with current synthesis choices.
+
+Republishing an imported v5 book keeps its published engine when the reader's
+engine preference has not been deliberately changed during that book session.
+Offline Open and Save can therefore share the original engine's catalogue across
+its compacted scenes without preparing a model. Narrator, Character, multi-voice
+and rate edits update root intent independently. A deliberate engine change
+sets the publication root even when returning to the preference active at Open.
+The original shared voice descriptions remain available to retained scenes
+when a same-engine model load refreshes profile metadata. Newly rendered scenes
+retain their own descriptions when they differ. A selected voice absent from
+the original catalogue adds its description to the root when available from the
+same engine. Retained scenes preserve their captured intent and dependency digests.
+[Offline republication evidence](https://github.com/kellyjanderson/readaloud/issues/222)
 
 The macOS Save Audio Book path obtains only the chosen destination through the
 native Save panel. A utility-queue Foundation `itemReplacementDirectory` request
