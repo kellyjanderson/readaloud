@@ -1,0 +1,328 @@
+{
+  "schema": "readaloud-fish-speaker-comparison-v1",
+  "datePacific": "2026-12-01",
+  "method": {
+    "encoder": "Qwen Base ECAPA-style speaker encoder (MLX CPU, 24 kHz)",
+    "encoderCheckpoint": "mlx-community/Qwen3-TTS-12Hz-1.7B-Base-bf16@a6eb4f68e4b056f1215157bb696209bc82a6db48",
+    "mlxVersion": "0.32.4",
+    "mlxAudioVersion": "0.6.3",
+    "rankRule": "L2-normalized cosine versus both full references, sorted decreasingly. Diagnostic ranking only.",
+    "tapSelection": "Read the original tap WAV and use the full independently localized span from the first channel. The queued WAV localizes it and is excluded from the speaker encoder input.",
+    "diagnosticScriptSHA256": "7eee76e6e56f6243ea24d6c0b33dff590664e22cb74a30b6b728771a073d19d2",
+    "runIsolation": "CPU-only encoder under a sandbox that denied network and model-hub writes."
+  },
+  "references": {
+    "library_ben": {
+      "sha256": "0a88cd844a47d1059dc755dacc7a9cb7fca0ebee4680bfbaf73dd378d1a8a308",
+      "asset": "assets/voice_library/ben.wav",
+      "sampleRateHz": 24000,
+      "frames": 247680
+    },
+    "library_audrey": {
+      "sha256": "d4ffe59104bd027141bd73848592bec76225e9e45a4131869498b277e557684b",
+      "asset": "assets/voice_library/audrey.wav",
+      "sampleRateHz": 24000,
+      "frames": 261120
+    }
+  },
+  "referenceControls": {
+    "method": "Compare disjoint time halves of each supplied reference to the opposite half of both references.",
+    "fullReferenceCrossCosine": 0.9406346331943726,
+    "firstHalfVersusSecondHalf": {
+      "library_audrey": {
+        "library_audrey": 0.9905835868880651,
+        "library_ben": 0.936837425826642
+      },
+      "library_ben": {
+        "library_audrey": 0.9333165101526311,
+        "library_ben": 0.9921525886057054
+      }
+    }
+  },
+  "cases": [
+    {
+      "case": "native-8bit-11903",
+      "backend": "native",
+      "kind": "original CoreAudio process tap",
+      "modelIdentity": "fish-service-v1/native/fish_drama3_8bit@fedc7cc92bab5a180709cbaae6208d10b390bb97",
+      "sourceCommit": "6eb6e7a282af73dad12d60ebca01e7afd6334199",
+      "captureReceiptSHA256": "993f47782394db8f413aec5babdeb496fa1feddffc34de8cf512343c3f428078",
+      "alignmentReceiptSHA256": "a1875a45fc63b3105bc3fc149716bdb43b54a197b73c6df4f0b5154c9be6c3a1",
+      "captureLossCountersZero": true,
+      "rows": [
+        {
+          "tag": "A1",
+          "text": "The lantern burned beside the gate.",
+          "inputWavSHA256": "0285283d465060a5519e6c75a008beeb485fa7fb063937758a446c0489dbedce",
+          "captureRateHz": 48000,
+          "alignedStartFrame": 15518,
+          "alignedFrameCount": 113685,
+          "captureToSourceCosine": 0.9988317687941044,
+          "expectedVoice": "library_audrey",
+          "cosinesByReference": {
+            "library_audrey": 0.9753787681157025,
+            "library_ben": 0.9172886574686604
+          },
+          "rankedVoices": [
+            "library_audrey",
+            "library_ben"
+          ],
+          "expectedMinusAlternate": 0.05809011064704206,
+          "expectedRankedFirst": true,
+          "alignmentLocatorWavSHA256": "9fd267e883a912a143adac3b9e80c66d8eb20055f2e804823607d0eb475945e6"
+        },
+        {
+          "tag": "B1",
+          "text": "Please bring the blue notebook.",
+          "inputWavSHA256": "795c544b0c9aaa084f7c854e9f4ec4de44c8a16a530793faf7fd773a95ceb807",
+          "captureRateHz": 48000,
+          "alignedStartFrame": 15639,
+          "alignedFrameCount": 84707,
+          "captureToSourceCosine": 0.9990147123018309,
+          "expectedVoice": "library_ben",
+          "cosinesByReference": {
+            "library_audrey": 0.9220612419930391,
+            "library_ben": 0.9654526507083973
+          },
+          "rankedVoices": [
+            "library_ben",
+            "library_audrey"
+          ],
+          "expectedMinusAlternate": 0.04339140871535818,
+          "expectedRankedFirst": true,
+          "alignmentLocatorWavSHA256": "df5bfee1863f6006145e1e716f23273e3e0ffcb4ea49274ab3471db83450eb12"
+        },
+        {
+          "tag": "A2",
+          "text": "The lantern burned beside the gate.",
+          "inputWavSHA256": "2bccf3ef1b9ec2c8a0aa0c44f23233d17afc45ad80cfb422d69c4acf7a7e8b7a",
+          "captureRateHz": 48000,
+          "alignedStartFrame": 16644,
+          "alignedFrameCount": 113685,
+          "captureToSourceCosine": 0.9988317687941044,
+          "expectedVoice": "library_audrey",
+          "cosinesByReference": {
+            "library_audrey": 0.9753787681157025,
+            "library_ben": 0.9172886574686604
+          },
+          "rankedVoices": [
+            "library_audrey",
+            "library_ben"
+          ],
+          "expectedMinusAlternate": 0.05809011064704206,
+          "expectedRankedFirst": true,
+          "alignmentLocatorWavSHA256": "9fd267e883a912a143adac3b9e80c66d8eb20055f2e804823607d0eb475945e6"
+        },
+        {
+          "tag": "A-after-return",
+          "text": "The lantern burned beside the gate.",
+          "inputWavSHA256": "f445dd09f6871e2ba0638ad933a1d5de1af542c5981e8fcef81d8c34edea81ac",
+          "captureRateHz": 48000,
+          "alignedStartFrame": 19369,
+          "alignedFrameCount": 113685,
+          "captureToSourceCosine": 0.9988317687941044,
+          "expectedVoice": "library_audrey",
+          "cosinesByReference": {
+            "library_audrey": 0.9753787681157025,
+            "library_ben": 0.9172886574686604
+          },
+          "rankedVoices": [
+            "library_audrey",
+            "library_ben"
+          ],
+          "expectedMinusAlternate": 0.05809011064704206,
+          "expectedRankedFirst": true,
+          "alignmentLocatorWavSHA256": "9fd267e883a912a143adac3b9e80c66d8eb20055f2e804823607d0eb475945e6"
+        }
+      ],
+      "expectedRankedFirst": 4,
+      "total": 4
+    },
+    {
+      "case": "python-8bit-15426",
+      "backend": "python",
+      "kind": "original CoreAudio process tap",
+      "modelIdentity": "fish-service-v1/python/fish_drama3_8bit@fedc7cc92bab5a180709cbaae6208d10b390bb97",
+      "sourceCommit": "6eb6e7a282af73dad12d60ebca01e7afd6334199",
+      "captureReceiptSHA256": "24ca056fd07efa89989aa1965f46c7047da7228dfc58b1995debd988964dc73b",
+      "alignmentReceiptSHA256": "a6c669a810db9288ac2d07bc13500ebfec5d5b1ad09b8ce60a0488e12a1399fd",
+      "captureLossCountersZero": true,
+      "rows": [
+        {
+          "tag": "A1",
+          "text": "The lantern burned beside the gate.",
+          "inputWavSHA256": "ef65ff78f3f710a0c73d3b18f56d438feb68c99214c50e64f7d1a7fb9c0996cb",
+          "captureRateHz": 48000,
+          "alignedStartFrame": 15245,
+          "alignedFrameCount": 102540,
+          "captureToSourceCosine": 0.998645861325869,
+          "expectedVoice": "library_audrey",
+          "cosinesByReference": {
+            "library_audrey": 0.9728595647144469,
+            "library_ben": 0.9109695200691623
+          },
+          "rankedVoices": [
+            "library_audrey",
+            "library_ben"
+          ],
+          "expectedMinusAlternate": 0.06189004464528458,
+          "expectedRankedFirst": true,
+          "alignmentLocatorWavSHA256": "feecef1b4bd24657a4e628f4edac0309cfc071e3b8fb458967af7281c4eadb53"
+        },
+        {
+          "tag": "B1",
+          "text": "Please bring the blue notebook.",
+          "inputWavSHA256": "7c2996ee89e2b1e612ffce421eb0155d9a40f0e871c41f8b098d991af080d9c5",
+          "captureRateHz": 48000,
+          "alignedStartFrame": 14793,
+          "alignedFrameCount": 78020,
+          "captureToSourceCosine": 0.999535628996075,
+          "expectedVoice": "library_ben",
+          "cosinesByReference": {
+            "library_audrey": 0.9158762218296738,
+            "library_ben": 0.969080251645787
+          },
+          "rankedVoices": [
+            "library_ben",
+            "library_audrey"
+          ],
+          "expectedMinusAlternate": 0.053204029816113274,
+          "expectedRankedFirst": true,
+          "alignmentLocatorWavSHA256": "bb809b651384cd5509fe546e96f1de4e946bc98de2e10c8af8c720b0fceec931"
+        },
+        {
+          "tag": "A2",
+          "text": "The lantern burned beside the gate.",
+          "inputWavSHA256": "21ccc0fbfe7854fb8fea21aed71e0b2a6dfa2767ffabc4734d99998a0eae55d8",
+          "captureRateHz": 48000,
+          "alignedStartFrame": 18292,
+          "alignedFrameCount": 115915,
+          "captureToSourceCosine": 0.9986779536963024,
+          "expectedVoice": "library_audrey",
+          "cosinesByReference": {
+            "library_audrey": 0.973565236750143,
+            "library_ben": 0.916242545138969
+          },
+          "rankedVoices": [
+            "library_audrey",
+            "library_ben"
+          ],
+          "expectedMinusAlternate": 0.05732269161117398,
+          "expectedRankedFirst": true,
+          "alignmentLocatorWavSHA256": "717cf8ef4c263637302265357008f82effd40f602c614945261b07df5e1622f8"
+        }
+      ],
+      "expectedRankedFirst": 3,
+      "total": 3
+    },
+    {
+      "case": "bf16-3102",
+      "backend": "native",
+      "kind": "direct worker WAV",
+      "modelIdentity": "mlx-community/fish-audio-drama-3-bf16@8c5496f9af370bb9342ab98130b27b5389d1b1cb",
+      "workerSHA256": "dc9616c6abf0b1066ae4cb53cf769b06ab261df1e0b419b8cce5e822b4edd5ab",
+      "renderReceiptSHA256": "492767ff5ab91aefbbe5a945ee5efcb31797978a08d49377ca83b3ae88c347f8",
+      "rows": [
+        {
+          "tag": "neutral",
+          "text": "The lantern burned beside the gate.",
+          "inputWavSHA256": "c782b16a9fb7ac311e2748b734219a5d42f56f49154d74d0e38a1086e67e51d7",
+          "sampleRateHz": 44100,
+          "workerPCMFrames": 100352,
+          "expectedVoice": "library_audrey",
+          "cosinesByReference": {
+            "library_audrey": 0.9864523573728876,
+            "library_ben": 0.9298900782556088
+          },
+          "rankedVoices": [
+            "library_audrey",
+            "library_ben"
+          ],
+          "expectedMinusAlternate": 0.056562279117278846,
+          "expectedRankedFirst": true
+        },
+        {
+          "tag": "ben",
+          "text": "Please bring the blue notebook.",
+          "inputWavSHA256": "957a1f4e55aaba066456c4d41533a16a7426ea8dfc3d94fe851a066827980f5e",
+          "sampleRateHz": 44100,
+          "workerPCMFrames": 79872,
+          "expectedVoice": "library_ben",
+          "cosinesByReference": {
+            "library_audrey": 0.931846641673441,
+            "library_ben": 0.9763793112331957
+          },
+          "rankedVoices": [
+            "library_ben",
+            "library_audrey"
+          ],
+          "expectedMinusAlternate": 0.044532669559754656,
+          "expectedRankedFirst": true
+        },
+        {
+          "tag": "return",
+          "text": "The porch was quiet.",
+          "inputWavSHA256": "17768ec46c9a3f0f2f5575801378e3efea5fd2785b96afdcf8304c9c32c75750",
+          "sampleRateHz": 44100,
+          "workerPCMFrames": 69632,
+          "expectedVoice": "library_audrey",
+          "cosinesByReference": {
+            "library_audrey": 0.9795622616436319,
+            "library_ben": 0.9287389494161873
+          },
+          "rankedVoices": [
+            "library_audrey",
+            "library_ben"
+          ],
+          "expectedMinusAlternate": 0.05082331222744463,
+          "expectedRankedFirst": true
+        },
+        {
+          "tag": "whisper",
+          "text": "[whispers] The lantern burned beside the gate.",
+          "inputWavSHA256": "3387d9f3285ec1bd5e4806a5954fd1816b73afd9af657994591c9bb648a6f509",
+          "sampleRateHz": 44100,
+          "workerPCMFrames": 116736,
+          "expectedVoice": "library_audrey",
+          "cosinesByReference": {
+            "library_audrey": 0.9482534599228583,
+            "library_ben": 0.9219566766565835
+          },
+          "rankedVoices": [
+            "library_audrey",
+            "library_ben"
+          ],
+          "expectedMinusAlternate": 0.026296783266274715,
+          "expectedRankedFirst": true
+        },
+        {
+          "tag": "shout",
+          "text": "[shouting] The lantern burned beside the gate.",
+          "inputWavSHA256": "223f9a6e4c88cc2d8ddd562135a8c0e009f433f0ba8949bcd246d6dfb41914b0",
+          "sampleRateHz": 44100,
+          "workerPCMFrames": 116736,
+          "expectedVoice": "library_audrey",
+          "cosinesByReference": {
+            "library_audrey": 0.9633701283856416,
+            "library_ben": 0.9038530104245723
+          },
+          "rankedVoices": [
+            "library_audrey",
+            "library_ben"
+          ],
+          "expectedMinusAlternate": 0.05951711796106929,
+          "expectedRankedFirst": true
+        }
+      ],
+      "expectedRankedFirst": 5,
+      "total": 5
+    }
+  ],
+  "limits": [
+    "Two studio-generated reference clips and a few short English phrases. Disjoint reference halves share recording conditions.",
+    "This cross-engine diagnostic ranks two supplied references. Baselines do not calibrate cross-person identity, voice fidelity or acceptance thresholds.",
+    "Native q8 Audrey A1, A2 and A-after-return are distinct emitted captures of the same waveform. Count them as one unique rendition.",
+    "The bf16 evidence covers direct worker WAVs. Realization of whisper or shout delivery requires separate evidence.",
+    "Human listening and the release acceptance gate remain open."
+  ]
+}
