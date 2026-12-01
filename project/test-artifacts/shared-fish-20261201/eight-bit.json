@@ -1,0 +1,480 @@
+{
+  "schema": "readaloud-shared-fish-eight-bit-v1",
+  "date": "2026-12-01",
+  "issue": 182,
+  "design": "R1 + R3 timing policy + R4 shared Fish work orders",
+  "source": {
+    "readerAndService": "6eb6e7a282af73dad12d60ebca01e7afd6334199",
+    "nativeWorkerSource": "105afd3a1709833db017f0ce84e6a761af9cc94c",
+    "fishServiceCodeSigningHash": "d006e5d09413ae0aa42d7f5d2b8dac1558c09edf",
+    "fishNativeWorkerCodeSigningHash": "a456f93654d0de617078f6d63772a3cff4ad92d3",
+    "pythonRuntime": {
+      "mlx": "0.32.4",
+      "mlx-audio": "0.6.3"
+    }
+  },
+  "hardware": {
+    "model": "Mac17,6",
+    "chip": "Apple M5 Max",
+    "unifiedMemoryBytes": 137438953472,
+    "macOS": "27.0.1 (26A434)"
+  },
+  "snapshot": {
+    "id": "fish_drama3_8bit",
+    "repository": "mlx-community/fish-audio-drama-3-8bit",
+    "revision": "fedc7cc92bab5a180709cbaae6208d10b390bb97",
+    "verifiedFiles": 20,
+    "bytes": 42177609321,
+    "catalogSha256": "10a4173e2bf1bd25c65a1b749d0f2f08e5f51176791ceeeb8f135a194bb7c2a2",
+    "checksumManifestSha256": "2b9f6ae926849759c2971d665ebdfe2070f7cdf1e8e9140e49e1c1df31fd00eb",
+    "tokenizerSha256": "0e9b9db76b2f0389b04b6ef057a2ac3b89100b7e96f2dd7034d19580a09654d6",
+    "codecSha256": "6ff9d6f07920b2155e3a48ada21956004b96df9114d255ed9f0788484ba73040",
+    "transfer": "The owner resolved the verified local model store offline. This run did not count network bytes."
+  },
+  "method": {
+    "playback": "Two independent ad hoc signed sandbox readers using a QA Mach job, the Flutter XPC client, and AVQueuePlayer. The probe collected each render before playing it through per-app BlackHole audio and an isolated CoreAudio process tap.",
+    "captureColumns": [
+      "capture",
+      "referenceVoiceId",
+      "CPU Whisper base transcript",
+      "ownCorrelation",
+      "ownLastHalfSecondCorrelation",
+      "otherReaderCorrelation",
+      "pcmFramesAt44100Hz"
+    ],
+    "captureValidation": "Every retained capture had zero overloads, losses or timestamp discontinuities and matched every expected word in local CPU whisper.cpp base scoring.",
+    "clock": "Per-reader Dart Stopwatch, microseconds. Open reply includes XPC connection round-trip. Ready also includes local verification, memory load for cold opens, and readiness polling. Render starts immediately before client receive/submit, first PCM is the first block delivered to Dart, and render EOF is the completed service receive. Pre-rendered capture and Play occur later.",
+    "memory": "Sampled whole participating process set counts the service, worker and readers once. Cold and warm measurements occur at different instants. The second reader per-PID measurement is reported separately from aggregate change."
+  },
+  "native": {
+    "signedAcceptance": {
+      "case": "native-8bit-11903",
+      "readerPids": {
+        "A": 11931,
+        "B": 12227
+      },
+      "readerCodeSigningHashes": {
+        "A": "7f2bb92999f8488228620aa1f8f2bf10725554c3",
+        "B": "1709344d822a288389d819a45417e84c6c67f114"
+      },
+      "singleOwnerPid": 11944,
+      "modelIdentity": "fish-service-v1/native/fish_drama3_8bit@fedc7cc92bab5a180709cbaae6208d10b390bb97",
+      "initialSharedWorkerPid": 12159,
+      "initialLoadCount": 1,
+      "memory": {
+        "peakParticipantFootprintBytes": 44347507976,
+        "lowestAvailableBytes": 25596805120,
+        "observedPressureLevels": [
+          1
+        ],
+        "sampleCount": 141,
+        "coldObservedFootprintBytes": 41402645704,
+        "warmJoinObservedFootprintBytes": 42042540576,
+        "secondReaderFirstObservedFootprintBytes": 39994472,
+        "warmSamplePids": [
+          11931,
+          11944,
+          12159,
+          12227
+        ]
+      },
+      "captureRows": [
+        [
+          "A1",
+          "library_audrey",
+          "The lantern burned beside the gate.",
+          0.998832,
+          0.997764,
+          0.102736,
+          104448
+        ],
+        [
+          "B1",
+          "library_ben",
+          "Please bring the blue notebook.",
+          0.999015,
+          0.999085,
+          0.088218,
+          77824
+        ],
+        [
+          "A2",
+          "library_audrey",
+          "The lantern burned beside the gate.",
+          0.998832,
+          0.997764,
+          0.102736,
+          104448
+        ],
+        [
+          "B-on-4bit",
+          "library_ben",
+          "Please bring the blue notebook.",
+          0.99952,
+          0.997868,
+          0.070764,
+          86016
+        ],
+        [
+          "A-after-return",
+          "library_audrey",
+          "The lantern burned beside the gate.",
+          0.998832,
+          0.997764,
+          0.102736,
+          104448
+        ]
+      ],
+      "cleanup": {
+        "normalQuitReaderPids": [
+          11931,
+          12227
+        ],
+        "activationCount": 0,
+        "survivingQaPids": [],
+        "cleanupErrors": [],
+        "systemDefaultOutputUnchanged": true,
+        "preexistingReaderProcessesUnchanged": true,
+        "lastWorkerExitedBeforeBootout": true
+      },
+      "cancellationAndSwitching": {
+        "cancelledFirstFourBitWait": true,
+        "observedWaitStage": "modelContention",
+        "loads": [
+          [
+            "fish_drama3_8bit",
+            12159,
+            1
+          ],
+          [
+            "fish_drama3_4bit",
+            13090,
+            2
+          ],
+          [
+            "fish_drama3_8bit",
+            13269,
+            3
+          ]
+        ],
+        "priorWorkerExitedBeforeEachPromotion": true,
+        "secondReaderQuitBeforeReturnPlaybackEof": true,
+        "localPinReopenedOffline": true
+      }
+    },
+    "monotonicTimingRerun": {
+      "case": "native-8bit-19386",
+      "readerPids": {
+        "A": 19455,
+        "B": 19796
+      },
+      "readerCodeSigningHashes": {
+        "A": "692b4d3f1d611cb5f19455497de7a87a5a1c43ca",
+        "B": "9830bdf689d5fe91363dcc4d60ecea29e2d6066c"
+      },
+      "singleOwnerPid": 19464,
+      "modelIdentity": "fish-service-v1/native/fish_drama3_8bit@fedc7cc92bab5a180709cbaae6208d10b390bb97",
+      "initialSharedWorkerPid": 19702,
+      "initialLoadCount": 1,
+      "memory": {
+        "peakParticipantFootprintBytes": 43268506720,
+        "lowestAvailableBytes": 29303652352,
+        "observedPressureLevels": [
+          1
+        ],
+        "sampleCount": 83,
+        "coldObservedFootprintBytes": 41594699240,
+        "warmJoinObservedFootprintBytes": 42056434280,
+        "secondReaderFirstObservedFootprintBytes": 40698960,
+        "warmSamplePids": [
+          19455,
+          19464,
+          19702,
+          19796
+        ]
+      },
+      "captureRows": [
+        [
+          "A1",
+          "library_audrey",
+          "The lantern burned beside the gate.",
+          0.998832,
+          0.997764,
+          0.102736,
+          104448
+        ],
+        [
+          "B1",
+          "library_ben",
+          "Please bring the blue notebook.",
+          0.999015,
+          0.999085,
+          0.088218,
+          77824
+        ],
+        [
+          "A2",
+          "library_audrey",
+          "The lantern burned beside the gate.",
+          0.998832,
+          0.997764,
+          0.102736,
+          104448
+        ]
+      ],
+      "cleanup": {
+        "normalQuitReaderPids": [
+          19455,
+          19796
+        ],
+        "activationCount": 0,
+        "survivingQaPids": [],
+        "cleanupErrors": [],
+        "systemDefaultOutputUnchanged": true,
+        "preexistingReaderProcessesUnchanged": true,
+        "lastWorkerExitedBeforeBootout": true
+      },
+      "openTimingUs": {
+        "cold-A": {
+          "openReplyUs": 46767,
+          "readyUs": 24452830
+        },
+        "warm-B": {
+          "openReplyUs": 4217,
+          "readyUs": 4230
+        }
+      },
+      "renderTimingUs": {
+        "A1": {
+          "firstPcmUs": 4469033,
+          "renderEofUs": 5891079
+        },
+        "B1": {
+          "firstPcmUs": 1074975,
+          "renderEofUs": 2076501
+        },
+        "A2": {
+          "firstPcmUs": 1158410,
+          "renderEofUs": 2568556
+        }
+      }
+    }
+  },
+  "python": {
+    "signedAcceptance": {
+      "case": "python-8bit-15426",
+      "readerPids": {
+        "A": 15476,
+        "B": 15809
+      },
+      "readerCodeSigningHashes": {
+        "A": "1ce982e3af72d514f4705f5e0044535f7a6faece",
+        "B": "f1973b8763b1dd32ccb91ffb2bb4128ccc472d56"
+      },
+      "singleOwnerPid": 15499,
+      "modelIdentity": "fish-service-v1/python/fish_drama3_8bit@fedc7cc92bab5a180709cbaae6208d10b390bb97",
+      "initialSharedWorkerPid": 15666,
+      "initialLoadCount": 1,
+      "memory": {
+        "peakParticipantFootprintBytes": 44424136232,
+        "lowestAvailableBytes": 28226486272,
+        "observedPressureLevels": [
+          1
+        ],
+        "sampleCount": 81,
+        "coldObservedFootprintBytes": 42628202272,
+        "warmJoinObservedFootprintBytes": 43382326680,
+        "secondReaderFirstObservedFootprintBytes": 40322104,
+        "warmSamplePids": [
+          15476,
+          15499,
+          15666,
+          15809
+        ]
+      },
+      "captureRows": [
+        [
+          "A1",
+          "library_audrey",
+          "The lantern burned beside the gate.",
+          0.998646,
+          0.99743,
+          0.111727,
+          94208
+        ],
+        [
+          "B1",
+          "library_ben",
+          "Please bring the blue notebook.",
+          0.999536,
+          0.999025,
+          0.099043,
+          71680
+        ],
+        [
+          "A2",
+          "library_audrey",
+          "The lantern burned beside the gate.",
+          0.998678,
+          0.996986,
+          0.139714,
+          106496
+        ]
+      ],
+      "cleanup": {
+        "normalQuitReaderPids": [
+          15476,
+          15809
+        ],
+        "activationCount": 0,
+        "survivingQaPids": [],
+        "cleanupErrors": [],
+        "systemDefaultOutputUnchanged": true,
+        "preexistingReaderProcessesUnchanged": true,
+        "lastWorkerExitedBeforeBootout": true
+      }
+    },
+    "monotonicTimingRerun": {
+      "case": "python-8bit-20386",
+      "readerPids": {
+        "A": 20416,
+        "B": 20657
+      },
+      "readerCodeSigningHashes": {
+        "A": "0e573bc2d0f185e965a40eac979aff1101b1b91d",
+        "B": "826eb439ddcd59cc92cd5456524633a0f1e40000"
+      },
+      "singleOwnerPid": 20471,
+      "modelIdentity": "fish-service-v1/python/fish_drama3_8bit@fedc7cc92bab5a180709cbaae6208d10b390bb97",
+      "initialSharedWorkerPid": 20637,
+      "initialLoadCount": 1,
+      "memory": {
+        "peakParticipantFootprintBytes": 44584109536,
+        "lowestAvailableBytes": 29584179200,
+        "observedPressureLevels": [
+          1
+        ],
+        "sampleCount": 61,
+        "coldObservedFootprintBytes": 40776481488,
+        "warmJoinObservedFootprintBytes": 43406345624,
+        "secondReaderFirstObservedFootprintBytes": 41288784,
+        "warmSamplePids": [
+          20416,
+          20471,
+          20637,
+          20657
+        ]
+      },
+      "captureRows": [
+        [
+          "A1",
+          "library_audrey",
+          "The lantern burned beside the gate.",
+          0.998914,
+          0.998804,
+          0.084668,
+          96256
+        ],
+        [
+          "B1",
+          "library_ben",
+          "Please bring the blue notebook.",
+          0.999355,
+          0.998409,
+          0.084634,
+          90112
+        ],
+        [
+          "A2",
+          "library_audrey",
+          "The lantern burned beside the gate.",
+          0.998983,
+          0.998277,
+          0.124733,
+          96256
+        ]
+      ],
+      "cleanup": {
+        "normalQuitReaderPids": [
+          20416,
+          20657
+        ],
+        "activationCount": 0,
+        "survivingQaPids": [],
+        "cleanupErrors": [],
+        "systemDefaultOutputUnchanged": true,
+        "preexistingReaderProcessesUnchanged": true,
+        "lastWorkerExitedBeforeBootout": true
+      },
+      "openTimingUs": {
+        "cold-A": {
+          "openReplyUs": 28319,
+          "readyUs": 16653978
+        },
+        "warm-B": {
+          "openReplyUs": 3365,
+          "readyUs": 3382
+        }
+      },
+      "renderTimingUs": {
+        "A1": {
+          "firstPcmUs": 743672,
+          "renderEofUs": 1659991
+        },
+        "B1": {
+          "firstPcmUs": 746320,
+          "renderEofUs": 1579884
+        },
+        "A2": {
+          "firstPcmUs": 497315,
+          "renderEofUs": 1498583
+        }
+      }
+    }
+  },
+  "controls": {
+    "initialCaptureRejected": {
+      "case": "com.kellyjanderson.readAloud.fish.qa9477",
+      "reason": "One CoreAudio processor overload during inference.",
+      "cleanup": {
+        "normalQuitReaderPids": [
+          9513,
+          10031
+        ],
+        "activationCount": 0,
+        "survivingQaPids": [],
+        "cleanupErrors": [],
+        "systemDefaultOutputUnchanged": true,
+        "preexistingReaderProcessesUnchanged": true,
+        "lastWorkerExitedBeforeBootout": null
+      }
+    },
+    "bf16ColdRefusal": {
+      "case": "native-bf16-14235",
+      "workerStarted": false,
+      "observedAvailableBytes": 70898745344,
+      "observedPressureLevels": [
+        1
+      ],
+      "requiredColdReserveBytes": 95000000000,
+      "requiredOsReserveBytes": 6871947673,
+      "cleanup": {
+        "normalQuitReaderPids": [
+          14263
+        ],
+        "activationCount": 0,
+        "survivingQaPids": [],
+        "cleanupErrors": [],
+        "systemDefaultOutputUnchanged": true,
+        "preexistingReaderProcessesUnchanged": true,
+        "lastWorkerExitedBeforeBootout": null
+      }
+    }
+  },
+  "limits": [
+    "This is one M5 Max, one short stock-voice fixture, and an instrumented package with a diagnostic registration and local-only checkpoints.",
+    "Cold refers to model residency. OS page cache was uncontrolled and these were single-run timings, without startup or physical output latency qualification.",
+    "Whole-file playback after synthesis does not measure continuity during overlapping live inference. Captured PCM and transcription do not establish perception of speaker identity, naturalness or human listening.",
+    "The bf16 profile refused before creating a worker. Signed bf16 playback and switching remain unqualified in this run."
+  ]
+}
