@@ -287,6 +287,7 @@ Future<void> materializeGeneratedAudioWav(
   String path,
   File destination, {
   GeneratedAudioCheckpoint? checkpoint,
+  Future<void> Function(int completedFrames)? onProgress,
 }) async {
   await checkpoint?.call();
   await destination.create(exclusive: true);
@@ -295,7 +296,7 @@ Future<void> materializeGeneratedAudioWav(
     try {
       Future<void> write(Uint8List bytes) => output.writeFrom(bytes);
       if (isGeneratedFlacPath(path)) {
-        await _decodeWav(path, write, checkpoint);
+        await _decodeWav(path, write, checkpoint, onProgress: onProgress);
       } else {
         final input = await File(path).open();
         try {
@@ -322,8 +323,9 @@ Future<void> materializeGeneratedAudioWav(
 Future<void> _decodeWav(
   String path,
   Future<void> Function(Uint8List) write,
-  GeneratedAudioCheckpoint? checkpoint,
-) async {
+  GeneratedAudioCheckpoint? checkpoint, {
+  Future<void> Function(int completedFrames)? onProgress,
+}) async {
   final file = File(path);
   final record = await GeneratedAudioCache._read(file.parent, checkpoint);
   if (record == null) throw const FormatException('Invalid generated FLAC.');
@@ -350,6 +352,7 @@ Future<void> _decodeWav(
   try {
     await write(header);
     var remaining = artifact.frames;
+    var reported = 0;
     while (remaining > 0) {
       await checkpoint?.call();
       final bytes = reader.read(
@@ -363,6 +366,11 @@ Future<void> _decodeWav(
       wavStream.add(bytes);
       await write(bytes);
       remaining -= bytes.length ~/ 2;
+      final complete = artifact.frames - remaining;
+      if (remaining > 0 && complete - reported >= 65536) {
+        await onProgress?.call(complete);
+        reported = complete;
+      }
     }
     shaStream.close();
     md5Stream.close();
@@ -374,6 +382,7 @@ Future<void> _decodeWav(
       throw const FormatException('Generated FLAC PCM integrity failed.');
     }
     await checkpoint?.call();
+    await onProgress?.call(artifact.frames);
   } finally {
     reader.close();
   }
