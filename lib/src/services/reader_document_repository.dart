@@ -11,6 +11,8 @@ import 'package:path/path.dart' as p;
 import '../models/document_preparation.dart';
 import '../models/character_cast_registry.dart';
 import '../models/reader_document.dart';
+import 'file_source_revision.dart';
+import 'prepared_document_snapshot.dart';
 import 'reader_document_serialization_service.dart';
 
 /// Single main-isolate admission owner. Each cache key has one active writer;
@@ -220,29 +222,87 @@ class ReaderDocumentCache {
   Future<DocumentPreparationPublication> readRange(
     int sequence, {
     required DocumentPreparationRequest request,
+  }) => _readRange(sequence, request: request, project: _keepPublication);
+
+  /// Adapt a committed window without granting a writer or claiming EOF.
+  /// Source changes and obsolete requests leave this immutable generation
+  /// alone. Unreadable content revokes only the generation it came from.
+  Future<CanonicalPreparedRange> readCanonicalRange(
+    int sequence, {
+    required DocumentPreparationRequest request,
+    bool Function()? isCurrent,
+  }) => _readRange(
+    sequence,
+    request: request,
+    project: _canonicalCheckpointRange,
+    verifySource: true,
+    isCurrent: isCurrent,
+  );
+
+  Future<T> _readRange<T>(
+    int sequence, {
+    required DocumentPreparationRequest request,
+    required T Function(DocumentPreparationPublication) project,
+    bool verifySource = false,
+    bool Function()? isCurrent,
   }) async {
     if (_reading) {
       throw StateError('Only one cache range read may be in flight');
     }
-    _reading = true;
-    try {
-      return await _readRange(sequence, request: request);
-    } finally {
-      _reading = false;
-    }
-  }
-
-  Future<DocumentPreparationPublication> _readRange(
-    int sequence, {
-    required DocumentPreparationRequest request,
-  }) async {
     if (sequence < 1 || sequence > rangeCount) {
       throw RangeError.range(sequence, 1, rangeCount);
     }
     if (request.effectiveSourceRevision != sourceRevision) {
       throw const FormatException('Stale source revision');
     }
-    final identity = request.identityOnly;
+    void requireCurrent() {
+      if (isCurrent?.call() == false) {
+        throw StateError('Checkpoint range read cancelled');
+      }
+    }
+
+    requireCurrent();
+    _reading = true;
+    try {
+      if (verifySource) await _requireCurrentSource(request);
+      requireCurrent();
+      final result = await _readRangeOnWorker(
+        sequence,
+        request.identityOnly,
+        project,
+      );
+      requireCurrent();
+      if (verifySource) await _requireCurrentSource(request);
+      requireCurrent();
+      return result;
+    } on FormatException {
+      requireCurrent();
+      if (verifySource) await invalidate();
+      requireCurrent();
+      rethrow;
+    } catch (_) {
+      requireCurrent();
+      rethrow;
+    } finally {
+      _reading = false;
+    }
+  }
+
+  Future<void> _requireCurrentSource(DocumentPreparationRequest request) async {
+    if (isFileSourceRevision(sourceRevision)) {
+      final path = request.sourcePath;
+      if (path == null) {
+        throw const FileSystemException('Checkpoint source path is missing.');
+      }
+      await requireFileSourceRevision(path, sourceRevision);
+    }
+  }
+
+  Future<T> _readRangeOnWorker<T>(
+    int sequence,
+    DocumentPreparationRequest identity,
+    T Function(DocumentPreparationPublication) project,
+  ) {
     return Isolate.run(() async {
       try {
         if (await File('$path/invalidated').exists()) {
@@ -288,25 +348,27 @@ class ReaderDocumentCache {
                 document.speechDocument.segments.length) {
           throw const FormatException('Invalid range coverage');
         }
-        return DocumentPreparationPublication(
-          request: identity,
-          sequence: sequence,
-          range: range,
-          fragment: document,
-          coverage: coverage,
-          progress: [
-            PreparationProgress(
-              stage: PreparationStage.persistence,
-              state: sequence == rangeCount
-                  ? PreparationWorkState.complete
-                  : PreparationWorkState.working,
-              completed: sequence,
-              total: rangeCount,
-              unit: 'ranges',
-              scope: 'cache',
-            ),
-          ],
-          isLast: isComplete && sequence == rangeCount,
+        return project(
+          DocumentPreparationPublication(
+            request: identity,
+            sequence: sequence,
+            range: range,
+            fragment: document,
+            coverage: coverage,
+            progress: [
+              PreparationProgress(
+                stage: PreparationStage.persistence,
+                state: sequence == rangeCount
+                    ? PreparationWorkState.complete
+                    : PreparationWorkState.working,
+                completed: sequence,
+                total: rangeCount,
+                unit: 'ranges',
+                scope: 'cache',
+              ),
+            ],
+            isLast: isComplete && sequence == rangeCount,
+          ),
         );
       } catch (error) {
         throw FormatException('Unreadable cache range $sequence: $error');
@@ -314,6 +376,33 @@ class ReaderDocumentCache {
     });
   }
 }
+
+DocumentPreparationPublication _keepPublication(
+  DocumentPreparationPublication publication,
+) => publication;
+
+CanonicalPreparedRange _canonicalCheckpointRange(
+  DocumentPreparationPublication publication,
+) => CanonicalPreparedRange.fromFragment(
+  sourceRevision: canonicalPreparedSourceRevision(
+    publication.request.effectiveSourceRevision,
+  ),
+  bounds: publication.range,
+  fragment: publication.fragment,
+  coverage: (
+    text:
+        publication.coverage.containsAll(const {
+          PreparationStage.normalization,
+          PreparationStage.mapping,
+        })
+        ? RangeCoverage.complete
+        : RangeCoverage.unknown,
+    analysis: publication.coverage.contains(PreparationStage.analysis)
+        ? RangeCoverage.complete
+        : RangeCoverage.unknown,
+    audio: RangeCoverage.absent,
+  ),
+);
 
 class ReaderDocumentCheckpoint {
   ReaderDocumentCheckpoint._(

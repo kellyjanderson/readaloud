@@ -2,6 +2,7 @@ import 'document_analysis_record.dart';
 import 'dart:convert';
 import 'dart:io';
 import 'dart:isolate';
+import 'package:crypto/crypto.dart';
 import 'package:path/path.dart' as p;
 
 import '../models/character_cast_registry.dart';
@@ -11,10 +12,18 @@ import '../models/display_document.dart';
 import '../models/document_voice_attribution.dart';
 import '../models/position_map.dart';
 import '../models/pronunciation_artifact.dart';
+import '../models/radoc_audio_manifest.dart';
 import '../models/reader_document.dart';
 import '../models/speech_document.dart';
+import 'prepared_document_snapshot.dart';
+import 'radoc_audio_package.dart';
 import 'reader_document_codec.dart';
 import 'character_codec.dart';
+
+typedef SavedPreparedRange = ({
+  CanonicalPreparedRange range,
+  Map<String, String> userVoiceAssignments,
+});
 
 class ReaderDocumentSerializationService {
   const ReaderDocumentSerializationService();
@@ -25,6 +34,16 @@ class ReaderDocumentSerializationService {
   ReaderDocument deserializeFromJsonString(String source) =>
       decodeReaderDocument(source);
   static const fileExtension = '.radoc';
+
+  /// Legacy v1–v4 JSON has no range index. Decode the existing monolithic
+  /// snapshot off the caller isolate and expose its single saved range.
+  Future<SavedPreparedRange> readLegacyRange(
+    File file, {
+    bool Function()? isCurrent,
+  }) => _whileSavedRangeCurrent(
+    isCurrent,
+    () => _readLegacyRangeOnWorker(file.path),
+  );
 
   String serializeToJsonString(
     ReaderDocument document, {
@@ -603,6 +622,144 @@ class ReaderDocumentSerializationService {
           .toList(growable: false),
     };
   }
+}
+
+Future<SavedPreparedRange> _readLegacyRangeOnWorker(String path) =>
+    Isolate.run(() {
+      final bytes = File(path).readAsBytesSync();
+      final restored = decodeReaderDocumentWithPreferences(utf8.decode(bytes));
+      final document = restored.document;
+      return (
+        range: CanonicalPreparedRange.fromFragment(
+          sourceRevision: PreparedSourceRevision(
+            'radoc-json:${sha256.convert(bytes)}',
+          ),
+          bounds: PreparedDocumentRange(
+            sourceStart: 0,
+            sourceEnd: document.speakableText.length,
+            sourceUnit: 'radoc-spoken-utf16',
+            wordStart: 0,
+            wordEnd: document.wordCount,
+            segmentStart: 0,
+            segmentEnd: document.speechDocument.segments.length,
+          ),
+          fragment: document,
+          coverage: (
+            text: RangeCoverage.complete,
+            analysis: RangeCoverage.unknown,
+            audio: RangeCoverage.absent,
+          ),
+        ),
+        userVoiceAssignments: restored.userVoiceAssignments,
+      );
+    });
+
+/// One demand lane for an already opened, indexed v5 book. The caller owns
+/// [package] and must keep it alive until the admitted read drains. Package
+/// materialization checks the exact manifest and member bytes on every demand.
+class IndexedSavedPreparedRanges {
+  IndexedSavedPreparedRanges(this.package, this.book);
+
+  final RadocAudioPackage package;
+  final RadocAudioBook book;
+  PreparedSourceRevision get sourceRevision =>
+      canonicalPreparedSourceRevision(book.manifest.sourceId);
+  bool _reading = false;
+
+  Future<SavedPreparedRange> readRange(
+    int sequence, {
+    PreparedSourceRevision? expectedSourceRevision,
+    bool Function()? isCurrent,
+    void Function(RadocPackageProgress)? onProgress,
+  }) async {
+    if (_reading) throw StateError('A saved range read is already active.');
+    final manifest = book.manifest;
+    if (expectedSourceRevision != null &&
+        expectedSourceRevision != sourceRevision) {
+      throw const FormatException('Saved book source revision does not match.');
+    }
+    RangeError.checkValidIndex(sequence - 1, manifest.preparedRanges);
+    final descriptor = manifest.preparedRanges[sequence - 1];
+    _reading = true;
+    try {
+      return await _whileSavedRangeCurrent(isCurrent, () async {
+        final member = await package.materializeMember(
+          book,
+          descriptor.member,
+          isCurrent: isCurrent,
+          onProgress: onProgress,
+        );
+        _requireSavedRangeCurrent(isCurrent);
+        return _readIndexedRangeOnWorker(member.path, descriptor, manifest);
+      });
+    } finally {
+      _reading = false;
+    }
+  }
+}
+
+Future<SavedPreparedRange> _readIndexedRangeOnWorker(
+  String path,
+  RadocPreparedRange descriptor,
+  RadocAudioManifest manifest,
+) => Isolate.run(() {
+  final restored = decodeReaderDocumentWithPreferences(
+    File(path).readAsStringSync(),
+  );
+  final document = restored.document;
+  return (
+    range: CanonicalPreparedRange.fromFragment(
+      sourceRevision: canonicalPreparedSourceRevision(manifest.sourceId),
+      bounds: PreparedDocumentRange(
+        // V5 only indexes global words. Name the member's source coordinate
+        // space separately and keep its segment offsets local to the member.
+        sourceStart: 0,
+        sourceEnd: document.speakableText.length,
+        sourceUnit: 'radoc-member-spoken-utf16:${descriptor.member}',
+        sourceLocator: descriptor.sourceLocator ?? descriptor.member,
+        wordStart: descriptor.startWord,
+        wordEnd: descriptor.endWord,
+        segmentStart: 0,
+        segmentEnd: document.speechDocument.segments.length,
+        continuesParagraph: descriptor.continuesParagraph,
+        continuesWord: descriptor.continuesWord,
+      ),
+      fragment: document,
+      coverage: (
+        text: RangeCoverage.complete,
+        analysis: RangeCoverage.unknown,
+        // An index reference alone has no verified audio coverage.
+        audio:
+            manifest.scenes.any(
+              (scene) =>
+                  scene.startWord < descriptor.endWord &&
+                  descriptor.startWord < scene.endWord,
+            )
+            ? RangeCoverage.unknown
+            : RangeCoverage.absent,
+      ),
+    ),
+    userVoiceAssignments: restored.userVoiceAssignments,
+  );
+});
+
+Future<T> _whileSavedRangeCurrent<T>(
+  bool Function()? isCurrent,
+  Future<T> Function() read,
+) async {
+  _requireSavedRangeCurrent(isCurrent);
+  try {
+    final result = await read();
+    _requireSavedRangeCurrent(isCurrent);
+    return result;
+  } catch (_) {
+    _requireSavedRangeCurrent(isCurrent);
+    rethrow;
+  }
+}
+
+void _requireSavedRangeCurrent(bool Function()? isCurrent) {
+  if (isCurrent?.call() == false) throw const RadocPackageCancelled();
 }
 
 // Keep closures outside async scopes containing UI cancellation callbacks.
