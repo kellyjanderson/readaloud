@@ -17,6 +17,7 @@ final class FishStoreBridge {
     let approval: String?
     let offline: Bool
     let locations: FishStore.Locations
+    let grantedHub: URL?
     let expectedStore: URL
     let assets: URL
     let channel: FlutterMethodChannel
@@ -91,6 +92,7 @@ final class FishStoreBridge {
       let request = Request(identity: identity, modelID: modelID, approval: arguments["approval"] as? String,
                             offline: alwaysOffline || (arguments["offline"] as? Bool == true),
                             locations: .init(store: store, receipts: receipts, snapshots: imports, legacyCaches: legacyCaches),
+                            grantedHub: selected["storeGrant"].map { URL(fileURLWithPath: $0) },
                             expectedStore: try Self.expectedStore(), assets: assets, channel: channel, reply: result)
       if let active {
         active.cancellation.cancel()
@@ -124,7 +126,11 @@ final class FishStoreBridge {
     work.async { [weak self] in
       let outcome = Result {
         try request.cancellation.check()
-        guard FishStore.canonical(request.locations.store).path == FishStore.canonical(request.expectedStore).path else {
+        let expected = FishStore.canonical(request.expectedStore)
+        // The regular N01 picker grants a parent and derives its dedicated
+        // hub. A second signed reader can also grant the configured hub itself.
+        let candidates = [Optional(request.locations.store), request.grantedHub].compactMap { $0 }
+        guard let selected = candidates.first(where: { FishStore.canonical($0).path == expected.path }) else {
           throw FishStoreBridgeError.wrongStore(request.expectedStore.path)
         }
         let manifest = try FishStoreManifest(
@@ -132,7 +138,10 @@ final class FishStoreBridge {
           models: Data(contentsOf: request.assets.appendingPathComponent("fish_drama_models.json")),
           checksums: Data(contentsOf: request.assets.appendingPathComponent("fish_drama_model_checksums.json"))
         )
-        return try FishStore.resolve(manifest: manifest, locations: request.locations, approval: request.approval,
+        let locations = FishStore.Locations(store: selected, receipts: request.locations.receipts,
+                                            snapshots: request.locations.snapshots,
+                                            legacyCaches: request.locations.legacyCaches)
+        return try FishStore.resolve(manifest: manifest, locations: locations, approval: request.approval,
                                      offline: request.offline, cancellation: request.cancellation) { event in
           DispatchQueue.main.async { [weak self] in
             guard let current = self?.active, current.cancellation === request.cancellation,
