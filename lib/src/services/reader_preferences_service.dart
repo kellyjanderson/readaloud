@@ -66,8 +66,16 @@ class ReaderPreferences {
 
 class ReaderPreferencesService {
   ReaderPreferencesService({WorkCharacterRepository? workRepository})
-    : _providedRepository = workRepository;
+    : _providedRepository = workRepository,
+      _ephemeral = false;
+
+  /// A headless conversion has its own session and never updates reader state.
+  ReaderPreferencesService.ephemeral()
+    : _providedRepository = null,
+      _ephemeral = true;
+
   final WorkCharacterRepository? _providedRepository;
+  final bool _ephemeral;
   Future<WorkCharacterRepository>? _repositoryFuture;
   StoredWorkCharacters? _workState;
   Future<WorkCharacterRepository> _repository() =>
@@ -136,6 +144,16 @@ class ReaderPreferencesService {
   Object? _characterLoadError;
 
   Future<ReaderPreferences> load() async {
+    if (_ephemeral) {
+      return const ReaderPreferences(
+        fontFamily: ReaderPreferences.defaultFontFamily,
+        fontScale: ReaderPreferences.defaultFontScale,
+        appearanceMode: ReaderAppearanceMode.system,
+        multiVoiceEnabled: ReaderPreferences.defaultMultiVoiceEnabled,
+        voiceSpeeds: {},
+        storedDocumentCastVoiceAssignments: {},
+      );
+    }
     final preferences = await SharedPreferences.getInstance();
     final workState = await _loadWorks(preferences);
     final snapshot = workState.snapshot;
@@ -181,6 +199,7 @@ class ReaderPreferencesService {
   }
 
   Future<void> saveChapterAnalysisEnabled(bool enabled) async {
+    if (_ephemeral) return;
     final preferences = await SharedPreferences.getInstance();
     if (!await preferences.setBool(_chapterAnalysisEnabledKey, enabled)) {
       throw StateError('Chapter analysis preference was not written.');
@@ -208,6 +227,7 @@ class ReaderPreferencesService {
     String? lastOpenedDirectoryPath,
     String? lastOpenedDirectoryAccessToken,
   }) async {
+    if (_ephemeral) return;
     if (_characterLoadError != null) {
       throw StateError(
         'Character storage could not be read; preserving it: $_characterLoadError',

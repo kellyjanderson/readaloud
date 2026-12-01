@@ -65,6 +65,21 @@ The historical P0 startup-selection characterization captured A starting after B
 
 For an isolated export baseline, add `PRODUCT_BUNDLE_IDENTIFIER=com.kellyjanderson.readAloud.p0` to the build command. Then run `ruby tools/run_native_baseline.rb <app-executable> <new-output-directory>`. Use a new directory inside `~/Library/Containers/com.kellyjanderson.readAloud.p0/Data/tmp/` so the sandbox can access the copied fixture and output. The harness requires this separate bundle identity, records asset fingerprints, routes, native counters and sampled RSS, and bounds export to 120 seconds. It terminates its child after the export summary (with a five-second termination grace); that termination is explicitly not proof of native cleanup. It never clears caches, so inspect native inference records to distinguish cold from cached runs. Decode and inspect the WAV separately before claiming emitted-audio validity.
 
+An app build containing `--convert-book` can explicitly prepare, render and
+publish a complete v5 `.radoc` using local speech assets. Give the executable
+access to the source and writable destination directory. For a signed sandboxed
+test build, use that build’s configured QA desktop and container directory.
+
+```sh
+HF_HUB_OFFLINE=1 "$app_executable" --convert-book --output "$destination" "$source"
+```
+
+After an interruption, repeat the command with the same source and destination.
+Keep the `destination.radoc.work` directory to reuse verified text checkpoints.
+The command reports text EOF, saved analysis evidence, rendering and publication
+as separate stages. It only replaces the destination after the complete book is
+staged and verified. Ordinary `--headless` still exports WAV.
+
 `run.json` separates checkout (`source`), app-bundle (`bundled`), and Application Support (`runtime_before`/`runtime_after`) asset snapshots. Each observed file records its absolute and resolved paths, size and SHA-256. Runtime files live under the required bundle's sandbox container at `Data/Library/Application Support/com.kellyjanderson.readAloud.p0/kokoro/`; the model loader and voice manager reuse installed files there, which may differ from a newer checkout or build. `asset_comparisons` reports source/bundle and bundle/runtime equality independently; `null` means missing evidence, not equality. Missing, empty or unreadable required runtime assets, a changed runtime digest during the probe, or missing route evidence make the harness fail even if export succeeded. Source/bundle mismatches remain explicit observations and do not overwrite runtime provenance. Files created during startup have no before/after stability proof. These filesystem observations are not per-inference attestation: especially when `inference_observed` is false, cached WAV provenance cannot be inferred from current asset hashes. Preserve the snapshots and native log together when comparing runs.
 
 ## Resident resource validation

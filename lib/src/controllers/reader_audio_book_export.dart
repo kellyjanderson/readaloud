@@ -298,7 +298,7 @@ extension ReaderAudioBookPersistence on ReaderController {
     int? sourceWordOffset,
     Map<String, dynamic>? preservedIntent,
     bool Function()? isCurrent,
-    void Function()? onPersisted,
+    void Function(StoredRenderedScene)? onPersisted,
   }) {
     final capturedDocument = document ?? _document;
     final capturedOffset =
@@ -353,7 +353,7 @@ extension ReaderAudioBookPersistence on ReaderController {
             ),
           );
           try {
-            await repository.publish(
+            final committed = await repository.publish(
               isCurrent == null
                   ? scene
                   : _sceneWithPublicationOwner(scene, current),
@@ -368,7 +368,7 @@ extension ReaderAudioBookPersistence on ReaderController {
                 ),
               },
             );
-            onPersisted?.call();
+            onPersisted?.call(committed);
             if (!current()) {
               return;
             }
@@ -412,9 +412,15 @@ extension ReaderAudioBookPersistence on ReaderController {
     int revision, {
     bool force = false,
     void Function(ReadingStageTicket)? onOperation,
+    List<StoredRenderedScene>? completedRendering,
+    bool Function()? conversionIsCurrent,
+    void Function(RadocPackageProgress)? onConversionProgress,
+    void Function(int)? onAnalysisMembers,
   }) async {
     final imported = _audioBook;
-    final intent = _bookPublicationIntent(imported);
+    final intent = completedRendering == null
+        ? _bookPublicationIntent(imported)
+        : _bookIntent();
     final assignment = voiceAssignmentState.requestedRevision;
     final speed = currentSpeed;
     final epoch = _engineEpoch;
@@ -423,7 +429,8 @@ extension ReaderAudioBookPersistence on ReaderController {
         revision == _documentRevision &&
         assignment == voiceAssignmentState.requestedRevision &&
         speed == currentSpeed &&
-        epoch == _engineEpoch;
+        epoch == _engineEpoch &&
+        conversionIsCurrent?.call() != false;
     void requireCurrent() {
       if (!current()) throw const PlanningCancelled();
     }
@@ -449,6 +456,15 @@ extension ReaderAudioBookPersistence on ReaderController {
         await reader.dispose();
       }
     }
+    if (completedRendering != null) {
+      final verified = {
+        for (final scene in completedRendering)
+          (scene.sceneId, scene.dependencyDigest),
+      };
+      stored.removeWhere(
+        (scene) => !verified.contains((scene.sceneId, scene.dependencyDigest)),
+      );
+    }
     requireCurrent();
     if (!force && imported == null && stored.isEmpty) return null;
     return _trackBookOperation<File?>(revision, 'Save audio book', (
@@ -456,10 +472,13 @@ extension ReaderAudioBookPersistence on ReaderController {
     ) async {
       final stage = await Directory.systemTemp.createTemp('radoc-publish-');
       final transport = RadocAudioPackage(
-        createExportStage: Platform.isMacOS
+        createExportStage: Platform.isMacOS && completedRendering == null
             ? const RadocExportStaging().createStage
             : null,
-        onProgress: report,
+        onProgress: (progress) {
+          report(progress);
+          onConversionProgress?.call(progress);
+        },
       );
       RadocAudioBook? importedHandle;
       try {
@@ -538,7 +557,7 @@ extension ReaderAudioBookPersistence on ReaderController {
         // Old package scenes remain valid data even when changed intent makes
         // them temporarily unsuitable for playback. New versions replace only
         // overlapping native source spans; unrelated files retain exact bytes.
-        if (importedHandle != null) {
+        if (importedHandle != null && completedRendering == null) {
           for (final scene in importedHandle.manifest.scenes) {
             if (stored.any(
               (s) =>
@@ -609,25 +628,34 @@ extension ReaderAudioBookPersistence on ReaderController {
           }
         }
         requireCurrent();
+        final manifest = RadocAudioManifest(
+          documentId: sessionDocumentId,
+          sourceId: source,
+          preparationComplete:
+              _preparationComplete || _hasCompleteDocumentSnapshot,
+          totalWords: totalWords,
+          preparedRanges: ranges,
+          analysisMembers: analysis,
+          scenes: scenes,
+          intent: intent,
+        );
+        if (completedRendering != null &&
+            (manifest.totalWords == 0 || !manifest.renderingComplete)) {
+          throw const FormatException(
+            'Offline conversion has uncovered rendered words. Retry to complete the audio book.',
+          );
+        }
+        onAnalysisMembers?.call(analysis.length);
         await transport.export(
           destination: File(outputPath),
-          manifest: RadocAudioManifest(
-            documentId: sessionDocumentId,
-            sourceId: source,
-            preparationComplete:
-                _preparationComplete || _hasCompleteDocumentSnapshot,
-            totalWords: totalWords,
-            preparedRanges: ranges,
-            analysisMembers: analysis,
-            scenes: scenes,
-            intent: intent,
-          ),
+          manifest: manifest,
           members: members,
           isCurrent: current,
         );
-        requireCurrent();
-        if (!current()) throw const PlanningCancelled();
-        _statusMessage = 'Saved audio book to $outputPath.';
+        // Once the worker admits its atomic rename, later cancellation cannot
+        // revoke that publication. Preserve the result for the offline owner.
+        if (completedRendering == null) requireCurrent();
+        if (current()) _statusMessage = 'Saved audio book to $outputPath.';
         return File(outputPath);
       } finally {
         await transport.dispose();

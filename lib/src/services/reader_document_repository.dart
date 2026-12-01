@@ -82,7 +82,11 @@ class ReaderDocumentRepository {
     final key = _key(sourceKey);
     final token = Object();
     _writers[key] = token;
-    await _manifestRenames[key];
+    try {
+      await _manifestRenames[key];
+    } on FileSystemException {
+      // A failed predecessor leaves the previous manifest visible.
+    }
     if (!identical(_writers[key], token)) {
       throw StateError('Writer replaced during admission');
     }
@@ -97,6 +101,9 @@ class ReaderDocumentRepository {
       dependencies,
     );
     await Directory(checkpoint.path).create(recursive: true);
+    if (!checkpoint.isCurrent) {
+      throw StateError('Writer replaced during admission');
+    }
     return checkpoint;
   }
 }
@@ -216,7 +223,6 @@ class ReaderDocumentCache {
 
   /// Revokes only this immutable generation. A stale reader cannot remove a
   /// newer manifest: each generation has its own persistent invalidation marker.
-  /// Recovery deliberately rebuilds from source, rather than resuming a prefix.
   Future<void> invalidate() async {
     await File('$path/invalidated').writeAsString('invalid', flush: true);
   }
@@ -373,11 +379,11 @@ class ReaderDocumentCache {
             progress: [
               PreparationProgress(
                 stage: PreparationStage.persistence,
-                state: sequence == rangeCount
+                state: isComplete && sequence == rangeCount
                     ? PreparationWorkState.complete
                     : PreparationWorkState.working,
                 completed: sequence,
-                total: rangeCount,
+                total: isComplete ? rangeCount : null,
                 unit: 'ranges',
                 scope: 'cache',
               ),
@@ -395,6 +401,25 @@ class ReaderDocumentCache {
 DocumentPreparationPublication _keepPublication(
   DocumentPreparationPublication publication,
 ) => publication;
+
+/// Finite worker input for skipping normalization and mapping already verified
+/// in a previous attempt. Source acquisition still traverses the prefix so the
+/// adapter can reconstruct its state and produce its own EOF proof.
+class PreparedCheckpointResume {
+  const PreparedCheckpointResume({
+    required this.rangeCount,
+    required this.position,
+    required this.firstDocumentId,
+    required this.lastDocument,
+    required this.lastLocator,
+  });
+
+  final int rangeCount;
+  final (int source, int word, int segment) position;
+  final String firstDocumentId;
+  final ReaderDocument lastDocument;
+  final String? lastLocator;
+}
 
 class ReaderDocumentCheckpoint {
   ReaderDocumentCheckpoint._(
@@ -414,9 +439,7 @@ class ReaderDocumentCheckpoint {
   final String dependencies;
   int _count = 0;
   int get committedRangeCount => _count;
-  int _sourceEnd = 0;
-  int _wordEnd = 0;
-  int _segmentEnd = 0;
+  (int, int, int) _position = (0, 0, 0);
   bool _busy = false;
   Map<String, Object?>? _acquisition;
   bool _closed = false;
@@ -425,6 +448,67 @@ class ReaderDocumentCheckpoint {
       !_closed && identical(_repository._writers[_key], _token);
   void cancel() {
     _closed = true;
+    if (identical(_repository._writers[_key], _token)) {
+      _repository._writers.remove(_key);
+    }
+  }
+
+  /// Copy only a contiguous verified prefix into a new generation. Until all
+  /// copies have been staged, the previous generation stays visible. A corrupt
+  /// member or non-contiguous extent ends reuse at the preceding valid range.
+  Future<PreparedCheckpointResume?> restorePrefix(
+    ReaderDocumentCache cache, {
+    void Function(int)? onVerified,
+  }) async {
+    _enter();
+    try {
+      if (_count != 0 ||
+          cache.isComplete ||
+          p.dirname(cache.path) != p.dirname(path) ||
+          cache.sourceRevision != request.effectiveSourceRevision ||
+          cache.manifest['dependencies'] != dependencies) {
+        throw StateError('Incompatible checkpoint prefix');
+      }
+      var count = 0;
+      var position = (0, 0, 0);
+      String? firstDocumentId;
+      DocumentPreparationPublication? last;
+      for (var sequence = 1; sequence <= cache.rangeCount; sequence++) {
+        _requireCurrent();
+        late final DocumentPreparationPublication publication;
+        try {
+          publication = await cache._readRange(
+            sequence,
+            request: request,
+            project: _keepPublication,
+            isCurrent: () => isCurrent,
+          );
+          _verifyPublication(publication, count, position);
+        } on FormatException {
+          break;
+        }
+        _requireCurrent();
+        await _stageRange(publication);
+        firstDocumentId ??= publication.fragment.displayDocument.documentId;
+        last = publication;
+        count++;
+        position = _end(publication.range);
+        onVerified?.call(count);
+      }
+      if (last == null) return null;
+      await _manifest(false, count: count, position: position);
+      _count = count;
+      _position = position;
+      return PreparedCheckpointResume(
+        rangeCount: count,
+        position: position,
+        firstDocumentId: firstDocumentId!,
+        lastDocument: last.fragment,
+        lastLocator: last.range.sourceLocator,
+      );
+    } finally {
+      _busy = false;
+    }
   }
 
   /// Called before granting the producer its next credit. Partial checkpoints
@@ -432,63 +516,78 @@ class ReaderDocumentCheckpoint {
   Future<void> commit(DocumentPreparationPublication publication) async {
     _enter();
     try {
-      final r = publication.range;
-      final q = publication.request;
-      if (q.ownerId != request.ownerId ||
-          q.revision != request.revision ||
-          q.watchSession != request.watchSession ||
-          q.effectiveSourceRevision != request.effectiveSourceRevision ||
-          publication.sequence != _count + 1 ||
-          r.sourceStart != _sourceEnd ||
-          r.wordStart != _wordEnd ||
-          r.segmentStart != _segmentEnd ||
-          r.sourceEnd < r.sourceStart ||
-          r.wordEnd - r.wordStart != publication.fragment.wordCount ||
-          r.segmentEnd - r.segmentStart !=
-              publication.fragment.speechDocument.segments.length ||
-          !publication.isPreparationReady) {
-        throw const FormatException('Non-contiguous or stale checkpoint');
-      }
-      final target = '$path/${publication.sequence}.json';
-      final sourceRevision = request.effectiveSourceRevision;
-      await Isolate.run(() async {
-        final payload = jsonEncode({
-          'sequence': publication.sequence,
-          'sourceRevision': sourceRevision,
-          'range': {
-            'sourceStart': r.sourceStart,
-            'sourceEnd': r.sourceEnd,
-            'wordStart': r.wordStart,
-            'wordEnd': r.wordEnd,
-            'segmentStart': r.segmentStart,
-            'segmentEnd': r.segmentEnd,
-            'sourceUnit': r.sourceUnit,
-            'sourceLocator': r.sourceLocator,
-            'continuesParagraph': r.continuesParagraph,
-            'continuesWord': r.continuesWord,
-          },
-          'coverage': publication.coverage.map((v) => v.name).toList(),
-          'document': const ReaderDocumentSerializationService()
-              .serializeToJsonString(publication.fragment),
-        });
-        final content = jsonEncode({
-          'sha256': sha256.convert(utf8.encode(payload)).toString(),
-          'payload': payload,
-        });
-        if (utf8.encode(content).length > maxChunkBytes) {
-          throw const FormatException('Checkpoint range exceeds bounded size');
-        }
-        await atomicWriteText(target, content);
-      });
-      if (!isCurrent) throw StateError('Checkpoint was replaced');
+      _verifyPublication(publication, _count, _position);
+      await _stageRange(publication);
+      final position = _end(publication.range);
+      await _manifest(false, count: _count + 1, position: position);
+      // A staged range whose manifest failed can be retried as the same range.
       _count++;
-      _sourceEnd = r.sourceEnd;
-      _wordEnd = r.wordEnd;
-      _segmentEnd = r.segmentEnd;
-      await _manifest(false);
+      _position = position;
     } finally {
       _busy = false;
     }
+  }
+
+  (int, int, int) _end(PreparedDocumentRange range) =>
+      (range.sourceEnd, range.wordEnd, range.segmentEnd);
+
+  void _verifyPublication(
+    DocumentPreparationPublication publication,
+    int count,
+    (int, int, int) position,
+  ) {
+    final r = publication.range;
+    final q = publication.request;
+    if (q.ownerId != request.ownerId ||
+        q.revision != request.revision ||
+        q.kind != request.kind ||
+        q.watchSession != request.watchSession ||
+        q.alignChapterBoundaries != request.alignChapterBoundaries ||
+        q.effectiveSourceRevision != request.effectiveSourceRevision ||
+        publication.sequence != count + 1 ||
+        (r.sourceStart, r.wordStart, r.segmentStart) != position ||
+        r.sourceEnd < r.sourceStart ||
+        r.wordEnd - r.wordStart != publication.fragment.wordCount ||
+        r.segmentEnd - r.segmentStart !=
+            publication.fragment.speechDocument.segments.length ||
+        !publication.isPreparationReady) {
+      throw const FormatException('Non-contiguous or stale checkpoint');
+    }
+  }
+
+  Future<void> _stageRange(DocumentPreparationPublication publication) async {
+    final r = publication.range;
+    final target = '$path/${publication.sequence}.json';
+    final sourceRevision = request.effectiveSourceRevision;
+    await Isolate.run(() async {
+      final payload = jsonEncode({
+        'sequence': publication.sequence,
+        'sourceRevision': sourceRevision,
+        'range': {
+          'sourceStart': r.sourceStart,
+          'sourceEnd': r.sourceEnd,
+          'wordStart': r.wordStart,
+          'wordEnd': r.wordEnd,
+          'segmentStart': r.segmentStart,
+          'segmentEnd': r.segmentEnd,
+          'sourceUnit': r.sourceUnit,
+          'sourceLocator': r.sourceLocator,
+          'continuesParagraph': r.continuesParagraph,
+          'continuesWord': r.continuesWord,
+        },
+        'coverage': publication.coverage.map((v) => v.name).toList(),
+        'document': const ReaderDocumentSerializationService()
+            .serializeToJsonString(publication.fragment),
+      });
+      final content = jsonEncode({
+        'sha256': sha256.convert(utf8.encode(payload)).toString(),
+        'payload': payload,
+      });
+      if (utf8.encode(content).length > maxChunkBytes) {
+        throw const FormatException('Checkpoint range exceeds bounded size');
+      }
+      await atomicWriteText(target, content);
+    });
   }
 
   /// Only successful producer EOF may call this. Last fragment alone is not EOF.
@@ -516,31 +615,41 @@ class ReaderDocumentCheckpoint {
           'provisionalDocumentId': provisionalDocumentId,
         };
       }
-      await _manifest(true);
-      _closed = true;
+      await _manifest(true, count: _count, position: _position);
+      cancel();
     } finally {
       _busy = false;
     }
   }
 
   void _enter() {
-    if (!isCurrent) throw StateError('Checkpoint was cancelled or replaced');
+    _requireCurrent();
     if (_busy) {
       throw StateError('Only one checkpoint operation may be in flight');
     }
     _busy = true;
   }
 
-  Future<void> _manifest(bool complete) async {
+  void _requireCurrent() {
+    if (!isCurrent) throw StateError('Checkpoint was cancelled or replaced');
+  }
+
+  Future<void> _manifest(
+    bool complete, {
+    required int count,
+    required (int, int, int) position,
+  }) async {
+    _requireCurrent();
+    final revision = request.effectiveSourceRevision;
     final contents = jsonEncode({
       'schema': ReaderDocumentRepository.schemaVersion,
       'dependencies': dependencies,
-      'sourceRevision': request.effectiveSourceRevision,
+      'sourceRevision': revision,
       'generation': _generation,
-      'count': _count,
-      'sourceEnd': _sourceEnd,
-      'wordEnd': _wordEnd,
-      'segmentEnd': _segmentEnd,
+      'count': count,
+      'sourceEnd': position.$1,
+      'wordEnd': position.$2,
+      'segmentEnd': position.$3,
       'complete': complete,
       'acquisition': _acquisition,
     });
@@ -551,22 +660,26 @@ class ReaderDocumentCheckpoint {
       'sha256': sha256.convert(utf8.encode(contents)).toString(),
       'payload': contents,
     });
-    await temp.writeAsString(envelope, flush: true);
-    if (!isCurrent) {
-      await temp.delete();
-      throw StateError('Checkpoint was replaced');
-    }
-    // No await between generation check and initiating atomic rename.
-    final rename = temp
-        .rename('${_repository.rootPath}/$_key/manifest.json')
-        .then<void>((_) {});
-    _repository._manifestRenames[_key] = rename;
     try {
-      await rename;
-    } finally {
-      if (identical(_repository._manifestRenames[_key], rename)) {
-        _repository._manifestRenames.remove(_key);
+      await temp.writeAsString(envelope, flush: true);
+      if (isFileSourceRevision(revision)) {
+        await requireFileSourceRevision(request.sourcePath!, revision);
       }
+      _requireCurrent();
+      // No await between generation check and initiating atomic rename.
+      final rename = temp
+          .rename('${_repository.rootPath}/$_key/manifest.json')
+          .then<void>((_) {});
+      _repository._manifestRenames[_key] = rename;
+      try {
+        await rename;
+      } finally {
+        if (identical(_repository._manifestRenames[_key], rename)) {
+          _repository._manifestRenames.remove(_key);
+        }
+      }
+    } finally {
+      if (await temp.exists()) await temp.delete();
     }
   }
 }
