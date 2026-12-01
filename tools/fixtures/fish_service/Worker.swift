@@ -28,6 +28,7 @@ import Foundation
             case "load":
                 let model = command["modelId"] as! String
                 let pins = [
+                    "qwen3_tts_base_1_7b": "mlx-community/Qwen3-TTS-12Hz-1.7B-Base-bf16@a6eb4f68e4b056f1215157bb696209bc82a6db48",
                     "fish_drama3_4bit": "mlx-community/fish-audio-drama-3-4bit@2b0c8028998533972e77359cce56b8bf1c5d6d4a",
                     "fish_drama3_8bit": "mlx-community/fish-audio-drama-3-8bit@fedc7cc92bab5a180709cbaae6208d10b390bb97",
                 ]
@@ -37,6 +38,11 @@ import Foundation
                 }
                 resident = model
                 try record("load", model)
+                if command["reportProgress"] as? Bool == true {
+                    try emit(["type": "progress", "stage": "modelVerification", "completedUnits": 12, "totalUnits": 24])
+                    Thread.sleep(forTimeInterval: 0.15)
+                    try emit(["type": "progress", "stage": "modelLoading"])
+                }
                 Thread.sleep(forTimeInterval: 0.15)
                 try emit(["ok": true])
             case "synthesize":

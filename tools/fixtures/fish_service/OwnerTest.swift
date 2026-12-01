@@ -160,7 +160,8 @@ private final class Client {
         var resolved: [FishProfile] = []
         let owner = FishService(configuration: .init(
             workers: [FishModel(backend: .native, profile: .fourBit): fixture,
-                      FishModel(backend: .native, profile: .eightBit): fixture],
+                      FishModel(backend: .native, profile: .eightBit): fixture,
+                      FishModel(backend: .native, profile: .qwenBase): fixture],
             scratch: scratch, reservePerLease: 32_000_000, idleSeconds: 0.1,
             contentionSeconds: 3, loadSeconds: 3, renderSeconds: 8, measure: { roots in
                 let actual = try FishMemorySample.measure(roots: roots)
@@ -270,6 +271,13 @@ private final class Client {
             ["load \($0.rawValue)", "unload \($0.rawValue)"]
         }
         check(events == expected, "each exact worker load has one ordered unload")
+        _ = try c.open(profile: .qwenBase)
+        let verification = try wait { try c.status() } where: { $0["stage"] as? String == "modelVerification" }
+        check(verification["completedUnits"] as? Int == 12 && verification["totalUnits"] as? Int == 24 &&
+              verification["unit"] as? String == "bytes", "surface actual byte progress from the Qwen worker")
+        let qwen = try ready(c)
+        _ = try c.call("close")
+        _ = try wait { ["exited": exited(qwen["workerPID"] as! Int)] } where: { $0["exited"] as? Bool == true }
         print("Fish profile fixtures: exact pins, 8-bit warm join, FIFO switching, wait cancellation, refusal, timeout and recovery passed.")
     }
 

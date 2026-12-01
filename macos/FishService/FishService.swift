@@ -515,9 +515,34 @@ final class FishService: NSObject, NSXPCListenerDelegate {
                     self.loadCount += 1
                     return worker
                 }
+                var previous = 0
+                var verificationTotal: Int?
+                let verifiesInWorker = requested.profile == .qwenBase
                 try worker.exchange(["op": "load", "modelId": requested.profile.rawValue,
-                    "checkpoint": requested.profile.checkpoint,
-                    "modelDirectory": directory.path, "memoryLimitBytes": limit])
+                    "checkpoint": requested.profile.checkpoint, "reportProgress": verifiesInWorker,
+                    "modelDirectory": directory.path, "memoryLimitBytes": limit], receive: { frame in
+                    guard verifiesInWorker, frame["type"] as? String == "progress",
+                          let stage = frame["stage"] as? String else { throw self.invalid }
+                    var detail: [String: Any] = ["stage": stage]
+                    switch stage {
+                    case "modelVerification":
+                        guard let completed = frame["completedUnits"] as? Int, let total = frame["totalUnits"] as? Int,
+                              total > 0, completed >= previous, completed <= total,
+                              verificationTotal == nil || verificationTotal == total else { throw self.invalid }
+                        verificationTotal = total
+                        previous = completed
+                        detail["unit"] = "bytes"
+                        detail["completedUnits"] = completed
+                        detail["totalUnits"] = total
+                    case "modelLoading":
+                        detail["message"] = "Loading the verified Qwen Base model…"
+                    default:
+                        throw self.invalid
+                    }
+                    self.state.sync {
+                        if self.workerID == id, !self.stopping { self.loadDetail = detail }
+                    }
+                })
                 self.state.async {
                     guard self.workerID == id, !self.stopping else { return }
                     self.clearDeadline()
