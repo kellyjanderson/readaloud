@@ -1,6 +1,6 @@
 import Foundation
 
-/// The worker and service use this identity for the full preset-voice model.
+/// Both precision profiles use this pinned preset-voice checkpoint.
 enum VoxtralFullNativeProfile {
     static let modelID = "voxtral_4b"
     static let repository = "mlx-community/Voxtral-4B-TTS-2603-mlx-bf16"
@@ -17,4 +17,11 @@ enum VoxtralFullNativeProfile {
     static func localDirectory(in home: URL) -> URL {
         home.appendingPathComponent(".cache/readaloud-mlx-tts/models/voxtral", isDirectory: true)
     }
+}
+
+enum VoxtralFastNativeProfile {
+    static let modelID = "voxtral_4b_fast"
+    static let bits = 4
+    static let groupSize = 64
+    static let layerCount = 208
 }

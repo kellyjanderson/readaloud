@@ -12,7 +12,7 @@ resources="$app/Resources/fish-service"
 agents="$app/Library/LaunchAgents"
 mkdir -p "$helpers" "$resources" "$agents"
 sources=("$root/macos/QwenNative/Profile.swift" "$root/macos/VoxtralNative/VoxtralFullNativeProfile.swift" \
-         "$service"/*.swift "$store/FishStore.swift" "$store/FishStoreManifest.swift" "$store/FishStoreTransfer.swift")
+         "$root/macos/MossNative/MossNativeProfile.swift" "$service"/*.swift "$store/FishStore.swift" "$store/FishStoreManifest.swift" "$store/FishStoreTransfer.swift")
 xcrun --sdk macosx swiftc -O -target arm64-apple-macos14.0 "${sources[@]}" -o "$helpers/FishService"
 products="${READALOUD_FISH_NATIVE_PRODUCTS:-}"
 if [[ -z "$products" ]]; then
@@ -29,7 +29,17 @@ for bundle in "$products"/*.bundle; do
 done
 cp "$root/assets/fish_drama_models.json" "$root/assets/fish_drama_model_checksums.json" \
    "$root/assets/mlx_tts_worker.py" "$service/python_worker.py" "$resources/"
-cp "$root/macos/FishAgent/com.kellyjanderson.readAloud.fish.plist" "$agents/"
+service_name="${PRODUCT_BUNDLE_IDENTIFIER:?}.fish"
+[[ "$service_name" =~ ^[A-Za-z0-9-]+(\.[A-Za-z0-9-]+)+$ && ${#service_name} -le 128 ]]
+agent="$agents/$service_name.plist"
+for prior in "$agents"/com.kellyjanderson.readAloud*.fish.plist; do
+  [[ "$prior" == "$agent" ]] || rm -f "$prior"
+done
+cp "$root/macos/FishAgent/com.kellyjanderson.readAloud.fish.plist" "$agent"
+if [[ "$service_name" != com.kellyjanderson.readAloud.fish ]]; then
+  plutil -replace Label -string "$service_name" "$agent"
+  plutil -replace MachServices -json "{\"$service_name\":true}" "$agent"
+fi
 identity="${EXPANDED_CODE_SIGN_IDENTITY:--}"
 # Keep each worker's Metal library in its signed bundle for unambiguous
 # executable-relative lookup.
@@ -58,7 +68,7 @@ elif [[ -d "$qwen_app" ]]; then
   rm -rf "$qwen_app"
 fi
 voxtral_app="$helpers/VoxtralNative.app"
-if has_dart_define READALOUD_NATIVE_VOXTRAL_FULL=true; then
+if has_dart_define READALOUD_NATIVE_VOXTRAL_FULL=true READALOUD_NATIVE_VOXTRAL_FAST=true; then
   voxtral_products="${READALOUD_VOXTRAL_NATIVE_PRODUCTS:-}"
   if [[ -z "$voxtral_products" ]]; then
     "$root/tools/voxtral_native/build_worker.sh"
@@ -67,6 +77,17 @@ if has_dart_define READALOUD_NATIVE_VOXTRAL_FULL=true; then
   embed_native_worker VoxtralNative "$voxtral_products" "$voxtral_app"
 elif [[ -d "$voxtral_app" ]]; then
   rm -rf "$voxtral_app"
+fi
+moss_app="$helpers/MossNative.app"
+if has_dart_define READALOUD_NATIVE_MOSS=true; then
+  moss_products="${READALOUD_MOSS_NATIVE_PRODUCTS:-}"
+  if [[ -z "$moss_products" ]]; then
+    "$root/tools/moss_native/build_worker.sh"
+    moss_products="$root/.readaloud-tools/moss-worker/worker/.build/release"
+  fi
+  embed_native_worker MossNative "$moss_products" "$moss_app"
+elif [[ -d "$moss_app" ]]; then
+  rm -rf "$moss_app"
 fi
 codesign --force --sign "$identity" --identifier com.kellyjanderson.readAloud.FishNativeWorker "$helpers/FishNativeWorker"
 codesign --force --sign "$identity" --identifier com.kellyjanderson.readAloud.FishService "$helpers/FishService"

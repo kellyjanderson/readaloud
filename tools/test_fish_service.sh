@@ -7,7 +7,7 @@ mkdir "$work/scratch"
 service="$root/macos/FishService"
 fixtures="$root/tools/fixtures/fish_service"
 xcrun swiftc -parse-as-library "$fixtures/Worker.swift" -o "$work/worker"
-xcrun swiftc "$root/macos/QwenNative/Profile.swift" "$root/macos/VoxtralNative/VoxtralFullNativeProfile.swift" \
+xcrun swiftc "$root/macos/QwenNative/Profile.swift" "$root/macos/VoxtralNative/VoxtralFullNativeProfile.swift" "$root/macos/MossNative/MossNativeProfile.swift" \
     "$service/FishService.swift" "$service/FishServiceMemory.swift" \
     "$service/FishServiceProtocol.swift" "$service/FishServiceWorker.swift" \
     "$fixtures/OwnerTest.swift" -o "$work/test"

@@ -1,5 +1,3 @@
-import CryptoKit
-import Darwin
 import Foundation
 
 struct VoxtralWorkerError: LocalizedError {
@@ -90,54 +88,11 @@ enum VoxtralFullSnapshot {
     static func cloneAndVerify(
         _ source: URL, to target: URL, entry: Entry, onHashedBytes: (Int) -> Void
     ) throws {
-        let sourceFD = open(source.path, O_RDONLY | O_NOFOLLOW | O_NONBLOCK)
-        guard sourceFD >= 0 else { throw VoxtralWorkerError("Missing or linked Voxtral file \(entry.path).") }
-        defer { close(sourceFD) }
-        var info = stat()
-        guard fstat(sourceFD, &info) == 0, info.st_mode & S_IFMT == S_IFREG, info.st_size == entry.bytes else {
-            throw VoxtralWorkerError("Invalid size or type for Voxtral file \(entry.path).")
-        }
-
-        let chunkBytes = 4 * 1024 * 1024
-        if fclonefileat(sourceFD, AT_FDCWD, target.path, 0) != 0 {
-            let targetFD = open(target.path, O_WRONLY | O_CREAT | O_EXCL, 0o600)
-            guard targetFD >= 0 else { throw VoxtralWorkerError("Cannot stage Voxtral file \(entry.path).") }
-            defer { close(targetFD) }
-            let input = FileHandle(fileDescriptor: sourceFD, closeOnDealloc: false)
-            let output = FileHandle(fileDescriptor: targetFD, closeOnDealloc: false)
-            var remaining = entry.bytes
-            while remaining > 0 {
-                try Task.checkCancellation()
-                guard let bytes = try input.read(upToCount: min(remaining, chunkBytes)), !bytes.isEmpty else {
-                    throw VoxtralWorkerError("Voxtral file changed during staging: \(entry.path).")
-                }
-                try output.write(contentsOf: bytes)
-                remaining -= bytes.count
-            }
-        }
-
-        let handle = try FileHandle(forReadingFrom: target)
-        defer { try? handle.close() }
-        var sha256 = SHA256()
-        var git = Insecure.SHA1()
-        let isLFS = entry.digest.count == 64
-        if !isLFS { git.update(data: Data("blob \(entry.bytes)\u{0}".utf8)) }
-        var size = 0
-        var lastReport = 0
-        while let bytes = try handle.read(upToCount: chunkBytes), !bytes.isEmpty {
-            size += bytes.count
-            guard size <= entry.bytes else { break }
-            try Task.checkCancellation()
-            if isLFS { sha256.update(data: bytes) } else { git.update(data: bytes) }
-            if size < entry.bytes, size - lastReport >= 64 * 1024 * 1024 {
-                onHashedBytes(size)
-                lastReport = size
-            }
-        }
-        let digest = isLFS ? Array(sha256.finalize()) : Array(git.finalize())
-        let hex = digest.map { String(format: "%02x", $0) }.joined()
-        guard size == entry.bytes, hex == entry.digest else {
-            throw VoxtralWorkerError("The Voxtral file failed integrity verification: \(entry.path).")
+        do {
+            try VerifiedSnapshotFile.cloneAndVerify(source, to: target, bytes: entry.bytes,
+                digest: entry.digest, label: "Voxtral \(entry.path)", onHashedBytes: onHashedBytes)
+        } catch let error as SnapshotFileError {
+            throw VoxtralWorkerError(error.localizedDescription)
         }
     }
 }

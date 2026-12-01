@@ -16,6 +16,7 @@ case "$qa_id" in
   *[!A-Za-z0-9.-]*|*..*|*.) echo 'Invalid QA bundle ID.' >&2; exit 2 ;;
 esac
 [ -f "$1/Contents/Info.plist" ] || { echo 'Source app must contain Contents/Info.plist.' >&2; exit 2; }
+ruby "$project_root/tools/verify_macos_release_entitlements.rb" "$1"
 source_id=$(plutil -extract CFBundleIdentifier raw -o - "$1/Contents/Info.plist")
 case "$source_id" in
   ''|*[!A-Za-z0-9.-]*|*..*|*.) echo 'Invalid source bundle ID.' >&2; exit 2 ;;
@@ -27,7 +28,26 @@ qa_data="$HOME/Library/Containers/$qa_id/Data"
 "${READALOUD_MLX_PYTHON:-python3}" "$project_root/tools/stage_mlx_qa_cache.py" "$source_data" "$qa_data" \
   --source-bundle-id "$source_id" --destination-bundle-id "$qa_id"
 cp -cR "$1" "$2"
-plutil -replace CFBundleIdentifier -string "$qa_id" "$2/Contents/Info.plist"
-plutil -replace CFBundleName -string 'Read Aloud Playback Test' "$2/Contents/Info.plist"
-codesign --force --sign - --entitlements "$project_root/macos/Runner/Release.entitlements" "$2"
+info="$2/Contents/Info.plist"
+name="$qa_id.fish"
+plutil -replace CFBundleIdentifier -string "$qa_id" "$info"
+plutil -replace CFBundleName -string 'Read Aloud Playback Test' "$info"
+entitlements=$(mktemp "${TMPDIR:-/tmp}/readaloud-playback-entitlements.XXXXXX")
+trap 'rm -f "$entitlements"' EXIT HUP INT TERM
+cp "$project_root/macos/Runner/Release.entitlements" "$entitlements"
+mach_lookup='com\.apple\.security\.temporary-exception\.mach-lookup\.global-name'
+if source_agent=$(plutil -extract ReadAloudFishServiceAgentPlist raw -o - "$info" 2>/dev/null); then
+  [ "$source_agent" = "$source_id.fish.plist" ] || { echo 'Unexpected source Fish agent identity.' >&2; exit 2; }
+  agents="$2/Contents/Library/LaunchAgents"
+  agent="$agents/$name.plist"
+  mv "$agents/$source_agent" "$agent"
+  plutil -replace Label -string "$name" "$agent"
+  plutil -replace MachServices -json "{\"$name\":true}" "$agent"
+  plutil -replace ReadAloudFishServiceMachName -string "$name" "$info"
+  plutil -replace ReadAloudFishServiceAgentPlist -string "$name.plist" "$info"
+  plutil -replace "$mach_lookup" -json "[\"$name\"]" "$entitlements"
+else
+  plutil -remove "$mach_lookup" "$entitlements"
+fi
+codesign --force --sign - --entitlements "$entitlements" "$2"
 ruby "$project_root/tools/verify_macos_release_entitlements.rb" "$2"
