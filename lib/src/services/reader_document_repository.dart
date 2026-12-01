@@ -231,10 +231,21 @@ class ReaderDocumentCache {
     int sequence, {
     required DocumentPreparationRequest request,
     bool Function()? isCurrent,
+  }) async => (await readCanonicalPublication(
+    sequence,
+    request: request,
+    isCurrent: isCurrent,
+  )).canonicalRange;
+
+  /// Replay the same operation envelope and canonical window as source intake.
+  Future<CanonicalPreparationPublication> readCanonicalPublication(
+    int sequence, {
+    required DocumentPreparationRequest request,
+    bool Function()? isCurrent,
   }) => _readRange(
     sequence,
     request: request,
-    project: _canonicalCheckpointRange,
+    project: CanonicalPreparationPublication.new,
     verifySource: true,
     isCurrent: isCurrent,
   );
@@ -380,29 +391,6 @@ class ReaderDocumentCache {
 DocumentPreparationPublication _keepPublication(
   DocumentPreparationPublication publication,
 ) => publication;
-
-CanonicalPreparedRange _canonicalCheckpointRange(
-  DocumentPreparationPublication publication,
-) => CanonicalPreparedRange.fromFragment(
-  sourceRevision: canonicalPreparedSourceRevision(
-    publication.request.effectiveSourceRevision,
-  ),
-  bounds: publication.range,
-  fragment: publication.fragment,
-  coverage: (
-    text:
-        publication.coverage.containsAll(const {
-          PreparationStage.normalization,
-          PreparationStage.mapping,
-        })
-        ? RangeCoverage.complete
-        : RangeCoverage.unknown,
-    analysis: publication.coverage.contains(PreparationStage.analysis)
-        ? RangeCoverage.complete
-        : RangeCoverage.unknown,
-    audio: RangeCoverage.absent,
-  ),
-);
 
 class ReaderDocumentCheckpoint {
   ReaderDocumentCheckpoint._(
