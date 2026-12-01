@@ -232,6 +232,28 @@ results before publishing a range. Member hashes, sizes, names,
 coverage and PCM formats are checked; unknown versions and corrupt demanded
 members fail visibly. Legacy v1–v4 JSON remains readable.
 
+The saved-range adapters for [D03](https://github.com/kellyjanderson/readaloud/issues/173)
+expose this content as `CanonicalPreparedRange`. An indexed reader borrows one
+opened package, admits one read at a time with no queue, and materializes only
+the requested prepared member. The package owns archive verification, deadline,
+and private files. The caller keeps the package open until the read drains.
+Decode and range construction run on a short-lived isolate. Obsolete requests
+discard both success and failure at the handoff. A member failure leaves other
+members available. The v5 index supplies global word bounds and the original
+locator when present. Its source and segment coordinates stay within the named
+member. Cast IDs, voice choices, display mappings, and authored directions
+come from the existing snapshot codec. An audio reference in the index leaves
+audio coverage unknown until a consumer verifies that audio separately.
+
+The legacy adapter decodes one monolithic v1–v4 JSON snapshot on a worker. Its
+anchor is derived from the JSON bytes, so renaming the saved file preserves the
+anchor. The checkpoint adapter reads one verified committed range, rechecks
+file-generation receipts before and after demand, and uses the same opaque
+canonical anchor revision as a v5 book carrying that receipt. Corruption
+revokes only the affected checkpoint generation. Partial checkpoint coverage
+still represents only the requested window. Reader session adoption of these
+adapters belongs to [D04](https://github.com/kellyjanderson/readaloud/issues/174).
+
 A book session retains its security-scoped input lease and private materialized
 files until player stop and package/boundary worker drain. The controller keeps
 at most eight prepared ranges. Later ranges merge their Character evidence into

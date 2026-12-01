@@ -1,4 +1,7 @@
+import 'dart:convert';
 import 'dart:typed_data';
+
+import 'package:crypto/crypto.dart';
 
 import '../models/display_document.dart';
 import '../models/document_preparation.dart';
@@ -8,10 +11,20 @@ import '../models/pronunciation_artifact.dart';
 import '../models/reader_document.dart';
 import '../models/speech_annotation.dart';
 import '../models/speech_document.dart';
+import 'file_source_revision.dart';
 
 /// Identity supplied by the source or saved-book owner. A range-local
 /// fingerprint and a playback request revision are separate identities.
 extension type const PreparedSourceRevision(String value) {}
+
+/// File-generation receipts can contain a local path. Keep exact revision
+/// comparisons at the source owner and expose an opaque anchor identity.
+PreparedSourceRevision canonicalPreparedSourceRevision(String value) =>
+    PreparedSourceRevision(
+      isFileSourceRevision(value)
+          ? 'file-stat-v2-sha256:${sha256.convert(utf8.encode(value))}'
+          : value,
+    );
 
 /// A stable start position in one source revision and coordinate space.
 /// The locator can retain the containing member or page when available.

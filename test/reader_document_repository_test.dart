@@ -1017,7 +1017,12 @@ void main() {
       );
       await latest.commit(publication(request(2)));
       await latest.complete();
-      await old.invalidate();
+      await File('${old.path}/1.json').writeAsString('Corrupt range');
+      await expectLater(
+        old.readCanonicalRange(1, request: request(3)),
+        throwsFormatException,
+      );
+      expect(await File('${old.path}/invalidated').exists(), isTrue);
       final replacement = (await repository.open(
         sourceKey: 'book',
         sourceRevision: 'source-v1',
