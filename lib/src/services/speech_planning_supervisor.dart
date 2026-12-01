@@ -15,12 +15,14 @@ class SpeechPlanningContext {
     this.startWordIndex,
     this.routes,
     this.fishSceneBoundaries = const {},
+    this.qualifiedFishSentenceCuts = const {},
   });
   final VoiceSessionRealizationInput realization;
   final String engineVersion;
   final int? startWordIndex;
   final CastAwareSpeechRouteInput? routes;
   final Map<String, FishSceneBoundary> fishSceneBoundaries;
+  final Map<String, QualifiedFishSentenceCuts> qualifiedFishSentenceCuts;
 }
 
 class SpeechPlanningWindow {
@@ -314,6 +316,7 @@ SpeechPlanningWindow _planWindow(
       engineVersion: context.engineVersion,
       startWordIndex: startWordIndex,
       fishSceneBoundaries: context.fishSceneBoundaries,
+      qualifiedFishSentenceCuts: context.qualifiedFishSentenceCuts,
       maxChunks: maximum,
     ),
   );
@@ -348,6 +351,7 @@ SpeechPlanningWindow _planWindow(
         engineVersion: context.engineVersion,
         startWordIndex: startWordIndex,
         fishSceneBoundaries: context.fishSceneBoundaries,
+        qualifiedFishSentenceCuts: context.qualifiedFishSentenceCuts,
         maxChunks: maximum,
       ),
       endSegmentIndex: input

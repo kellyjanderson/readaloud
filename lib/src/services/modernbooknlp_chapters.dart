@@ -5,6 +5,7 @@ import '../models/display_document.dart';
 import '../models/document_preparation.dart';
 import '../models/reader_document.dart';
 import '../models/speech_document.dart';
+import 'modernbooknlp_provider.dart';
 import 'modernbooknlp_window.dart';
 
 /// One forward source cursor. It holds one range and one bounded analysis
@@ -343,7 +344,18 @@ Future<ModernBookNlpChapterWindow> _buildChapterWindow(
 Future<Map<String, FishSceneBoundary>> projectFishSceneBoundaries(
   ModernBookNlpChapterWindow chapter,
   Map<String, dynamic> result,
-) => Isolate.run(() {
+) async => (await projectFishChapter(chapter, result)).boundaries;
+
+typedef FishChapterProjection = ({
+  Map<String, FishSceneBoundary> boundaries,
+  Map<String, QualifiedFishSentenceCuts> qualifiedSentenceCuts,
+});
+
+Future<FishChapterProjection> projectFishChapter(
+  ModernBookNlpChapterWindow chapter,
+  Map<String, dynamic> result, {
+  ModernBookNlpRequest? qualifiedCutRequest,
+}) => Isolate.run(() {
   final window = chapter.window;
   final tsv = result['linguisticArtifacts']?['files']?['tokens'] as String?;
   final lines = tsv?.split('\n') ?? const [];
@@ -411,5 +423,210 @@ Future<Map<String, FishSceneBoundary>> projectFishSceneBoundaries(
       previousToken = tokens[token++];
     }
   }
-  return boundaries;
+  final qualified = qualifiedCutRequest == null || tsv == null
+      ? const <String, QualifiedFishSentenceCuts>{}
+      : _qualifiedSentenceCuts(
+          window,
+          qualifiedCutRequest,
+          result,
+          lines,
+          offsets,
+        );
+  return (boundaries: boundaries, qualifiedSentenceCuts: qualified);
 });
+
+typedef _CutToken = ({int start, int sentence, int head, String relation});
+typedef _QuoteSpan = (int start, int end);
+
+const _tightCutRelations = {
+  'amod',
+  'aux',
+  'auxpass',
+  'case',
+  'compound',
+  'det',
+  'fixed',
+  'mark',
+  'neg',
+  'poss',
+  'prt',
+};
+
+Map<String, QualifiedFishSentenceCuts> _qualifiedSentenceCuts(
+  ModernBookNlpWindow window,
+  ModernBookNlpRequest request,
+  Map<String, dynamic> result,
+  List<String> lines,
+  List<int> utf16,
+) {
+  final identity = request.toJson();
+  if (window.text != request.text ||
+      request.windowPolicy != 'chapter-context-v1' ||
+      result['providerId'] != 'modernbooknlp-joint' ||
+      result['providerVersion'] != modernBookNlpRevision ||
+      result['modelIdentity'] != modernBookNlpModelIdentity ||
+      result['adapterVersion'] != modernBookNlpAdapterVersion ||
+      result['reusedEditedContext'] == true ||
+      result['linguisticArtifacts']?['coordinateSystem'] !=
+          'python-codepoint' ||
+      [
+        'requestId',
+        'ownerId',
+        'workId',
+        'sourceRevision',
+        'analysisRevision',
+        'sequence',
+      ].any((key) => result[key] != identity[key])) {
+    return const {};
+  }
+  final completeQuotes = _completeTargetQuotes(window, result['quotes']);
+  if (completeQuotes.isEmpty) return const {};
+  final tokens = _readCutTokens(window.text, lines, utf16);
+  if (tokens.isEmpty || tokens.length != result['tokenCount']) return const {};
+
+  // Tight edges block every token boundary between their two endpoints.
+  final crossing = List<int>.filled(tokens.length, 0);
+  for (var i = 0; i < tokens.length; i++) {
+    final token = tokens[i];
+    if (!_tightCutRelations.contains(token.relation) || i == token.head) {
+      continue;
+    }
+    final left = i < token.head ? i : token.head;
+    final right = i < token.head ? token.head : i;
+    crossing[left + 1]++;
+    if (right + 1 < crossing.length) crossing[right + 1]--;
+  }
+
+  var activeEdges = 0;
+  var tokenIndex = 1;
+  final cuts = <String, QualifiedFishSentenceCuts>{};
+  for (final slice in window.slices) {
+    final segment = slice.segment;
+    if (!window.targetSegmentIds.contains(segment.segmentId)) continue;
+    final starts = <int>[];
+    for (var word = 1; word < segment.wordSpans.length; word++) {
+      final span = segment.wordSpans[word];
+      if (span.startUtf16 < slice.start || span.endUtf16 > slice.end) continue;
+      final offset = slice.offset + span.startUtf16 - slice.start;
+      while (tokenIndex < tokens.length && tokens[tokenIndex].start < offset) {
+        activeEdges += crossing[tokenIndex++];
+      }
+      if (tokenIndex == tokens.length) break;
+      if (tokens[tokenIndex].start == offset &&
+          activeEdges + crossing[tokenIndex] == 0 &&
+          tokens[tokenIndex - 1].sentence != tokens[tokenIndex].sentence &&
+          completeQuotes.any((q) => q.$1 < offset && offset < q.$2)) {
+        starts.add(word);
+      }
+    }
+    if (starts.isNotEmpty) {
+      cuts[segment.segmentId] = (
+        sourceText: segment.normalizedText,
+        wordStarts: List.unmodifiable(starts),
+      );
+    }
+  }
+  return Map.unmodifiable(cuts);
+}
+
+List<_CutToken> _readCutTokens(
+  String text,
+  List<String> lines,
+  List<int> utf16,
+) {
+  final columns = lines.firstOrNull?.trimRight().split('\t') ?? const [];
+  final fields = [
+    for (final name in [
+      'token_ID_within_document',
+      'sentence_ID',
+      'word',
+      'byte_onset',
+      'byte_offset',
+      'dependency_relation',
+      'syntactic_head_ID',
+    ])
+      columns.indexOf(name),
+  ];
+  if (fields.contains(-1)) return const [];
+  var priorEnd = 0;
+  final tokens = <_CutToken>[];
+  for (final line in lines.skip(1)) {
+    if (line.isEmpty) continue;
+    final row = line.split('\t');
+    if (row.length != columns.length) return const [];
+    final id = int.tryParse(row[fields[0]]);
+    final sentence = int.tryParse(row[fields[1]]);
+    final start = int.tryParse(row[fields[3]]);
+    final end = int.tryParse(row[fields[4]]);
+    final relation = row[fields[5]];
+    final head = int.tryParse(row[fields[6]]);
+    if (id != tokens.length ||
+        sentence == null ||
+        sentence < 0 ||
+        start == null ||
+        end == null ||
+        start < priorEnd ||
+        end <= start ||
+        end >= utf16.length ||
+        head == null ||
+        head < 0 ||
+        relation.isEmpty ||
+        text.substring(utf16[start], utf16[end]) != row[fields[2]]) {
+      return const [];
+    }
+    tokens.add((
+      start: utf16[start],
+      sentence: sentence,
+      head: head,
+      relation: relation,
+    ));
+    priorEnd = end;
+  }
+  return tokens.any((token) => token.head >= tokens.length) ? const [] : tokens;
+}
+
+List<_QuoteSpan> _completeTargetQuotes(
+  ModernBookNlpWindow window,
+  Object? quotes,
+) {
+  if (quotes is! List) return const [];
+  final sourceSpans = {
+    for (final turn in window.turns) (turn.startUtf16, turn.endUtf16),
+  };
+  final providerSpans = <_QuoteSpan>[];
+  for (final quote in quotes) {
+    if (quote is! Map ||
+        quote['startUtf16'] is! int ||
+        quote['endUtf16'] is! int) {
+      return const [];
+    }
+    final start = quote['startUtf16'] as int;
+    final end = quote['endUtf16'] as int;
+    if (start < 0 || end <= start || end > window.text.length) return const [];
+    providerSpans.add((start, end));
+  }
+  return [
+    for (final span in sourceSpans)
+      if (providerSpans.where((other) => _overlap(span, other)).singleOrNull ==
+              span &&
+          !sourceSpans.any((other) => other != span && _overlap(span, other)) &&
+          window.turns
+                  .where((turn) => (turn.startUtf16, turn.endUtf16) == span)
+                  .map((turn) => turn.dialogue.dialogueSpanId)
+                  .toSet()
+                  .singleOrNull !=
+              null &&
+          !window.slices.any(
+            (slice) =>
+                !window.targetSegmentIds.contains(slice.segment.segmentId) &&
+                _overlap(span, (
+                  slice.offset,
+                  slice.offset + slice.end - slice.start,
+                )),
+          ))
+        span,
+  ];
+}
+
+bool _overlap(_QuoteSpan left, _QuoteSpan right) =>
+    left.$1 < right.$2 && right.$1 < left.$2;
