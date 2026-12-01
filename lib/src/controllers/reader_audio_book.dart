@@ -174,11 +174,13 @@ extension ReaderAudioBookSupport on ReaderController {
             'This audio book has no prepared opening range.',
           );
         }
-        final openingPath = book.openingRangePath;
-        if (openingPath == null) {
-          throw const FormatException('Missing opening range.');
-        }
-        final opening = await _readBookRangeFile(openingPath);
+        final opening = await IndexedSavedPreparedRanges(package, book)
+            .readRange(
+              1,
+              isCurrent: current,
+              onProgress: report,
+              reuseMaterializedOpeningMember: true,
+            );
         _requireRevision(revision);
         session = _ReaderAudioBook(package, book, _selectedTtsEngineId, lease);
         _audioBook = session;
@@ -253,7 +255,7 @@ extension ReaderAudioBookSupport on ReaderController {
           }
         }
         await _replaceDocument(
-          first.fragment,
+          _PreparedOpening.range(first),
           revision: revision,
           sourcePath: path,
           restoreCharacters: true,
@@ -280,7 +282,7 @@ extension ReaderAudioBookSupport on ReaderController {
     });
   }
 
-  Future<DocumentPreparationPublication?> _readAudioBookRange(
+  Future<CanonicalPreparationPublication?> _readAudioBookRange(
     _ReaderAudioBook session,
     int sequence,
     int revision,
@@ -297,8 +299,10 @@ extension ReaderAudioBookSupport on ReaderController {
       );
     }
     bool current() =>
-        session.current && !_disposed && revision == _documentRevision;
-    final descriptor = manifest.preparedRanges[sequence - 1];
+        identical(_audioBook, session) &&
+        session.current &&
+        !_disposed &&
+        revision == _documentRevision;
     final reader = RadocAudioPackage();
     try {
       final handle = await reader.open(
@@ -310,39 +314,38 @@ extension ReaderAudioBookSupport on ReaderController {
           'Audio book changed while reading. Reopen it.',
         );
       }
-      final file = await reader.materializeMember(
+      final restored = await IndexedSavedPreparedRanges(
+        reader,
         handle,
-        descriptor.member,
-        isCurrent: current,
-      );
-      final restored = await _readBookRangeFile(file.path);
-      _requireRevision(revision);
-      if (!session.current) throw const PlanningCancelled();
+      ).readRange(sequence, isCurrent: current);
+      if (!current()) throw const PlanningCancelled();
       return _publishBookRange(session, sequence, restored);
     } finally {
       await reader.dispose();
     }
   }
 
-  DocumentPreparationPublication _publishBookRange(
+  CanonicalPreparationPublication _publishBookRange(
     _ReaderAudioBook session,
     int sequence,
-    ({ReaderDocument document, Map<String, String> userVoiceAssignments})
-    restored,
+    SavedPreparedRange restored,
   ) {
     final manifest = session.book.manifest;
     final publication = _preparedBookRange(
       manifest,
       _activePreparationRequest!,
       sequence,
-      restored.document,
+      restored.range,
     );
+    if (!_ownsPreparedRange(publication)) {
+      throw const FormatException('Saved book has stale source coverage.');
+    }
     _characters.migrateLegacy({
       manifest.documentId: restored.userVoiceAssignments,
     });
     _characters.restoreDocument(
       manifest.documentId,
-      restored.document.characterCastRegistry,
+      publication.fragment.characterCastRegistry,
     );
     _preparedRanges.add(publication);
     if (_preparedRanges.length > ReaderController.preparedRangeCapacity) {
@@ -390,7 +393,7 @@ extension ReaderAudioBookSupport on ReaderController {
     }
 
     final reader = RadocAudioPackage();
-    final ranges = <DocumentPreparationPublication>[];
+    final ranges = <CanonicalPreparationPublication>[];
     final choices = <Map<String, String>>[];
     final openedBook = session.book;
     final manifest = openedBook.manifest;
@@ -413,6 +416,7 @@ extension ReaderAudioBookSupport on ReaderController {
       if (handle.manifestDigest != openedBook.manifestDigest) {
         throw const FormatException('Audio book changed while reading.');
       }
+      final indexed = IndexedSavedPreparedRanges(reader, handle);
       for (var index = 0; index < count; index++) {
         onProgress(
           RadocPackageProgress(
@@ -422,23 +426,16 @@ extension ReaderAudioBookSupport on ReaderController {
             unit: 'ranges',
           ),
         );
-        final file = await reader.materializeMember(
-          handle,
-          manifest.preparedRanges[index].member,
+        final restored = await indexed.readRange(
+          index + 1,
+          expectedSourceRevision: canonicalPreparedSourceRevision(
+            request.effectiveSourceRevision,
+          ),
           isCurrent: isCurrent,
         );
-        final restored = await _readBookRangeFile(file.path);
         requireCurrent();
-        final previous = ranges.lastOrNull?.range;
         ranges.add(
-          _preparedBookRange(
-            manifest,
-            request,
-            index + 1,
-            restored.document,
-            sourceStart: previous?.sourceEnd ?? 0,
-            segmentStart: previous?.segmentEnd ?? 0,
-          ),
+          _preparedBookRange(manifest, request, index + 1, restored.range),
         );
         choices.add(restored.userVoiceAssignments);
       }
@@ -468,47 +465,19 @@ extension ReaderAudioBookSupport on ReaderController {
     return document;
   }
 
-  DocumentPreparationPublication _preparedBookRange(
+  CanonicalPreparationPublication _preparedBookRange(
     RadocAudioManifest manifest,
     DocumentPreparationRequest request,
     int sequence,
-    ReaderDocument document, {
-    int sourceStart = 0,
-    int segmentStart = 0,
-  }) {
-    final descriptor = manifest.preparedRanges[sequence - 1];
-    if (document.wordCount != descriptor.endWord - descriptor.startWord) {
-      throw const FormatException(
-        'Prepared audio book range has incorrect word coverage.',
-      );
-    }
-    return DocumentPreparationPublication(
-      request: request,
-      sequence: sequence,
-      range: PreparedDocumentRange(
-        sourceStart: sourceStart,
-        sourceEnd: sourceStart + document.speakableText.length,
-        sourceLocator: descriptor.sourceLocator,
-        continuesParagraph: descriptor.continuesParagraph,
-        continuesWord: descriptor.continuesWord,
-        wordStart: descriptor.startWord,
-        wordEnd: descriptor.endWord,
-        segmentStart: segmentStart,
-        segmentEnd: segmentStart + document.speechDocument.segments.length,
-      ),
-      fragment: document,
-      coverage: const {
-        PreparationStage.normalization,
-        PreparationStage.mapping,
-        PreparationStage.analysis,
-        PreparationStage.pronunciation,
-      },
-      progress: const [],
-      isLast:
-          manifest.preparationComplete &&
-          sequence == manifest.preparedRanges.length,
-    );
-  }
+    CanonicalPreparedRange range,
+  ) => CanonicalPreparationPublication.saved(
+    request: request,
+    sequence: sequence,
+    canonicalRange: range,
+    isLast:
+        manifest.preparationComplete &&
+        sequence == manifest.preparedRanges.length,
+  );
 
   /// Match only effective choices used by this scene. An unrelated Character
   /// edit cannot invalidate this scene. Native resource identities remain in
@@ -707,7 +676,7 @@ extension ReaderAudioBookSupport on ReaderController {
     Future<_BookSceneSource> read([
       void Function(RadocPackageProgress)? report,
     ]) async {
-      final ranges = <DocumentPreparationPublication>[];
+      final ranges = <CanonicalPreparationPublication>[];
       for (var index = first; index < first + count; index++) {
         if (!current()) throw const PlanningCancelled();
         report?.call(
@@ -755,7 +724,10 @@ extension ReaderAudioBookSupport on ReaderController {
         artifactIdentity(directions) == artifactIdentity(source.directions);
   }
 
-  void _activateBookSceneRange(DocumentPreparationPublication range, int word) {
+  void _activateBookSceneRange(
+    CanonicalPreparationPublication range,
+    int word,
+  ) {
     if (!identical(_activePreparedRange, range)) {
       _resetFollowerProgressSynchronization();
       _spokenSelection = const SpokenSelection.none();
@@ -1502,16 +1474,11 @@ extension ReaderAudioBookSupport on ReaderController {
   }
 }
 
-Future<({ReaderDocument document, Map<String, String> userVoiceAssignments})>
-_readBookRangeFile(String path) => Isolate.run(
-  () => decodeReaderDocumentWithPreferences(File(path).readAsStringSync()),
-);
-
 Future<ReaderDocument> _combineBookExportRanges(
-  List<DocumentPreparationPublication> ranges,
+  List<CanonicalPreparationPublication> ranges,
   String documentId,
 ) => Isolate.run(
-  () => const ReaderDocumentSerializationService().combinePreparedRanges(
+  () => const ReaderDocumentSerializationService().combineCompleteBookRanges(
     ranges,
     documentId: documentId,
   ),
@@ -1542,7 +1509,7 @@ class _BookScene {
 /// display coordinates and the scene's global source coordinates.
 class _BookSceneSource {
   _BookSceneSource(this.ranges, this.startWord, this.endWord);
-  final List<DocumentPreparationPublication> ranges;
+  final List<CanonicalPreparationPublication> ranges;
   final int startWord, endWord;
 
   Future<ReaderDocument> planningDocument(String documentId) =>
@@ -1554,7 +1521,7 @@ class _BookSceneSource {
     startWord - ranges.first.range.wordStart,
   );
 
-  DocumentPreparationPublication? rangeForWord(int word) =>
+  CanonicalPreparationPublication? rangeForWord(int word) =>
       word < startWord || word >= endWord
       ? null
       : ranges

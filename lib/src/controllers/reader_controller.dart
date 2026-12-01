@@ -64,9 +64,9 @@ import '../services/pronunciation_resource_layering_service.dart';
 import '../services/reader_preferences_service.dart';
 import '../services/qualified_engine_selection_service.dart';
 import '../services/reader_document_repository.dart';
+import '../services/prepared_document_snapshot.dart';
 import '../services/file_source_revision.dart';
 import '../services/reader_document_serialization_service.dart';
-import '../services/reader_document_codec.dart';
 import '../services/share_intake_service.dart';
 import '../services/spoken_selection_mapper_service.dart';
 import '../services/tts_engine.dart';
@@ -85,6 +85,17 @@ import '../models/speech_annotation.dart';
 part 'reader_audio_book.dart';
 part 'reader_audio_book_export.dart';
 part 'reader_chapter_analysis.dart';
+
+class _PreparedOpening {
+  _PreparedOpening.range(CanonicalPreparationPublication publication)
+    : document = publication.fragment,
+      range = publication;
+
+  _PreparedOpening.snapshot(this.document) : range = null;
+
+  final ReaderDocument document;
+  final CanonicalPreparationPublication? range;
+}
 
 class ReaderController extends ChangeNotifier {
   static const int preparedRangeCapacity = 8;
@@ -283,7 +294,7 @@ class ReaderController extends ChangeNotifier {
   int _watchSession = 0;
   bool _disposed = false;
   bool _documentPrepared = true;
-  final List<DocumentPreparationPublication> _preparedRanges = [];
+  final List<CanonicalPreparationPublication> _preparedRanges = [];
   final Map<String, CastEntry> _discoveredCast = {};
   final Map<String, String> _castRedirects = {};
   final Map<PreparationStage, PreparationProgress> _preparationProgress = {};
@@ -400,7 +411,7 @@ class ReaderController extends ChangeNotifier {
   bool _hasCompleteDocumentSnapshot = true;
   int _publicationSequence = 0;
   int _preparedWordCount = 0;
-  final Map<int, Future<DocumentPreparationPublication?>> _rangeReads = {};
+  final Map<int, Future<CanonicalPreparationPublication?>> _rangeReads = {};
   String? _sessionDocumentId;
   final Map<String, String> _documentIdentityRedirects = {};
   String? _startupError;
@@ -418,7 +429,7 @@ class ReaderController extends ChangeNotifier {
   bool _preparationFailed = false;
   Object? _preparationError;
   Completer<void> _rangesChanged = Completer<void>();
-  DocumentPreparationPublication? _activePreparedRange;
+  CanonicalPreparationPublication? _activePreparedRange;
   bool get canRetryDocumentPreparation =>
       !_disposed &&
       !_isImporting &&
@@ -480,7 +491,7 @@ class ReaderController extends ChangeNotifier {
     await _retryPreparation!();
   }
 
-  List<DocumentPreparationPublication> get preparedRanges =>
+  List<CanonicalPreparationPublication> get preparedRanges =>
       List.unmodifiable(_preparedRanges);
   Map<PreparationStage, PreparationProgress> get preparationProgress =>
       Map.unmodifiable(_preparationProgress);
@@ -494,9 +505,23 @@ class ReaderController extends ChangeNotifier {
       _preparedDocumentRevision == _documentRevision;
   int get pendingRangeReadCount => _rangeReads.length;
 
+  bool _ownsPreparedRange(CanonicalPreparationPublication publication) {
+    final active = _activePreparationRequest;
+    final owner = publication.request;
+    return !_disposed &&
+        active != null &&
+        owner.ownerId == _preparationOwner &&
+        owner.revision == _documentRevision &&
+        owner.watchSession == active.watchSession &&
+        owner.effectiveSourceRevision == active.effectiveSourceRevision &&
+        publication.canonicalRange.anchor.revision ==
+            canonicalPreparedSourceRevision(active.effectiveSourceRevision) &&
+        publication.canonicalRange.coverage.text == RangeCoverage.complete;
+  }
+
   /// Viewport and playback share immutable checkpoint data. At most eight
   /// reads are admitted/coalesced; waiting callers can cancel before admission.
-  Future<DocumentPreparationPublication?> readPreparedRange(
+  Future<CanonicalPreparationPublication?> readPreparedRange(
     int sequence, {
     Future<void>? cancelled,
   }) async {
@@ -524,7 +549,7 @@ class ReaderController extends ChangeNotifier {
       );
     }
     if (!current()) return null;
-    late Future<DocumentPreparationPublication?> work;
+    late Future<CanonicalPreparationPublication?> work;
     work = _readPreparedRange(sequence, revision).whenComplete(() {
       if (identical(_rangeReads[sequence], work)) _rangeReads.remove(sequence);
     });
@@ -532,12 +557,35 @@ class ReaderController extends ChangeNotifier {
     return cancellable(work);
   }
 
-  Future<DocumentPreparationPublication?> _readPreparedRange(
+  Future<CanonicalPreparationPublication?> _readPreparedRange(
     int sequence,
     int revision,
   ) async {
     final request = _activePreparationRequest;
-    if (request == null) return null;
+    if (request == null || request.revision != revision) return null;
+    try {
+      final publication = await _readOwnedPreparedRange(sequence, request);
+      if (_disposed || revision != _documentRevision || publication == null) {
+        return null;
+      }
+      if (!_ownsPreparedRange(publication) ||
+          publication.sequence != sequence) {
+        throw const FormatException(
+          'Prepared range has stale source coverage.',
+        );
+      }
+      return publication;
+    } catch (_) {
+      if (_disposed || revision != _documentRevision) return null;
+      rethrow;
+    }
+  }
+
+  Future<CanonicalPreparationPublication?> _readOwnedPreparedRange(
+    int sequence,
+    DocumentPreparationRequest request,
+  ) async {
+    final revision = request.revision;
     final book = _audioBook;
     if (book != null) return _readAudioBookRange(book, sequence, revision);
     bool current() => !_disposed && revision == _documentRevision;
@@ -560,8 +608,11 @@ class ReaderController extends ChangeNotifier {
             'The requested text range is unavailable. Retry document preparation.',
           );
         }
-        final publication = await cache.readRange(sequence, request: request);
-        return current() ? publication : null;
+        return cache.readCanonicalPublication(
+          sequence,
+          request: request,
+          isCurrent: current,
+        );
       }
       if (_preparationError case final error?) throw error;
       if (_preparationComplete) return null;
@@ -970,7 +1021,7 @@ class ReaderController extends ChangeNotifier {
     return ++_documentRevision;
   }
 
-  Future<ReaderDocument> _prepare(
+  Future<_PreparedOpening> _prepare(
     int revision,
     DocumentPreparationKind kind, {
     String? text,
@@ -989,7 +1040,7 @@ class ReaderController extends ChangeNotifier {
     _retryPreparation = () => _runImportOperation((retryRevision) async {
       _preparationRetryLinks['$_preparationOwner:$retryRevision'] =
           '$_preparationOwner:$revision';
-      final document = await _prepare(
+      final opening = await _prepare(
         retryRevision,
         kind,
         text: text,
@@ -999,12 +1050,12 @@ class ReaderController extends ChangeNotifier {
         acquireBytes: byteAcquisition,
       );
       await _replaceDocument(
-        document,
+        opening,
         revision: retryRevision,
         sourcePath: sourcePath,
       );
     }, errorSourceLabel: fileName);
-    final first = Completer<ReaderDocument>();
+    final first = Completer<_PreparedOpening>();
     DocumentAccessLease? sourceLease;
     var streamedPath =
         bytes != null || sourcePath == null || sourcePath.trim().isEmpty
@@ -1150,15 +1201,23 @@ class ReaderController extends ChangeNotifier {
             'Discovered ${discoveredCastEntries.length - 1} characters; refining dialogue';
         notifyListeners();
       },
-      onPublication: (publication) async {
+      onPublication: (incoming) async {
         if (!current() ||
-            publication.request.ownerId != _preparationOwner ||
-            publication.request.revision != revision ||
-            publication.request.effectiveSourceRevision !=
+            incoming.request.ownerId != _preparationOwner ||
+            incoming.request.revision != revision ||
+            incoming.request.effectiveSourceRevision !=
                 request.effectiveSourceRevision ||
-            publication.request.watchSession != watchSession ||
-            publication.sequence != _publicationSequence + 1) {
+            incoming.request.watchSession != watchSession ||
+            incoming.sequence != _publicationSequence + 1) {
           return;
+        }
+        final publication = incoming is CanonicalPreparationPublication
+            ? incoming
+            : CanonicalPreparationPublication(incoming);
+        if (!_ownsPreparedRange(publication)) {
+          throw const FormatException(
+            'Prepared range has stale source coverage.',
+          );
         }
         if (_publicationSequence == 0) {
           _sessionDocumentId = publication.fragment.displayDocument.documentId;
@@ -1192,7 +1251,9 @@ class ReaderController extends ChangeNotifier {
         _documentLoadStageLabel =
             'Prepared ${publication.range.wordEnd} words; discovering remaining work';
         _documentLoadStageProgress = null;
-        if (!first.isCompleted) first.complete(publication.fragment);
+        if (!first.isCompleted) {
+          first.complete(_PreparedOpening.range(publication));
+        }
         notifyListeners();
         // A synchronous listener can cancel, replace or dispose this request.
         // Never install a producer wait after its owner has been invalidated.
@@ -1261,7 +1322,9 @@ class ReaderController extends ChangeNotifier {
           _preparationComplete = true;
           _signalRanges();
           if (_publicationSequence <= 1) _hasCompleteDocumentSnapshot = true;
-          if (!first.isCompleted) first.complete(result.document);
+          if (!first.isCompleted) {
+            first.complete(_PreparedOpening.snapshot(result.document!));
+          }
           // Completion covers only preparation. Resource/synthesis/persistence
           // progress belongs to the downstream owner, never this terminal event.
           for (final stage in const [
@@ -2198,15 +2261,18 @@ class ReaderController extends ChangeNotifier {
   Future<void> loadSampleDocument() async {
     await _runImportOperation((revision) async {
       await stopLiveRead(clearStatus: false, cancelPreparation: false);
-      final document = await _prepare(revision, DocumentPreparationKind.sample);
-      await _replaceDocument(document, revision: revision);
+      final opening = await _prepare(revision, DocumentPreparationKind.sample);
+      await _replaceDocument(opening, revision: revision);
     });
   }
 
   Future<void> loadDocument(ReaderDocument document) async {
     await _runImportOperation((revision) async {
       await stopLiveRead(clearStatus: false, cancelPreparation: false);
-      await _replaceDocument(document, revision: revision);
+      await _replaceDocument(
+        _PreparedOpening.snapshot(document),
+        revision: revision,
+      );
     });
   }
 
@@ -2773,7 +2839,7 @@ class ReaderController extends ChangeNotifier {
   }
 
   TtsRangeContinuation _rangeContinuation({
-    required DocumentPreparationPublication initialRange,
+    required CanonicalPreparationPublication initialRange,
     required String playbackDocumentId,
     required int assignmentRevision,
     required String voiceId,
@@ -2791,6 +2857,7 @@ class ReaderController extends ChangeNotifier {
     late TtsRangeContinuation continuation;
     continuation = TtsRangeContinuation(
       next: (previous, cancelled) async {
+        if (!current()) throw const PlanningCancelled();
         if (pulling || previous != sequence) {
           throw StateError('Duplicate or out-of-order prepared range demand.');
         }
@@ -2805,8 +2872,7 @@ class ReaderController extends ChangeNotifier {
             throw const PlanningCancelled();
           }
           final range = publication;
-          if (range.request.ownerId != _preparationOwner ||
-              range.request.revision != _documentRevision ||
+          if (!_ownsPreparedRange(range) ||
               range.range.wordStart != wordEnd ||
               range.range.wordEnd <= range.range.wordStart ||
               !range.isPreparationReady) {
@@ -2819,6 +2885,7 @@ class ReaderController extends ChangeNotifier {
             current: current,
             cancelled: cancelled,
           );
+          if (!current()) throw const PlanningCancelled();
           final context = _planningContext(
             fromStart: true,
             document: range.fragment,
@@ -2978,8 +3045,8 @@ class ReaderController extends ChangeNotifier {
     if (range == null) {
       if (hasRangeDocument || !identical(document, _document)) return;
     } else if (!hasRangeDocument ||
-        range.request.ownerId != _preparationOwner ||
-        range.request.revision != _documentRevision ||
+        range is! CanonicalPreparationPublication ||
+        !_ownsPreparedRange(range) ||
         !identical(range.fragment, document) ||
         !range.isPreparationReady) {
       return;
@@ -2999,7 +3066,7 @@ class ReaderController extends ChangeNotifier {
     _playbackState = ReaderPlaybackPrimaryState.paused;
     _finalizeActiveSpokenChunk();
     _document = document;
-    _activePreparedRange = range;
+    _activePreparedRange = range as CanonicalPreparationPublication?;
     _setPlaybackWord(word);
     _explicitTextSeek = (
       revision: _documentRevision,
@@ -3626,7 +3693,7 @@ class ReaderController extends ChangeNotifier {
                 reportExport(PreparationWorkState.working);
               },
             )
-          : await _completeExportDocument(exportRevision);
+          : await _completeExportDocument(exportRevision, isCurrent: current);
       requireCapturedIntent();
       if (bookProgress != null) {
         bookProgress = null;
@@ -3909,7 +3976,10 @@ class ReaderController extends ChangeNotifier {
           analysisRecords: analysisRecords,
         );
       }
-      final document = await _completeExportDocument(revision);
+      final document = await _completeExportDocument(
+        revision,
+        isCurrent: current,
+      );
       return await const ReaderDocumentSerializationService().writeToFile(
         document: document,
         outputPath: outputPath,
@@ -3950,7 +4020,10 @@ class ReaderController extends ChangeNotifier {
     _signalRanges();
   }
 
-  Future<ReaderDocument> _completeExportDocument(int revision) async {
+  Future<ReaderDocument> _completeExportDocument(
+    int revision, {
+    required bool Function() isCurrent,
+  }) async {
     _requireRevision(revision);
     if (_hasCompleteDocumentSnapshot) return _document;
     final request = _activePreparationRequest;
@@ -3976,7 +4049,7 @@ class ReaderController extends ChangeNotifier {
     return cache.readCompleteDocument(
       request: request,
       documentId: documentId,
-      isCurrent: () => !_disposed && revision == _documentRevision,
+      isCurrent: isCurrent,
     );
   }
 
@@ -4039,12 +4112,12 @@ class ReaderController extends ChangeNotifier {
     } else if (sharedData.text?.trim().isNotEmpty ?? false) {
       await _runImportOperation((revision) async {
         await stopLiveRead(clearStatus: false, cancelPreparation: false);
-        final document = await _prepare(
+        final opening = await _prepare(
           revision,
           DocumentPreparationKind.sharedText,
           text: sharedData.text!,
         );
-        await _replaceDocument(document, revision: revision);
+        await _replaceDocument(opening, revision: revision);
       }, errorSourceLabel: sourceLabel);
     }
 
@@ -4103,15 +4176,16 @@ class ReaderController extends ChangeNotifier {
       }
       final serializedBytes = bytes ?? await acquireBytes!();
       _requireRevision(revision);
-      late final ({
-        ReaderDocument document,
-        Map<String, String> userVoiceAssignments,
-      })
-      restored;
+      bool current() => !_disposed && revision == _documentRevision;
+      late final SavedPreparedRange restored;
       try {
-        final serialized = utf8.decode(serializedBytes, allowMalformed: false);
-        restored = await _restoreDocumentOnWorker(serialized);
+        const serialization = ReaderDocumentSerializationService();
+        restored = await serialization.readLegacyRangeBytes(
+          serializedBytes,
+          isCurrent: current,
+        );
       } catch (error) {
+        _requireRevision(revision);
         throw DocumentImportException(
           code: 'invalid_radoc',
           fileName: fileName,
@@ -4122,12 +4196,27 @@ class ReaderController extends ChangeNotifier {
         );
       }
       _requireRevision(revision);
+      final request = DocumentPreparationRequest(
+        ownerId: _preparationOwner,
+        revision: revision,
+        kind: DocumentPreparationKind.bytes,
+        fileName: fileName,
+        sourcePath: sourcePath,
+        sourceRevision: restored.range.anchor.revision.value,
+      );
+      final opening = CanonicalPreparationPublication.saved(
+        request: request,
+        sequence: 1,
+        canonicalRange: restored.range,
+        isLast: true,
+      );
+      _activePreparationRequest = request;
+      _preparedRanges.add(opening);
+      _publicationSequence = 1;
+      _preparedWordCount = opening.range.wordEnd;
       _preparationComplete = true;
-      _hasCompleteDocumentSnapshot = true;
-      _preparedRanges.clear();
-      _publicationSequence = 0;
       await _replaceDocument(
-        restored.document,
+        _PreparedOpening.range(opening),
         sourcePath: sourcePath,
         revision: revision,
         restoredVoiceAssignments: restored.userVoiceAssignments,
@@ -4294,7 +4383,7 @@ class ReaderController extends ChangeNotifier {
   }
 
   Future<void> _replaceDocument(
-    ReaderDocument document, {
+    _PreparedOpening opening, {
     required int revision,
     String? statusMessage,
     String? sourcePath,
@@ -4306,6 +4395,7 @@ class ReaderController extends ChangeNotifier {
     await _ttsEngine.stop();
     _requireRevision(revision);
     _finalizeActiveSpokenChunk();
+    final document = opening.document;
     _document = document;
     characterAnalysis.restoreRecords(document.analysisRecords);
     _useLegacyPortableAnalysis =
@@ -4323,9 +4413,7 @@ class ReaderController extends ChangeNotifier {
               .firstOrNull
               ?.sourceRevision
         : null;
-    _activePreparedRange = _preparedRanges
-        .where((range) => identical(range.fragment, document))
-        .firstOrNull;
+    _activePreparedRange = opening.range;
     if (_publicationSequence == 0) _preparationComplete = true;
     _hasCompleteDocumentSnapshot =
         _preparationComplete && _publicationSequence <= 1;
@@ -4536,6 +4624,7 @@ class ReaderController extends ChangeNotifier {
     releasePreparedRange(_publicationSequence);
     ++_documentRevision;
     ++_watchSession;
+    _signalRanges();
     unawaited(_preparation.shutdown());
     _sleepTicker?.cancel();
     _fileOpenSubscription?.cancel();
@@ -6060,7 +6149,3 @@ Future<String> _capturedSourceRevision(
   final digest = sha256.convert(bytes ?? utf8.encode(text!));
   return 'captured-v1:${kind.name}:${jsonEncode(fileName)}:$digest';
 });
-
-Future<({ReaderDocument document, Map<String, String> userVoiceAssignments})>
-_restoreDocumentOnWorker(String source) =>
-    Isolate.run(() => decodeReaderDocumentWithPreferences(source));
