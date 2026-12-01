@@ -7,6 +7,29 @@ chapter's admitted evidence before requesting new speech. Explicit cast
 choices and authored speaker metadata retain priority. The release tracks
 startup and listening qualification in [#158](https://github.com/kellyjanderson/readaloud/issues/158).
 
+## Optional analysis support by platform
+
+| Flutter target | Python ModernBookNLP | Apple Natural Language feasibility |
+| --- | --- | --- |
+| macOS arm64 | Existing independently packaged provider. Network-denied CPU inference reproduced both saved prose fixtures on macOS 27.0.1. | Network-denied SDK probe verified token, quotation-mark and name ranges. The framework does not provide the full chapter analysis contract. |
+| macOS x86_64 | The packaged interpreter and OpenMP dependency target arm64. No qualified Intel package. | The probe type-checked for macOS 14.0 x86_64 using the host SDK. Runtime behavior remains untested. |
+| iOS arm64 | No qualified provider or Python runtime package. | The probe type-checked for iOS 17.0 arm64 using the host SDK. Device execution and Flutter integration remain untested. |
+| Android, Windows, Linux, web | No qualified Read Aloud provider package. | Apple Natural Language is unavailable for these targets. |
+
+Chapter analysis starts disabled on a fresh profile. If enabled and runtime
+setup or model acquisition fails, Settings reports the failure and offers
+**Retry analysis**.
+**Stop** disables the optional analysis so a subsequent Play can use the
+reader’s ordinary attribution. When analysis is enabled and fails, Fish’s new
+synthesis for the affected chapter stays blocked until the user addresses the
+failure or disables analysis. Matching saved analysis can restore without the
+provider, and replay of rendered book audio does not require new analysis.
+
+Python ModernBookNLP remains the provider. The native comparison did not supply
+full quotation spans, speaker links or coreference for the same inputs. Mobile
+experiments belong to [#161](https://github.com/kellyjanderson/readaloud/issues/161).
+See the [fixture comparison and offline packaging evidence](../project/research/modernbooknlp-capability-reuse.md#portable-provider-comparison).
+
 ## Isolated setup
 
 The installer uses `uv` to obtain managed standalone Python 3.11.15. Keep these

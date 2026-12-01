@@ -214,6 +214,13 @@ Source replacement invalidates their publication authority, and native Quit
 drains both NLP and MLX. The [provider guide](../../docs/modernbooknlp-provider.md)
 records exact runtime and evidence limits.
 
+The arm64 macOS package may omit this optional runtime. An opted-in failure
+keeps the affected Fish chapter out of new synthesis and exposes Retry in
+Settings. Stopping chapter analysis restores ordinary reading admission on the
+next Play. Matching saved records bypass provider creation. The
+[platform matrix](../../docs/modernbooknlp-provider.md#optional-analysis-support-by-platform)
+records the package boundary and native candidate evidence.
+
 S2 connects upstream typed people, aliases/coreference, linked pronouns, syntax
 and quotations to the existing `WorkCharacterStore`. Model-local IDs remain local
 to an immutable record. Stable segment/UTF-16 anchors and unambiguous named aliases
