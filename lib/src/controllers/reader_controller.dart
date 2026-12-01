@@ -3714,7 +3714,9 @@ class ReaderController extends ChangeNotifier {
       if (exportAssignmentRevision != voiceAssignmentState.requestedRevision) {
         throw const PlanningCancelled();
       }
-      if (exportBook != null) {
+      // A copied WAV has no current-attempt scene receipts. The explicit
+      // complete-book converter needs those receipts for its own publication.
+      if (exportBook != null && onCommittedScene == null) {
         final result = await _tryExportResolvedAudioBook(
           exportBook,
           normalizedPath,

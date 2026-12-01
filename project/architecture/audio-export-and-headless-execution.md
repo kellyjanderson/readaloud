@@ -31,6 +31,9 @@ Conversion uses the existing full-source exporter and exact artifact cache
 lookups. It stages a scratch WAV and validates current-attempt scenes through the
 durable scene reader. It requires continuous coverage of all prepared words
 before the v5 package worker can stage and atomically replace the user output.
+Ordinary WAV export can copy verified matching saved placements directly. Offline
+conversion from a saved book uses scene publication to collect the receipts
+required for the new complete archive.
 An interrupted or failed conversion can reuse verified prepared ranges. A retry
 still invokes export planning and assembly. Real model cache reuse across process
 restart and emitted playback of a converted book require native evidence.
