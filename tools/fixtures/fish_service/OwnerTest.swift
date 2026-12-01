@@ -161,7 +161,8 @@ private final class Client {
         let owner = FishService(configuration: .init(
             workers: [FishModel(backend: .native, profile: .fourBit): fixture,
                       FishModel(backend: .native, profile: .eightBit): fixture,
-                      FishModel(backend: .native, profile: .qwenBase): fixture],
+                      FishModel(backend: .native, profile: .qwenBase): fixture,
+                      FishModel(backend: .native, profile: .qwenCustomVoice): fixture],
             scratch: scratch, reservePerLease: 32_000_000, idleSeconds: 0.1,
             contentionSeconds: 3, loadSeconds: 3, renderSeconds: 8, measure: { roots in
                 let actual = try FishMemorySample.measure(roots: roots)
@@ -278,7 +279,24 @@ private final class Client {
         let qwen = try ready(c)
         _ = try c.call("close")
         _ = try wait { ["exited": exited(qwen["workerPID"] as! Int)] } where: { $0["exited"] as? Bool == true }
-        print("Fish profile fixtures: exact pins, 8-bit warm join, FIFO switching, wait cancellation, refusal, timeout and recovery passed.")
+
+        _ = try c.open(profile: .qwenCustomVoice)
+        let customVoice = try ready(c)
+        check(customVoice["modelIdentity"] as? String != qwen["modelIdentity"] as? String,
+              "Qwen Base and CustomVoice have distinct lease identities")
+        let preset = ["requestId": "preset", "revision": 1, "text": "voices", "priority": "playback",
+                      "voiceId": "Vivian"] as [String: Any]
+        let unsupported = preset.merging(["voiceId": "library_ava"]) { _, new in new }
+        check(try c.call("submit", unsupported)["errorCode"] as? String == "invalid_request",
+              "CustomVoice rejects a reference-library ID")
+        let withReference = preset.merging(["referenceText": "unexpected"]) { _, new in new }
+        check(try c.call("submit", withReference)["errorCode"] as? String == "invalid_request",
+              "CustomVoice rejects reference input")
+        check(try c.call("submit", preset)["status"] as? String == "queued", "accept a known preset without reference input")
+        try drain(c, id: "preset", marker: Character("v").asciiValue!)
+        _ = try c.call("close")
+        _ = try wait { ["exited": exited(customVoice["workerPID"] as! Int)] } where: { $0["exited"] as? Bool == true }
+        print("Fish profile fixtures: exact pins, 8-bit warm join, FIFO switching, wait cancellation, refusal, recovery, and Qwen preset routing passed.")
     }
 
     private static func ready(_ client: Client) throws -> [String: Any] {

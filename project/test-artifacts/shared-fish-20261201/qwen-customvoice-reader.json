@@ -1,0 +1,164 @@
+{
+  "schema": "readaloud-native-qwen-customvoice-reader-evidence-v1",
+  "issue": 185,
+  "datePacific": "2026-12-01",
+  "productionSourceCommit": "403ce230915641deaa32a9b2f814ac0df10ca055",
+  "hardware": "Apple M5 Max, 128 GiB RAM, macOS 27.0.1 (26A434)",
+  "checkpoint": "mlx-community/Qwen3-TTS-12Hz-1.7B-CustomVoice-bf16@52f4770fd9726457eae3d3b6aa92047a25a10776",
+  "n01FixtureSHA256": "fb607a8922998e2686611c5afb49b87e17f567b5a638e688f6dc5cbbbd1ebaa7",
+  "profile": "QA reader controller with explicit Vivian, Ryan, Vivian preset selection and separate normal text-file Opens",
+  "runtimeVersion": "qwen3-tts-customvoice-bf16-shared-native-v1",
+  "package": {
+    "readerArchitecture": "arm64",
+    "swiftWorkerMinimumOS": "15.0",
+    "dartDefine": "READALOUD_NATIVE_QWEN_CUSTOMVOICE=true",
+    "readerCDHash": "fb10399b22044d13c8e950380fc4a051c4c0e13d",
+    "serviceCDHash": "98757dc3759f0d475b912b4dcd3e41081aad4d58",
+    "serviceSHA256": "9876cd3b90900048f8598e1d11780abafc6ded7ed2368dc31e2d44474012e0e5",
+    "helperCDHash": "34403e0fe463f7f7e69f994ff8b53ed6afe606af",
+    "helperSHA256": "b428783d8ca778973bb100ddfbb2e979b2921a4453563f1ec2fc6868329ab358",
+    "metalSHA256": "1802f1eba2f0997d4eb0e538b64b261dd21e7fd7f3847b955361f272f4bbf69f",
+    "helperInfoSHA256": "b7591c75ce821c330fd3571b62b62e52ecfc9503876ee86dc5b7cf3dcc3da25c",
+    "appSourceProbeSHA256": "7b5d596d056717b72e35557538fa23d5edacca1dd4fc577ef74fa7b3a41c9d3b"
+  },
+  "firstAttempt": {
+    "reason": "The staged QA build had overwritten the per-player device hook. The silent route probe detected the default device and aborted before Play.",
+    "defaultRouteDetected": true,
+    "turnsPlayed": 0,
+    "normalQuit": true,
+    "targetActivations": 0,
+    "ownedSurvivors": 0,
+    "defaultOutputUnchanged": true
+  },
+  "wrapperRaceAttempt": {
+    "reason": "The EOF marker and successful app receipt arrived between two runner file checks.",
+    "appEOFTurns": 3,
+    "tapCompleted": true,
+    "targetActivations": 0,
+    "normalQuit": true,
+    "ownedSurvivors": 0
+  },
+  "isolation": {
+    "desktop": "Dedicated QA desktop with native routing v2",
+    "playerRoute": "BlackHole16ch_UID",
+    "compiledPlayerRouteVerified": true,
+    "processTap": "Exact reader PID",
+    "targetActivations": 0,
+    "defaultOutputUnchanged": true,
+    "preexistingReadersRetained": true,
+    "networkDenied": true,
+    "modelHubWriteDenied": true,
+    "normalQuit": true,
+    "ownedSurvivors": 0
+  },
+  "modelProgress": {
+    "observations": 21,
+    "firstSeenBytes": 67114717,
+    "lastSeenBytes": 4506204163,
+    "totalBytes": 4520193026
+  },
+  "capture": {
+    "capturedSHA256": "42b960410726a6d21ba369e03cb84c0d2f4c6ca45015dfa3399420e6b128eb2f",
+    "captureMechanism": "CoreAudioProcessTap",
+    "pid": 76226,
+    "sourceRate": 48000,
+    "frameCount": 647680,
+    "loss": {
+      "droppedBuffers": 0,
+      "poolOverflows": 0,
+      "deviceOverloads": 0,
+      "timestampDiscontinuities": 0,
+      "formatChanges": 0,
+      "callbackStalls": 0
+    },
+    "peakOutsideMatchedTurnsWith250msAllowance": 0.0,
+    "passed": true
+  },
+  "turns": [
+    {
+      "turn": 1,
+      "voice": "Vivian",
+      "ending": "beside the gate",
+      "captureStartSeconds": 1.2564166666666667,
+      "framesComparedAt24K": 119040,
+      "fullWaveformCosine": 0.9997975131752168,
+      "lowestActive250msCosine": 0.9901102898588554,
+      "finalActive250msCosine": 0.998462993897192,
+      "ordered": true,
+      "capturedTranscript": "the lantern burned beside the gate.",
+      "finalWordsHeardByASR": true,
+      "input": "The lantern burned beside the gate.",
+      "inputSHA256": "043b1cc685d98cf333104451d065179ac7e98010f7f7d4b64253f086abc5fd48",
+      "completedWords": 6,
+      "synthesisCalls": 1,
+      "queuedPackets": 7,
+      "rankedPresetCosines": {
+        "Vivian": 0.9605850057640294,
+        "Ryan": 0.9421432517443059
+      },
+      "documentOpenToCapturedIntervalMillis": 1196.89,
+      "playGateToCapturedIntervalMillis": 990.3,
+      "playGateToNaturalEOFMillis": 6034.921
+    },
+    {
+      "turn": 2,
+      "voice": "Ryan",
+      "ending": "blue notebook",
+      "captureStartSeconds": 7.187083333333334,
+      "framesComparedAt24K": 59520,
+      "fullWaveformCosine": 0.9999554977533727,
+      "lowestActive250msCosine": 0.9992377576044006,
+      "finalActive250msCosine": 0.9999829946739671,
+      "ordered": true,
+      "capturedTranscript": "Please bring the blue notebook.",
+      "finalWordsHeardByASR": true,
+      "input": "Please bring the blue notebook.",
+      "inputSHA256": "ac6a2cd1c6cea39008ace04a7f13a65334a15a2113a0185b4ae6f89364443604",
+      "completedWords": 5,
+      "synthesisCalls": 1,
+      "queuedPackets": 4,
+      "rankedPresetCosines": {
+        "Ryan": 0.9696808971888372,
+        "Vivian": 0.9297877181157641
+      },
+      "documentOpenToCapturedIntervalMillis": 680.411,
+      "playGateToCapturedIntervalMillis": 472.84,
+      "playGateToNaturalEOFMillis": 3100.773
+    },
+    {
+      "turn": 3,
+      "voice": "Vivian",
+      "ending": "garden gate",
+      "captureStartSeconds": 10.600416666666666,
+      "framesComparedAt24K": 65280,
+      "fullWaveformCosine": 0.9997280517801524,
+      "lowestActive250msCosine": 0.9963268750574438,
+      "finalActive250msCosine": 0.990171611452008,
+      "ordered": true,
+      "capturedTranscript": "She closed a garden gate.",
+      "finalWordsHeardByASR": true,
+      "input": "She closed the garden gate.",
+      "inputSHA256": "e053d494ca48f23ea13d330723c168959a4db04eb3f721f455292dbbd1d0217d",
+      "completedWords": 5,
+      "synthesisCalls": 1,
+      "queuedPackets": 4,
+      "rankedPresetCosines": {
+        "Vivian": 0.9527031900143843,
+        "Ryan": 0.9334415810768859
+      },
+      "documentOpenToCapturedIntervalMillis": 688.745,
+      "playGateToCapturedIntervalMillis": 475.54,
+      "playGateToNaturalEOFMillis": 3360.768
+    }
+  ],
+  "timing": {
+    "dartEntryToStartupCompleteMillis": 2824,
+    "maxHeartbeatIntervalMillis": 56,
+    "method": "First turn uses the tap first-signal callback. Later times estimate interval starts from the tap frame clock. Each Play followed test-controlled document intake and explicit voice selection."
+  },
+  "limits": [
+    "Three short English file Opens under one ad hoc signed QA reader and a diagnostic Mach service.",
+    "The captured speaker and final-word results use model diagnostics. Physical listening, minimum-OS execution and release admission remain open.",
+    "Application cancellation and two-reader switching for this exact profile were covered only at the protocol fixture level or remain unverified in the app."
+  ]
+}

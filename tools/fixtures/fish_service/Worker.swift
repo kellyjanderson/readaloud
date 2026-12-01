@@ -29,6 +29,7 @@ import Foundation
                 let model = command["modelId"] as! String
                 let pins = [
                     "qwen3_tts_base_1_7b": "mlx-community/Qwen3-TTS-12Hz-1.7B-Base-bf16@a6eb4f68e4b056f1215157bb696209bc82a6db48",
+                    "qwen3_tts_1_7b": "mlx-community/Qwen3-TTS-12Hz-1.7B-CustomVoice-bf16@52f4770fd9726457eae3d3b6aa92047a25a10776",
                     "fish_drama3_4bit": "mlx-community/fish-audio-drama-3-4bit@2b0c8028998533972e77359cce56b8bf1c5d6d4a",
                     "fish_drama3_8bit": "mlx-community/fish-audio-drama-3-8bit@fedc7cc92bab5a180709cbaae6208d10b390bb97",
                 ]
@@ -46,6 +47,13 @@ import Foundation
                 Thread.sleep(forTimeInterval: 0.15)
                 try emit(["ok": true])
             case "synthesize":
+                if resident == "qwen3_tts_1_7b" {
+                    guard command["voiceId"] as? String == "Vivian", command["referenceText"] == nil,
+                          command["referenceAudioPath"] == nil else {
+                        try emit(["ok": false, "message": "Wrong fixture preset."])
+                        continue
+                    }
+                }
                 let requestToken = command["renderToken"] as! String
                 let text = command["text"] as! String
                 lock.withLock { token = requestToken; cancelled = false }
