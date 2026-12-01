@@ -89,6 +89,7 @@ class RadocAudioScene {
     required this.channels,
     required this.frameCount,
     this.rawAudioMember,
+    this.isFlac = false,
   }) : dependencies = _freezeMap(dependencies),
        provenance = _freezeMap(provenance);
 
@@ -103,6 +104,11 @@ class RadocAudioScene {
   final int sampleRate;
   final int channels;
   final int frameCount;
+  final bool isFlac;
+
+  static const flacSampleRate = 24000;
+  static const flacChannels = 1;
+  static const flacBitsPerSample = 16;
 
   Map<String, dynamic> toJson() => {
     'sceneId': sceneId,
@@ -114,15 +120,23 @@ class RadocAudioScene {
     'dependencies': dependencies,
     'provenance': provenance,
     'format': {
-      'container': 'wav',
+      'container': isFlac ? 'flac' : 'wav',
+      if (isFlac) 'bitsPerSample': flacBitsPerSample,
       'sampleRate': sampleRate,
       'channels': channels,
       'frameCount': frameCount,
     },
   };
-  factory RadocAudioScene.fromJson(Map<String, dynamic> json) {
+  factory RadocAudioScene.fromJson(
+    Map<String, dynamic> json, {
+    bool allowFlac = false,
+  }) {
     final format = json['format'] as Map<String, dynamic>;
-    if (format['container'] != 'wav') {
+    final isFlac =
+        allowFlac &&
+        format['container'] == 'flac' &&
+        format['bitsPerSample'] == flacBitsPerSample;
+    if (format['container'] != 'wav' && !isFlac) {
       throw const FormatException('Unsupported radoc audio format.');
     }
     return RadocAudioScene(
@@ -137,6 +151,7 @@ class RadocAudioScene {
       sampleRate: format['sampleRate'] as int,
       channels: format['channels'] as int,
       frameCount: format['frameCount'] as int,
+      isFlac: isFlac,
     );
   }
 }
@@ -152,6 +167,7 @@ class RadocAudioManifest {
     required Iterable<RadocAudioScene> scenes,
     Map<String, dynamic> intent = const {},
     Iterable<RadocAudioMember> members = const [],
+    this.formatVersion = version,
   }) : preparedRanges = List.unmodifiable(preparedRanges),
        analysisMembers = List.unmodifiable(analysisMembers),
        scenes = List.unmodifiable(scenes),
@@ -160,7 +176,9 @@ class RadocAudioManifest {
 
   static const schema = 'read-aloud-audio-book';
   static const version = 'radoc-v5';
+  static const losslessVersion = 'radoc-v6';
   static const manifestMember = 'manifest.json';
+  final String formatVersion;
   final String documentId;
   final String sourceId;
   final bool preparationComplete;
@@ -197,11 +215,15 @@ class RadocAudioManifest {
         scenes: scenes,
         intent: intent,
         members: value,
+        formatVersion: formatVersion,
       );
 
   /// Validate coverage independently of payload availability. Missing/corrupt
   /// payload bytes are deliberately reported when that member is demanded.
   void validate({bool requireMembers = true}) {
+    if (formatVersion != version && formatVersion != losslessVersion) {
+      throw const FormatException('Unsupported radoc audio-book version.');
+    }
     if (documentId.isEmpty || sourceId.isEmpty || totalWords < 0) {
       throw const FormatException('Missing radoc document/source identity.');
     }
@@ -218,6 +240,11 @@ class RadocAudioManifest {
       throw const FormatException('Complete preparation has uncovered words.');
     }
     final sceneIds = <String>{};
+    final flacFrames = <String, int>{};
+    final wavOrJson = {
+      for (final range in preparedRanges) range.member,
+      ...analysisMembers,
+    };
     for (final scene in scenes) {
       if (scene.sceneId.isEmpty ||
           !sceneIds.add(scene.sceneId) ||
@@ -232,6 +259,21 @@ class RadocAudioManifest {
           'Invalid radoc scene identity/coverage/format.',
         );
       }
+      if (scene.isFlac) {
+        if (formatVersion != losslessVersion ||
+            scene.sampleRate != RadocAudioScene.flacSampleRate ||
+            scene.channels != RadocAudioScene.flacChannels ||
+            flacFrames.putIfAbsent(scene.audioMember, () => scene.frameCount) !=
+                scene.frameCount) {
+          throw const FormatException('Unsupported radoc FLAC scene format.');
+        }
+      } else {
+        wavOrJson.add(scene.audioMember);
+      }
+      if (scene.rawAudioMember case final raw?) wavOrJson.add(raw);
+    }
+    if (flacFrames.keys.any(wavOrJson.contains)) {
+      throw const FormatException('Conflicting radoc FLAC member roles.');
     }
     final refs = referencedMembers;
     if (refs.any(
@@ -263,7 +305,7 @@ class RadocAudioManifest {
 
   Map<String, dynamic> toJson() => {
     'schema': schema,
-    'version': version,
+    'version': formatVersion,
     'documentId': documentId,
     'sourceId': sourceId,
     'preparationComplete': preparationComplete,
@@ -276,7 +318,9 @@ class RadocAudioManifest {
   };
 
   factory RadocAudioManifest.fromJson(Map<String, dynamic> json) {
-    if (json['schema'] != schema || json['version'] != version) {
+    final formatVersion = json['version'];
+    if (json['schema'] != schema ||
+        (formatVersion != version && formatVersion != losslessVersion)) {
       throw const FormatException(
         'Unsupported radoc audio-book schema/version.',
       );
@@ -291,12 +335,16 @@ class RadocAudioManifest {
       ),
       analysisMembers: (json['analysisMembers'] as List).cast<String>(),
       scenes: (json['scenes'] as List).map(
-        (s) => RadocAudioScene.fromJson(s as Map<String, dynamic>),
+        (s) => RadocAudioScene.fromJson(
+          s as Map<String, dynamic>,
+          allowFlac: formatVersion == losslessVersion,
+        ),
       ),
       intent: json['intent'] as Map<String, dynamic>,
       members: (json['members'] as List).map(
         (m) => RadocAudioMember.fromJson(m as Map<String, dynamic>),
       ),
+      formatVersion: formatVersion as String,
     );
     manifest.validate();
     return manifest;

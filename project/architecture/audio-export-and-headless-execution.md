@@ -264,6 +264,36 @@ isolate. The signed macOS target grants only user-selected read/write file acces
 for NSSavePanel, retaining sandboxing and app-scoped bookmarks; see the published
 [S6 R2 amendment](../interim/s6-r2/publishing-access.md).
 
+The C02 reader draft also recognizes `radoc-v6` ZIP manifests. A final scene
+may declare `format.container: flac` with `bitsPerSample: 16`, one channel,
+24 kHz and an exact positive frame count. This profile uses standalone native
+FLAC with at most 4,096 frames per encoded block, a nonzero STREAMINFO PCM MD5,
+and an optional bounded seek table. WAV scenes and raw WAV members use the
+existing reader. Manifest source identity, prepared words, directions,
+provenance and book placement remain authoritative. The package does not
+interpret optional FLAC tags as book metadata.
+
+On macOS arm64, the existing package request isolate stages only the demanded
+compressed member, checks ZIP CRC and manifest SHA-256, and bounds FLAC metadata
+to 1 MiB/64 blocks and the seek table to 4,096 points before invoking system
+AudioToolbox. It reads at most 4,096 frames per native call and has one request
+in flight with no queue. A frame-window request returns at most 16,384 asset-local
+frames. Normal scene materialization streams a canonical WAV into the private
+package cache, checks the decoded PCM MD5 and exact length, then admits the path
+for the current request. The decoded WAV must fit the per-member size limit.
+That materialization completes per scene before handing its file to the
+existing player. Cancellation is checked between bounded reads and on publication.
+The request closes the native and file handles and removes its temporary stage
+before draining. Window reads verify the compressed asset and the requested
+range. The full-stream PCM checksum is verified on WAV materialization.
+
+The fixture checks exact mono PCM, scene materialization, local seek, corruption,
+cancellation, and D03 canonical saved-range reads. The v5 writer remains the
+publication route. Writing and republishing the FLAC draft are C03 work.
+Signed application playback, emitted continuity and listening still need
+separate evidence. [C02](https://github.com/kellyjanderson/readaloud/issues/196) ·
+[C03](https://github.com/kellyjanderson/readaloud/issues/197)
+
 Book publishing discovers the durable scene repository even in a cold plain-text
 session, using an independent read owner; no new playback/export is required to
 find previously committed scenes. The 2 MiB manifest bound remains unchanged.

@@ -11,7 +11,9 @@ import 'package:archive/archive_io.dart';
 import 'package:crypto/crypto.dart';
 
 import '../models/radoc_audio_manifest.dart';
+import 'pcm_wav.dart';
 import 'pcm_wav_io.dart';
+import 'radoc_flac_decoder.dart';
 
 /// Finite limits also bound one synchronous archive-encoder step. Larger books
 /// need an explicit policy change; ZIP64 and multi-volume archives are refused.
@@ -95,6 +97,8 @@ class RadocAudioBook {
 /// used there. [dispose] removes these caches after draining the active worker.
 /// Callers must retain the service while admitted players use those files.
 class RadocAudioPackage {
+  static const maxFlacWindowFrames = 16 * 1024;
+
   RadocAudioPackage({
     this.limits = const RadocPackageLimits(),
     this.onProgress,
@@ -183,10 +187,7 @@ class RadocAudioPackage {
     bool Function()? isCurrent,
     void Function(RadocPackageProgress)? onProgress,
   }) async {
-    if (!_caches.contains(book._cachePath) ||
-        !book.manifest.referencedMembers.contains(member)) {
-      throw const RadocPackageException('Unowned book or unapproved member.');
-    }
+    _requireMember(book, member);
     final path = await _run<String>(
       'materialize',
       {'book': book, 'member': member},
@@ -194,6 +195,46 @@ class RadocAudioPackage {
       onProgress,
     );
     return File(path);
+  }
+
+  /// Returns signed little-endian PCM16 from a bounded asset-local frame window.
+  /// The manifest owns conversion from a book position to these local frames.
+  /// The compressed member is verified before seek. Full decoded-stream
+  /// integrity is checked when [materializeMember] publishes a WAV.
+  Future<Uint8List> readFlacFrames(
+    RadocAudioBook book,
+    String member, {
+    required int firstFrame,
+    required int frameCount,
+    bool Function()? isCurrent,
+    void Function(RadocPackageProgress)? onProgress,
+  }) async {
+    _requireMember(book, member);
+    final scene = _flacScene(book.manifest, member);
+    if (scene == null ||
+        firstFrame < 0 ||
+        frameCount < 1 ||
+        frameCount > maxFlacWindowFrames ||
+        firstFrame > scene.frameCount - frameCount) {
+      throw const RadocPackageException('Invalid FLAC frame window.');
+    }
+    return _run<Uint8List>(
+      'materialize',
+      {
+        'book': book,
+        'member': member,
+        'window': (firstFrame: firstFrame, frameCount: frameCount),
+      },
+      isCurrent,
+      onProgress,
+    );
+  }
+
+  void _requireMember(RadocAudioBook book, String member) {
+    if (!_caches.contains(book._cachePath) ||
+        !book.manifest.referencedMembers.contains(member)) {
+      throw const RadocPackageException('Unowned book or unapproved member.');
+    }
   }
 
   Future<void> cancelAndDrain() async {
@@ -500,6 +541,9 @@ Future<RadocAudioManifest> _export(_Worker owner) async {
   final destination = File(payload['path'] as String);
   final draft = payload['manifest'] as RadocAudioManifest;
   final sources = payload['members'] as Map<String, String>;
+  if (draft.formatVersion != RadocAudioManifest.version) {
+    throw const RadocPackageException('This writer supports radoc-v5 only.');
+  }
   draft.validate(requireMembers: false);
   final refs = draft.referencedMembers;
   if (sources.length != refs.length ||
@@ -722,6 +766,14 @@ Future<_Index> _openIndex(String path, _Worker owner) async {
     final manifest = RadocAudioManifest.fromJson(
       jsonDecode(utf8.decode(encoded)) as Map<String, dynamic>,
     );
+    for (final scene in manifest.scenes.where((scene) => scene.isFlac)) {
+      if (!RadocFlacDecoder.isSupported) {
+        throw const RadocPackageException('FLAC books require macOS arm64.');
+      }
+      // Bound the WAV compatibility projection before any native allocation.
+      final maxWavBytes = math.min(limits.maxMemberBytes, 0xffffffff);
+      _bound(scene.frameCount, (maxWavBytes - 44) ~/ 2, 'FLAC frame count');
+    }
     final refs = manifest.referencedMembers;
     _bound(
       manifest.members.length + 1,
@@ -890,13 +942,30 @@ Stream<List<int>> _verifiedBytes(ZipFileHeader header, _Worker owner) async* {
   }
 }
 
-Future<String> _materialize(_Worker owner) async {
+typedef _FlacWindow = ({int firstFrame, int frameCount});
+
+RadocAudioScene? _flacScene(RadocAudioManifest manifest, String name) =>
+    manifest.scenes.where((s) => s.isFlac && s.audioMember == name).firstOrNull;
+
+Future<Object> _materialize(_Worker owner) async {
   final book = owner.work.payload['book'] as RadocAudioBook;
   final name = owner.work.payload['member'] as String;
   final index = await _openIndex(book.packagePath, owner);
   try {
     if (index.digest != book.manifestDigest) {
       throw const RadocPackageException('Package manifest changed after open.');
+    }
+    if (owner.work.payload['window'] case final _FlacWindow window) {
+      final scene = _flacScene(index.manifest, name)!;
+      final stage = await Directory(book._cachePath).createTemp('pending-');
+      try {
+        final input = File('${stage.path}/member.flac');
+        await _stageVerifiedMember(index, name, input, owner);
+        return await _decodeFlac(input, scene, owner, window: window)
+            as Uint8List;
+      } finally {
+        await stage.delete(recursive: true);
+      }
     }
     return await _materializeIndexed(index, name, book._cachePath, owner);
   } finally {
@@ -910,30 +979,20 @@ Future<String> _materializeIndexed(
   String cachePath,
   _Worker owner,
 ) async {
-  Directory? stage;
+  final stage = await Directory(cachePath).createTemp('pending-');
   try {
-    final descriptor = index.manifest.members.firstWhere((m) => m.name == name);
-    final header = index.headers[name];
-    if (header == null) {
-      throw RadocPackageException('Missing package member: $name');
-    }
-    stage = await Directory(cachePath).createTemp('pending-');
-    final target = File('${stage.path}/member');
-    final output = await target.open(mode: FileMode.write);
-    final digest = _DigestSink();
-    final hash = sha256.startChunkedConversion(digest);
-    try {
-      await for (final bytes in _verifiedBytes(header, owner)) {
-        hash.add(bytes);
-        await output.writeFrom(bytes);
-      }
-      hash.close();
-      if (digest.value.toString() != descriptor.sha256) {
-        throw RadocPackageException('SHA-256 mismatch: $name');
-      }
-      await output.flush();
-    } finally {
-      await output.close();
+    final flac = _flacScene(index.manifest, name);
+    final target = File(
+      '${stage.path}/${flac == null ? 'member' : 'member.flac'}',
+    );
+    final descriptor = await _stageVerifiedMember(index, name, target, owner);
+    if (flac != null) {
+      final wav = File('${stage.path}/decoded.wav');
+      await _decodeFlac(target, flac, owner, wav: wav);
+      final finalPath = '$cachePath/${descriptor.sha256}.flac.wav';
+      await owner.admit();
+      wav.renameSync(finalPath);
+      return finalPath;
     }
     for (final scene in index.manifest.scenes.where(
       (s) => s.audioMember == name || s.rawAudioMember == name,
@@ -954,7 +1013,127 @@ Future<String> _materializeIndexed(
     target.renameSync(finalPath);
     return finalPath;
   } finally {
-    if (stage != null) await stage.delete(recursive: true);
+    await stage.delete(recursive: true);
+  }
+}
+
+Future<RadocAudioMember> _stageVerifiedMember(
+  _Index index,
+  String name,
+  File target,
+  _Worker owner,
+) async {
+  final descriptor = index.manifest.members.firstWhere((m) => m.name == name);
+  final header = index.headers[name];
+  if (header == null) {
+    throw RadocPackageException('Missing package member: $name');
+  }
+  final output = await target.open(mode: FileMode.write);
+  final digest = _DigestSink();
+  final hash = sha256.startChunkedConversion(digest);
+  try {
+    await for (final bytes in _verifiedBytes(header, owner)) {
+      hash.add(bytes);
+      await output.writeFrom(bytes);
+    }
+    hash.close();
+    if (digest.value.toString() != descriptor.sha256) {
+      throw RadocPackageException('SHA-256 mismatch: $name');
+    }
+    await output.flush();
+    return descriptor;
+  } finally {
+    await output.close();
+  }
+}
+
+// A full demand publishes a canonical WAV for the existing player. A seek
+// demand owns a small PCM response. Both consume a verified private member.
+Future<Uint8List?> _decodeFlac(
+  File input,
+  RadocAudioScene scene,
+  _Worker owner, {
+  _FlacWindow? window,
+  File? wav,
+}) async {
+  assert((window == null) != (wav == null));
+  final expectedPcm = await inspectRadocFlac(
+    input,
+    sampleRate: scene.sampleRate,
+    frameCount: scene.frameCount,
+    maxBlockFrames: RadocFlacDecoder.readCapacityFrames,
+    checkpoint: owner.checkpoint,
+  );
+  final firstFrame = window?.firstFrame ?? 0;
+  final total = window?.frameCount ?? scene.frameCount;
+  final result = window == null ? null : Uint8List(total * 2);
+  final pcmDigest = _DigestSink();
+  final hash = wav == null ? null : md5.startChunkedConversion(pcmDigest);
+  Future<void> report(int done) => owner.progress(
+    'decode',
+    done,
+    total,
+    unit: 'frames',
+    member: scene.audioMember,
+  );
+
+  await report(0);
+  final decoder = RadocFlacDecoder(
+    input,
+    sampleRate: scene.sampleRate,
+    frameCount: scene.frameCount,
+  );
+  RandomAccessFile? output;
+  try {
+    if (wav != null) {
+      output = await wav.open(mode: FileMode.write);
+      final format = PcmFormat(
+        sampleRate: scene.sampleRate,
+        channelCount: scene.channels,
+        bitsPerSample: RadocAudioScene.flacBitsPerSample,
+      );
+      await output.writeFrom(encodePcmWavHeader(format, total * 2));
+    }
+    if (firstFrame != 0) decoder.seek(firstFrame);
+    var completed = 0;
+    var reported = 0;
+    while (completed < total) {
+      await owner.checkpoint();
+      final pcm = decoder.read(
+        math.min(total - completed, RadocFlacDecoder.readCapacityFrames),
+      );
+      if (pcm.isEmpty) {
+        throw const RadocPackageException('Truncated FLAC PCM stream.');
+      }
+      if (output != null) {
+        hash!.add(pcm);
+        await output.writeFrom(pcm);
+      } else {
+        result!.setAll(completed * 2, pcm);
+      }
+      completed += pcm.length ~/ 2;
+      if (completed < total && completed - reported >= 65536) {
+        await report(completed);
+        reported = completed;
+      }
+    }
+    if (output != null) {
+      await owner.checkpoint();
+      hash!.close();
+      if (decoder.read(1).isNotEmpty ||
+          pcmDigest.value != Digest(expectedPcm)) {
+        throw const RadocPackageException('FLAC decoded PCM integrity failed.');
+      }
+      await output.flush();
+    }
+    await report(total);
+    return result;
+  } finally {
+    try {
+      await output?.close();
+    } finally {
+      decoder.close();
+    }
   }
 }
 
