@@ -55,6 +55,8 @@ its Tekken tokenizer, codec weights and preset voices. **Fast (4-bit)** and
 ordinary builds use the Python-backed profiles. The weights carry a
 noncommercial license and remain in the local model folder. [Voxtral build and measurements](../macos/VoxtralNative/README.md)
 
+Build with `--dart-define=READALOUD_NATIVE_MOSS=true` for the native MOSS v1.5 reference-voice adapter. The signed helper verifies the pinned local checkpoint and audio tokenizer. Ordinary builds use the Python-backed adapter. [MOSS build and measurements](../macos/MossNative/README.md)
+
 ## Support and evidence
 
 This is a development support matrix, not a release certification. Settings exposes
@@ -72,7 +74,7 @@ Those locations do not assert a new test run for this documentation change.
 | Qwen3-TTS CustomVoice | Fixed-preset Python adapter and optional native Swift worker | Nine native preset samples and three complete turns from a signed opt-in reader on M5 Max. Limited voice count remains. | Local arm64 build with the native opt-in or declared Python runtime |
 | Voxtral TTS 4B Full precision | Python preset adapter and optional pinned native Swift worker | Matched N01 comparison and three complete turns captured from a signed reader on M5 Max | Local arm64 opt-in build or declared Python runtime; noncommercial model license |
 | Voxtral TTS 4B Fast (4-bit) | Python preset adapter with in-memory quantization and distinct cache identity | Python-backed preset smoke | Unreleased; noncommercial model license; declared MLX runtime required |
-| MOSS-TTS v1.5 | Reference-conditioned adapter implemented | Earlier bounded native smoke; current candidate and perceptual variety unqualified | Unreleased; declared MLX runtime/tokenizer required |
+| MOSS-TTS v1.5 | Reference-conditioned Python adapter and opt-in Swift worker | Signed three-turn playback, speaker order and final words passed on M5 Max. Full-tail waveform qualification remains open. | Local arm64 opt-in build or declared Python runtime |
 | Kokoro | ONNX adapter and resource/voice routing implemented | Earlier P0–P4 bounded evidence; current candidate/human gates remain open | Local Kokoro-only builds possible; public release qualification open |
 
 Historical Python Fish qualification uses `mlx-audio-0.6.3-mlx-0.32.4-complete-v3` on
