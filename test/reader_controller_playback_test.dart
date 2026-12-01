@@ -25,6 +25,7 @@ import 'package:read_aloud/src/services/document_access_service.dart';
 import 'package:read_aloud/src/services/document_import_service.dart';
 import 'package:read_aloud/src/services/document_preparation_supervisor.dart';
 import 'package:read_aloud/src/services/playback_instrumentation_service.dart';
+import 'package:read_aloud/src/services/prepared_document_snapshot.dart';
 import 'package:read_aloud/src/services/reader_preferences_service.dart';
 import 'package:read_aloud/src/services/qualified_engine_selection_service.dart';
 import 'package:read_aloud/src/services/reader_document_repository.dart';
@@ -742,6 +743,121 @@ void main() {
   });
 
   group('ReaderController playback', () {
+    test(
+      'normal Open and saved reopen share range-backed display, seek and WAV input',
+      () async {
+        final directory = await Directory.systemTemp.createTemp(
+          'range-open-parity-',
+        );
+        addTearDown(() => directory.delete(recursive: true));
+        final engine = _ExportTtsEngine();
+        final controller = ReaderController(
+          ttsEngine: engine,
+          enablePlatformIntakeChannels: false,
+          preparationSupervisor: DocumentPreparationSupervisor(
+            repository: ReaderDocumentRepository('${directory.path}/cache'),
+          ),
+        );
+        addTearDown(controller.dispose);
+        addTearDown(controller.shutdownPreparation);
+        await controller.initialize();
+        final source = await File(
+          '${directory.path}/source.md',
+        ).writeAsString('# Café ☕\n\nMira said, “Héloïse arrived at noon.”\n');
+        await controller.importFilePaths([source.path]);
+        final opened = (await controller.readPreparedRange(1))!;
+        expect(controller.document, same(opened.fragment));
+        expect(opened.canonicalRange.coverage.text, RangeCoverage.complete);
+        expect(opened.canonicalRange.containsWord(3), isTrue);
+        await controller.seekToWord(
+          3,
+          document: opened.fragment,
+          range: opened,
+        );
+        await controller.startPlayback();
+        final sourceSpeak = engine.lastSpeakRequest!;
+        await controller.pausePlayback();
+        final saved = (await controller.exportDocumentToPath(
+          '${directory.path}/saved.radoc',
+        ))!;
+        await controller.exportAudioToPath('${directory.path}/source.wav');
+        final sourceExport = engine.exported!;
+
+        await controller.importFilePaths([saved.path]);
+        final reopened = (await controller.readPreparedRange(1))!;
+        expect(controller.document, same(reopened.fragment));
+        expect(reopened.canonicalRange.coverage.text, RangeCoverage.complete);
+        expect(
+          reopened.canonicalRange.mappings,
+          opened.canonicalRange.mappings,
+        );
+        expect(reopened.range.wordEnd, opened.range.wordEnd);
+        expect(await controller.readPreparedRange(2), isNull);
+        await controller.seekToWord(
+          1,
+          document: opened.fragment,
+          range: opened,
+        );
+        expect(controller.currentWordIndex, 0);
+        await controller.seekToWord(
+          3,
+          document: reopened.fragment,
+          range: reopened,
+        );
+        await controller.startPlayback();
+        expect(engine.lastSpeakRequest!.text, sourceSpeak.text);
+        expect(
+          engine.lastSpeakRequest!.sourceWordOffset,
+          sourceSpeak.sourceWordOffset,
+        );
+        await controller.pausePlayback();
+        await controller.exportAudioToPath('${directory.path}/reopened.wav');
+        final savedExport = engine.exported!;
+        expect(savedExport.text, sourceExport.text);
+        expect(
+          savedExport.speechDocument!.totalWordCount,
+          sourceExport.speechDocument!.totalWordCount,
+        );
+      },
+    );
+
+    test(
+      'a previously planned range cannot activate after seek or replacement',
+      () async {
+        final source = _RangePreparationSupervisor();
+        final engine = _FakeTtsEngine();
+        final controller = ReaderController(
+          preparationSupervisor: source,
+          ttsEngine: engine,
+        );
+        addTearDown(controller.dispose);
+        await controller.initialize();
+        final importing = controller.importPastedText('source');
+        await source.started.future;
+        await source.publish('First range words.');
+        await importing;
+        final first = (await controller.readPreparedRange(1))!;
+        await controller.startPlayback();
+        final initial = engine.lastSpeakRequest!;
+        await source.publish('Obsolete range words.');
+        final next = (await initial.continuation!.next(
+          1,
+          Completer<void>().future,
+        ))!;
+        await controller.seekToWord(2, document: first.fragment, range: first);
+        next.onRangeActive!();
+        expect(controller.activePreparedRangeSequence, 1);
+        expect(controller.currentWordIndex, 2);
+        expect(controller.document, same(first.fragment));
+        await controller.loadDocument(
+          DocumentImportService().importPastedText('New replacement document.'),
+        );
+        next.onRangeActive!();
+        expect(controller.activePreparedRangeSequence, isNull);
+        expect(controller.document.speakableText, 'New replacement document.');
+      },
+    );
+
     for (final fileBacked in [false, true]) {
       for (final legacy in [false, true]) {
         test(
@@ -2089,6 +2205,24 @@ void main() {
         },
       );
     }
+    test(
+      'controller disposal wakes demand waiting for an unpublished range',
+      () async {
+        final source = _RangePreparationSupervisor();
+        final controller = ReaderController(
+          preparationSupervisor: source,
+          ttsEngine: _FakeTtsEngine(),
+        );
+        await controller.initialize();
+        final opening = controller.importPastedText('source');
+        await source.started.future;
+        await source.publish('First source words.');
+        await opening;
+        final pending = controller.readPreparedRange(2);
+        controller.dispose();
+        expect(await pending, isNull);
+      },
+    );
     for (final fails in [false, true]) {
       test(
         'file replacement during resource await retires stale ${fails ? 'error' : 'success'} without retry',

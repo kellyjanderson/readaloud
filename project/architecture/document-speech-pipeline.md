@@ -251,8 +251,26 @@ anchor. The checkpoint adapter reads one verified committed range, rechecks
 file-generation receipts before and after demand, and uses the same opaque
 canonical anchor revision as a v5 book carrying that receipt. Corruption
 revokes only the affected checkpoint generation. Partial checkpoint coverage
-still represents only the requested window. Reader session adoption of these
-adapters belongs to [D04](https://github.com/kellyjanderson/readaloud/issues/174).
+still represents only the requested window.
+
+[D04](https://github.com/kellyjanderson/readaloud/issues/174) hands the canonical
+opening publication directly to the reader session. Viewport demand, seek and
+speech continuation consume the same typed publication for source fragments,
+verified checkpoints, indexed members and the single legacy JSON snapshot.
+The controller owns the bounded demand window on Flutter's main isolate and
+checks the document epoch, source revision and requested sequence before
+delivering a range. Replacement revokes that epoch and wakes pending demand.
+A seek also revokes playback intent, so a previously planned activation cannot
+move the selection or start speech. An obsolete read may drain its worker but
+its result and error cannot enter the replacement session.
+
+Explicit WAV export assembles its text input from verified canonical ranges on
+the existing sequential export lane. Checkpoints retain their global source
+and segment coordinates. Indexed books validate their global word coverage and
+use member-local source and segment coordinates during assembly. The reader
+uses the package's verified opening member and materializes later members on
+demand. Its software checks cover normal Open, saved reopen, seek and stale
+range delivery independently of native playback and human listening.
 
 A book session retains its security-scoped input lease and private materialized
 files until player stop and package/boundary worker drain. The controller keeps

@@ -45,6 +45,14 @@ class ReaderDocumentSerializationService {
     () => _readLegacyRangeOnWorker(file.path),
   );
 
+  Future<SavedPreparedRange> readLegacyRangeBytes(
+    List<int> bytes, {
+    bool Function()? isCurrent,
+  }) => _whileSavedRangeCurrent(
+    isCurrent,
+    () => _readLegacyRangeOnWorker(null, bytes: bytes),
+  );
+
   String serializeToJsonString(
     ReaderDocument document, {
     Map<String, String> userVoiceAssignments = const {},
@@ -117,6 +125,19 @@ class ReaderDocumentSerializationService {
     required String documentId,
   }) => _combinePreparedRanges(ranges, documentId, completeCheckpoint: true);
 
+  /// Assemble complete saved-book input for explicit WAV export. The v5 index
+  /// has global word coverage, but source and segment positions are local to
+  /// each member.
+  ReaderDocument combineCompleteBookRanges(
+    List<CanonicalPreparationPublication> ranges, {
+    required String documentId,
+  }) => _combinePreparedRanges(
+    ranges,
+    documentId,
+    completeCheckpoint: true,
+    memberLocalCoordinates: true,
+  );
+
   /// Compose the already verified members needed for one saved scene. Book
   /// members carry global word positions and member-local source and segment
   /// positions. The resulting planning graph has positions local to the span.
@@ -129,6 +150,7 @@ class ReaderDocumentSerializationService {
     List<DocumentPreparationPublication> ranges,
     String documentId, {
     required bool completeCheckpoint,
+    bool memberLocalCoordinates = false,
   }) {
     if (ranges.isEmpty || completeCheckpoint && !ranges.last.isLast) {
       throw const FormatException('A complete checkpoint is required');
@@ -169,6 +191,7 @@ class ReaderDocumentSerializationService {
           publication.request.effectiveSourceRevision !=
               ranges.first.request.effectiveSourceRevision ||
           (completeCheckpoint &&
+              !memberLocalCoordinates &&
               (r.sourceStart != sourceEnd || r.segmentStart != segmentEnd)) ||
           (!completeCheckpoint && index > 0 && r.continuesWord) ||
           r.wordStart != firstWord + wordEnd ||
@@ -624,35 +647,37 @@ class ReaderDocumentSerializationService {
   }
 }
 
-Future<SavedPreparedRange> _readLegacyRangeOnWorker(String path) =>
-    Isolate.run(() {
-      final bytes = File(path).readAsBytesSync();
-      final restored = decodeReaderDocumentWithPreferences(utf8.decode(bytes));
-      final document = restored.document;
-      return (
-        range: CanonicalPreparedRange.fromFragment(
-          sourceRevision: PreparedSourceRevision(
-            'radoc-json:${sha256.convert(bytes)}',
-          ),
-          bounds: PreparedDocumentRange(
-            sourceStart: 0,
-            sourceEnd: document.speakableText.length,
-            sourceUnit: 'radoc-spoken-utf16',
-            wordStart: 0,
-            wordEnd: document.wordCount,
-            segmentStart: 0,
-            segmentEnd: document.speechDocument.segments.length,
-          ),
-          fragment: document,
-          coverage: (
-            text: RangeCoverage.complete,
-            analysis: RangeCoverage.unknown,
-            audio: RangeCoverage.absent,
-          ),
-        ),
-        userVoiceAssignments: restored.userVoiceAssignments,
-      );
-    });
+Future<SavedPreparedRange> _readLegacyRangeOnWorker(
+  String? path, {
+  List<int>? bytes,
+}) => Isolate.run(() {
+  final input = bytes ?? File(path!).readAsBytesSync();
+  final restored = decodeReaderDocumentWithPreferences(utf8.decode(input));
+  final document = restored.document;
+  return (
+    range: CanonicalPreparedRange.fromFragment(
+      sourceRevision: PreparedSourceRevision(
+        'radoc-json:${sha256.convert(input)}',
+      ),
+      bounds: PreparedDocumentRange(
+        sourceStart: 0,
+        sourceEnd: document.speakableText.length,
+        sourceUnit: 'radoc-spoken-utf16',
+        wordStart: 0,
+        wordEnd: document.wordCount,
+        segmentStart: 0,
+        segmentEnd: document.speechDocument.segments.length,
+      ),
+      fragment: document,
+      coverage: (
+        text: RangeCoverage.complete,
+        analysis: RangeCoverage.unknown,
+        audio: RangeCoverage.absent,
+      ),
+    ),
+    userVoiceAssignments: restored.userVoiceAssignments,
+  );
+});
 
 /// One demand lane for an already opened, indexed v5 book. The caller owns
 /// [package] and must keep it alive until the admitted read drains. Package
@@ -671,6 +696,7 @@ class IndexedSavedPreparedRanges {
     PreparedSourceRevision? expectedSourceRevision,
     bool Function()? isCurrent,
     void Function(RadocPackageProgress)? onProgress,
+    bool reuseMaterializedOpeningMember = false,
   }) async {
     if (_reading) throw StateError('A saved range read is already active.');
     final manifest = book.manifest;
@@ -683,14 +709,19 @@ class IndexedSavedPreparedRanges {
     _reading = true;
     try {
       return await _whileSavedRangeCurrent(isCurrent, () async {
-        final member = await package.materializeMember(
-          book,
-          descriptor.member,
-          isCurrent: isCurrent,
-          onProgress: onProgress,
-        );
+        final path =
+            reuseMaterializedOpeningMember &&
+                sequence == 1 &&
+                book.openingRangePath != null
+            ? book.openingRangePath!
+            : (await package.materializeMember(
+                book,
+                descriptor.member,
+                isCurrent: isCurrent,
+                onProgress: onProgress,
+              )).path;
         _requireSavedRangeCurrent(isCurrent);
-        return _readIndexedRangeOnWorker(member.path, descriptor, manifest);
+        return _readIndexedRangeOnWorker(path, descriptor, manifest);
       });
     } finally {
       _reading = false;

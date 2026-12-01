@@ -160,7 +160,11 @@ class ReaderDocumentCache {
       final ranges = <DocumentPreparationPublication>[];
       for (var i = 1; i <= rangeCount; i++) {
         checkCurrent();
-        final range = await readRange(i, request: request);
+        final range = await readCanonicalPublication(
+          i,
+          request: request,
+          isCurrent: isCurrent,
+        );
         checkCurrent();
         ranges.add(range);
       }
