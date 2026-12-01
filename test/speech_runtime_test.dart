@@ -6,10 +6,85 @@ import 'package:flutter/foundation.dart';
 import 'package:crypto/crypto.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:read_aloud/src/models/speech_annotation.dart';
+import 'package:read_aloud/src/services/audio_artifact_store.dart';
+import 'package:read_aloud/src/services/pcm_wav.dart';
 import 'package:read_aloud/src/services/speech_runtime.dart';
 import 'package:read_aloud/src/services/speech_worker_pipeline.dart';
 
 void main() {
+  for (final stale in [false, true]) {
+    test(
+      'temporary raw and derivative ownership ${stale ? 'drains a stale completion' : 'transfers through native and export'}',
+      () async {
+        final header = encodePcmWavHeader(
+          PcmFormat(sampleRate: 24000, channelCount: 1, bitsPerSample: 16),
+          200,
+        );
+        final wav = Uint8List(header.length + 200)..setAll(0, header);
+        wav[header.length + 1] = 16;
+        final raw = await AudioArtifactPins.writeTemporaryWav(wav);
+        final correctionStarted = Completer<void>();
+        final allowCorrection = Completer<void>();
+        final ready = Completer<void>();
+        final native = <AudioArtifactPin>[];
+        final export = <AudioArtifactPin>[];
+        String? correctedPath;
+        final runtime = SpeechRuntime(
+          engineId: 'kokoro',
+          processor: _FakeSpeechWorkerChunkProcessor(
+            audioPath: raw.path,
+            ownsTemporaryWav: true,
+          ),
+          boundaryCorrectionExecutor: (input) async {
+            correctionStarted.complete();
+            await allowCorrection.future;
+            expect(await raw.exists(), isTrue);
+            final result = await runSpeechRuntimeBoundaryCorrection(input);
+            correctedPath = result['audioPath']! as String;
+            expect(result['ownsTemporaryWav'], isTrue);
+            return result;
+          },
+          onChunkReady: (event) {
+            final registry = AudioArtifactPins.shared;
+            native.add(registry.pinTemporaryIfOwned(event.audioPath!)!);
+            export.add(registry.pinTemporaryIfOwned(event.audioPath!)!);
+            export.add(
+              registry.pinTemporaryIfOwned(
+                event.payload['rawAudioPath']! as String,
+              )!,
+            );
+            ready.complete();
+          },
+        );
+        await runtime.initializeRuntime();
+        await runtime.activateSession(_session());
+        await runtime.preparePriorityChunk(
+          sessionId: 'session-a',
+          generationId: 'generation-a',
+          chunk: _chunk('one'),
+        );
+        await correctionStarted.future;
+        if (stale) await runtime.cancelGeneration('generation-a');
+        expect(await raw.exists(), isTrue);
+        allowCorrection.complete();
+        if (!stale) await ready.future;
+        await runtime.shutdownRuntime();
+        final corrected = File(correctedPath!);
+        if (stale) {
+          expect(ready.isCompleted, isFalse);
+        } else {
+          expect(await corrected.readAsBytes(), wav);
+          await native.single.releaseAndDrain();
+          expect(await corrected.exists(), isTrue);
+          expect(await raw.exists(), isTrue);
+          await Future.wait(export.map((pin) => pin.releaseAndDrain()));
+        }
+        expect(await corrected.parent.exists(), isFalse);
+        expect(await raw.parent.exists(), isFalse);
+      },
+    );
+  }
+
   test(
     'failed predecessor clears prior silence instead of reusing an older join',
     () async {
@@ -586,10 +661,12 @@ class _FakeSpeechWorkerChunkProcessor implements SpeechWorkerChunkProcessor {
   _FakeSpeechWorkerChunkProcessor({
     Map<String, Completer<void>>? blockers,
     this.audioPath,
+    this.ownsTemporaryWav = false,
   }) : _blockers = blockers ?? <String, Completer<void>>{};
 
   final Map<String, Completer<void>> _blockers;
   final String? audioPath;
+  final bool ownsTemporaryWav;
   final startedChunks = <String>[];
 
   @override
@@ -618,6 +695,7 @@ class _FakeSpeechWorkerChunkProcessor implements SpeechWorkerChunkProcessor {
         emittedAt: DateTime.now().toUtc(),
         stage: 'completed',
         audioPath: audioPath ?? '/tmp/${request.chunkId}.wav',
+        ownsTemporaryWav: ownsTemporaryWav,
         duration: const Duration(milliseconds: 900),
       ),
     );

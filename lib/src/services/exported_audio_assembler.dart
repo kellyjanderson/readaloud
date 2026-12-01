@@ -11,6 +11,7 @@ import 'package:flutter/foundation.dart'
 
 import 'pcm_wav.dart';
 import 'pcm_wav_io.dart';
+import 'generated_audio_cache.dart';
 import 'radoc_export_staging.dart';
 import 'tts_engine.dart';
 
@@ -465,8 +466,19 @@ Future<void> _assemblyWorker(_AssemblyInput input) async {
       for (final chunk in request.chunks) {
         checkCancelled();
         final firstFrame = frames;
-        final reader = await File(chunk.audioPath).open();
+        final projection = isGeneratedFlacPath(chunk.audioPath)
+            ? File('${staging.path}/.cached-input.wav')
+            : null;
+        if (projection != null) {
+          await materializeGeneratedAudioWav(
+            chunk.audioPath,
+            projection,
+            checkpoint: () async => checkCancelled(),
+          );
+        }
+        RandomAccessFile? reader;
         try {
+          reader = await (projection ?? File(chunk.audioPath)).open();
           final info = await scanPcmWavFile(reader, checkpoint: checkCancelled);
           final format = outputFormat ??= info.format;
           if (!info.format.matches(format)) {
@@ -537,7 +549,11 @@ Future<void> _assemblyWorker(_AssemblyInput input) async {
             }
           }
         } finally {
-          await reader.close();
+          try {
+            await reader?.close();
+          } finally {
+            await projection?.delete();
+          }
         }
         frameCounts.add(frames - firstFrame);
         if (frameCounts.length == 1 ||

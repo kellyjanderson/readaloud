@@ -1,18 +1,20 @@
 # C04a durable render cache comparison
 
-Keep the current WAV cache. C03 FLAC is a viable compression and exact-seek
-candidate on macOS arm64. Defer production use and a cache opt-in until the
-cache consumers have an admitted codec-aware read path or an owned,
-bounded temporary WAV lifetime. [C04a](https://github.com/kellyjanderson/readaloud/issues/198) · [C03](https://github.com/kellyjanderson/readaloud/pull/253)
+These measurements describe the original C04a prototype. The later owner
+decision made legacy generated WAVs misses and directed FLAC publication after
+on-demand rendering. Current production-path fixtures are in
+[generated_audio_cache_test.dart](../../test/generated_audio_cache_test.dart) and
+[fish_service_client_test.dart](../../test/fish_service_client_test.dart).
+[Owner decision](https://github.com/kellyjanderson/readaloud/issues/198#issuecomment-7322681187) · [C03](https://github.com/kellyjanderson/readaloud/pull/253)
 
-The existing [artifact store](../../lib/src/services/audio_artifact_store.dart)
+The original [artifact store](../../lib/src/services/audio_artifact_store.dart)
 returns validated canonical WAV paths to its callers. The
 [rendered scene repository](../../lib/src/services/rendered_scene_repository.dart)
 passes raw and final paths onward after verifying scene dependencies.
 [Boundary correction](../../lib/src/services/synthesis_boundary_policy.dart)
 consumes WAV for its sample processing. Existing
 [artifact pins](../../project/architecture/audio-artifact-identity-and-lifetime.md)
-retain paths through native playback and export drain without deleting files.
+retained paths through native playback and export drain.
 Keeping a compatibility WAV alongside FLAC for the lifetime of those consumers
 uses 151–152% of the present generation bytes on these fixtures. Deleting that
 WAV safely requires a temporary-file policy that survives seek, cancel and
@@ -85,9 +87,7 @@ under [R3](https://github.com/kellyjanderson/readaloud/issues/170#issuecomment-7
 | 9.68 s | 5.25–5.34 ms | 2.00–2.70 ms | 1 µs | 7–46 µs |
 | 118.80 s | 62.76–63.25 ms | 16.76–22.19 ms | 1 µs | 17–41 µs |
 
-These measurements qualify the tested local codec operations. A production
-decision needs the guarded running app to prove cache hit reuse without
-inference, cancellation during replay/seek, emitted frame continuity across
-joins, safe cleanup after native and export drain, and measured peak temporary
-disk use. App behavior, listening, additional platforms and release acceptance
-remain open.
+These measurements describe tested local codec operations. Running-app cache
+reuse, cancellation during replay and seek, emitted continuity across joins,
+native/export drain and peak temporary disk use require their own guarded run.
+Human listening, additional platforms and release acceptance remain separate.

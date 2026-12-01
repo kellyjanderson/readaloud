@@ -10,13 +10,17 @@ import 'kokoro_model_runner.dart';
 import 'model_content_snapshot.dart';
 import 'pcm_wav.dart';
 import 'audio_artifact_store.dart';
+import 'generated_audio_cache.dart';
 import 'kokoro_audio_identity.dart';
 import 'kokoro_voice_repository.dart';
 import 'speech_worker_pipeline.dart';
 
 /// One resident isolate; one command at a time. A timeout quarantines this
 /// owner until native work drains: it never starts a replacement session.
-class KokoroSpeechWorkerChunkProcessor implements SpeechWorkerResourceOwner {
+class KokoroSpeechWorkerChunkProcessor
+    implements
+        SpeechWorkerResourceOwner,
+        CancellableSpeechWorkerChunkProcessor {
   KokoroSpeechWorkerChunkProcessor({
     required RootIsolateToken rootIsolateToken,
     required String modelPath,
@@ -49,6 +53,9 @@ class KokoroSpeechWorkerChunkProcessor implements SpeechWorkerResourceOwner {
   bool _exiting = false;
   int _sequence = 0;
   int? _activeId;
+  String? _activeChunkGeneration;
+  SendPort? _activeChunkControl;
+  bool _activeChunkCancelled = false;
 
   Future<void> _start() => _starting ??= _spawn();
   Future<void> _spawn() async {
@@ -71,10 +78,19 @@ class KokoroSpeechWorkerChunkProcessor implements SpeechWorkerResourceOwner {
         _ready.complete(message['port'] as SendPort);
         return;
       }
-      if (message['id'] != _activeId) return;
       if (message['kind'] == 'event') {
-        _emit?.call(SpeechWorkerEvent.fromMap(message));
-      } else if (message['kind'] == 'done') {
+        final event = SpeechWorkerEvent.fromMap(message);
+        final consumer = message['id'] == _activeId ? _emit : null;
+        if (consumer != null) {
+          consumer(event);
+        } else if (event.ownsTemporaryWav) {
+          AudioArtifactPins.adoptTemporary(event.audioPath!).release();
+        }
+      } else if (message['id'] == _activeId &&
+          message['kind'] == 'chunkControl') {
+        _activeChunkControl = message['port'] as SendPort;
+        if (_activeChunkCancelled) _activeChunkControl!.send(null);
+      } else if (message['id'] == _activeId && message['kind'] == 'done') {
         if (message['quarantined'] == true) _unhealthy = true;
         final active = _active;
         _active = null;
@@ -131,6 +147,9 @@ class KokoroSpeechWorkerChunkProcessor implements SpeechWorkerResourceOwner {
     } on TimeoutException {
       _unhealthy = true;
       _emit = null;
+      if (_activeChunkGeneration case final generation?) {
+        cancelGeneration(generation);
+      }
       rethrow;
     }
   }
@@ -175,7 +194,24 @@ class KokoroSpeechWorkerChunkProcessor implements SpeechWorkerResourceOwner {
     SpeechWorkerChunkRequest request,
     void Function(SpeechWorkerEvent) emit,
   ) async {
-    await _command({'kind': 'chunk', 'request': request.toMap()}, emit: emit);
+    if (_activeChunkGeneration != null) {
+      throw StateError('Resident worker admission limit reached.');
+    }
+    _activeChunkGeneration = request.generationId;
+    try {
+      await _command({'kind': 'chunk', 'request': request.toMap()}, emit: emit);
+    } finally {
+      _activeChunkGeneration = null;
+      _activeChunkControl = null;
+      _activeChunkCancelled = false;
+    }
+  }
+
+  @override
+  void cancelGeneration(String generationId) {
+    if (_activeChunkGeneration != generationId) return;
+    _activeChunkCancelled = true;
+    _activeChunkControl?.send(null);
   }
 
   @override
@@ -184,6 +220,9 @@ class KokoroSpeechWorkerChunkProcessor implements SpeechWorkerResourceOwner {
     if (_starting == null) {
       _port.close();
       return;
+    }
+    if (_activeChunkGeneration case final generation?) {
+      cancelGeneration(generation);
     }
     await drain();
     if (_exiting) await _exited.future;
@@ -286,14 +325,31 @@ Future<void> _residentWorker(Map<String, dynamic> configuration) async {
             );
           }
           validateExpectedBinding(request, binding);
-          await _processResidentChunk(
-            request,
-            configuration,
-            runner!,
-            repository,
-            binding,
-            (message) => reply.send({...message, 'id': id}),
-          );
+          final control = ReceivePort();
+          var cancelled = false;
+          control.listen((_) => cancelled = true);
+          reply.send({
+            'kind': 'chunkControl',
+            'id': id,
+            'port': control.sendPort,
+          });
+          Future<void> checkpoint() async {
+            await Future<void>.delayed(Duration.zero);
+            if (cancelled) throw const _KokoroRenderCancelled();
+          }
+          try {
+            await _processResidentChunk(
+              request,
+              configuration,
+              runner!,
+              repository,
+              binding,
+              (message) => reply.send({...message, 'id': id}),
+              checkpoint,
+            );
+          } finally {
+            control.close();
+          }
         case 'release':
           await release();
           reply.send({'kind': 'done', 'id': id});
@@ -327,6 +383,10 @@ Future<void> _residentWorker(Map<String, dynamic> configuration) async {
   }
 }
 
+class _KokoroRenderCancelled implements Exception {
+  const _KokoroRenderCancelled();
+}
+
 Future<void> _processResidentChunk(
   SpeechWorkerChunkRequest request,
   Map<String, dynamic> configuration,
@@ -334,13 +394,14 @@ Future<void> _processResidentChunk(
   KokoroVoiceRepository voiceRepository,
   PreparedVoiceBinding binding,
   void Function(Map<String, dynamic>) send,
+  GeneratedAudioCheckpoint checkpoint,
 ) async {
   var quarantined = false;
   final generatedAudioDirectory =
       configuration['generatedAudioDirectory'] as String;
   final engineId = configuration['engineId'] as String;
   final engineVersion = configuration['engineVersion'] as String;
-  final store = AudioArtifactStore(
+  final store = GeneratedAudioCache(
     Directory('$generatedAudioDirectory/raw-v1'),
   );
   final identity = kokoroRawAudioIdentity(
@@ -357,6 +418,7 @@ Future<void> _processResidentChunk(
     Duration? duration,
     String? message,
     int? elapsedMillis,
+    bool ownsTemporaryWav = false,
   }) async {
     send(<String, dynamic>{
       'kind': 'event',
@@ -370,11 +432,12 @@ Future<void> _processResidentChunk(
       'durationMillis': duration?.inMilliseconds,
       'message': message,
       'elapsedMillis': elapsedMillis,
+      if (ownsTemporaryWav) 'ownsTemporaryWav': true,
     });
   }
 
   try {
-    final cached = store.lookup(identity);
+    final cached = await store.lookup(identity, checkpoint: checkpoint);
     if (cached != null) {
       await emitEvent(
         SpeechWorkerEventType.cacheHit,
@@ -406,6 +469,7 @@ Future<void> _processResidentChunk(
       voice: styleVector,
       speed: request.rate,
     );
+    await checkpoint();
     inferenceWatch.stop();
 
     if (audio.isEmpty) {
@@ -418,39 +482,63 @@ Future<void> _processResidentChunk(
       stage: 'serializing',
       elapsedMillis: inferenceWatch.elapsedMilliseconds,
     );
-    final published = store.publish(
+    final wav = encodeKokoroWav(audio, sampleRate);
+    final metadata = <String, dynamic>{
+      'chunkId': request.chunkId,
+      'cacheKey': request.cacheKey,
+      'engineId': engineId,
+      'engineVersion': engineVersion,
+      'binding': binding.toMap(),
+      'capabilityProfileId': request.capabilityProfileId,
+      'voiceId': request.voiceId,
+      'rate': request.rate,
+      'boundaryClass': request.boundaryClass.name,
+      'normalizationVersion': request.normalizationVersion,
+      'documentId': request.documentId,
+      'segmentIds': request.segmentIds,
+      'speakText': request.speakText,
+      'tokenCount': request.tokens.length,
+      'tokens': request.tokens,
+      'pronunciationArtifacts': request.pronunciationArtifacts,
+      'missingFallbackWordCount': request.missingFallbackWordCount,
+      'createdAt': DateTime.now().toUtc().toIso8601String(),
+    };
+    final published = await store.publish(
       identity: identity,
-      wav: encodeKokoroWav(audio, sampleRate),
-      metadata: <String, dynamic>{
-        'chunkId': request.chunkId,
-        'cacheKey': request.cacheKey,
-        'engineId': engineId,
-        'engineVersion': engineVersion,
-        'binding': binding.toMap(),
-        'capabilityProfileId': request.capabilityProfileId,
-        'voiceId': request.voiceId,
-        'rate': request.rate,
-        'boundaryClass': request.boundaryClass.name,
-        'normalizationVersion': request.normalizationVersion,
-        'documentId': request.documentId,
-        'segmentIds': request.segmentIds,
-        'speakText': request.speakText,
-        'tokenCount': request.tokens.length,
-        'tokens': request.tokens,
-        'pronunciationArtifacts': request.pronunciationArtifacts,
-        'missingFallbackWordCount': request.missingFallbackWordCount,
-        'createdAt': DateTime.now().toUtc().toIso8601String(),
-      },
+      wav: wav,
+      metadata: metadata,
+      checkpoint: checkpoint,
     );
+    final temporary = published == null
+        ? await AudioArtifactPins.writeTemporaryWav(
+            wav,
+            metadata: {...metadata, 'artifactIdentity': identity},
+          )
+        : null;
+    final duration =
+        published?.duration ?? WavFormat(audio.length, sampleRate).duration;
     serializationWatch.stop();
 
-    await emitEvent(
-      SpeechWorkerEventType.completed,
-      stage: 'completed',
-      audioPath: published.audioPath,
-      duration: published.duration,
-      elapsedMillis: serializationWatch.elapsedMilliseconds,
-    );
+    try {
+      await checkpoint();
+      await emitEvent(
+        SpeechWorkerEventType.completed,
+        stage: 'completed',
+        audioPath: published?.audioPath ?? temporary!.path,
+        duration: duration,
+        elapsedMillis: serializationWatch.elapsedMilliseconds,
+        ownsTemporaryWav: temporary != null,
+      );
+    } catch (_) {
+      if (temporary != null) {
+        await AudioArtifactPins.adoptTemporary(
+          temporary.path,
+        ).releaseAndDrain();
+      }
+      rethrow;
+    }
+  } on _KokoroRenderCancelled {
+    await emitEvent(SpeechWorkerEventType.cancelled, stage: 'cancelled');
   } catch (error) {
     quarantined = error is KokoroResourceCleanupError;
     await emitEvent(

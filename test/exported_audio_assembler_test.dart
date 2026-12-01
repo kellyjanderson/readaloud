@@ -5,9 +5,12 @@ import 'dart:io';
 import 'dart:typed_data';
 
 import 'package:flutter_test/flutter_test.dart';
+import 'package:read_aloud/src/services/audio_artifact_store.dart';
 import 'package:read_aloud/src/services/audio_placement.dart';
 import 'package:read_aloud/src/services/exported_audio_assembler.dart';
+import 'package:read_aloud/src/services/generated_audio_cache.dart';
 import 'package:read_aloud/src/services/radoc_export_staging.dart';
+import 'package:read_aloud/src/services/radoc_flac_decoder.dart';
 
 import 'pcm_wav_test.dart' show buildPcmWavFixture, malformedPcmWavFixtures;
 
@@ -64,6 +67,43 @@ class _TestPlatformStaging extends RadocExportStaging {
 }
 
 void main() {
+  test(
+    'projects generated FLAC one chunk at a time into exact standalone WAV',
+    () async {
+      final root = await Directory.systemTemp.createTemp('export-cached-flac-');
+      final assembler = ExportedAudioAssembler();
+      addTearDown(() async {
+        await assembler.shutdown();
+        await root.delete(recursive: true);
+      });
+      final first = List.generate(6001, (i) => (i % 120 - 60) * 513);
+      final second = List.generate(8002, (i) => (70 - i % 140) * 439);
+      final inputs = <String>[];
+      final store = GeneratedAudioCache(Directory('${root.path}/cache'));
+      for (final samples in [first, second]) {
+        final artifact = await store.publish(
+          identity: artifactIdentity(samples.length),
+          wav: _buildWav(samples),
+          metadata: {},
+        );
+        inputs.add(artifact!.audioPath);
+      }
+      final result = await assembler.assemble(_request(root, inputs));
+      expect(
+        await File(result.outputPath).readAsBytes(),
+        _buildWav([...first, ...second]),
+      );
+      expect(await _stagingDirectories(root), isEmpty);
+      expect(
+        store.directory
+            .listSync(recursive: true)
+            .where((file) => file.path.endsWith('.wav')),
+        isEmpty,
+      );
+    },
+    skip: RadocFlacDecoder.isSupported ? false : 'macOS arm64 FLAC',
+  );
+
   test(
     'file-only destination uses supplied stage without parent temp creation',
     () async {

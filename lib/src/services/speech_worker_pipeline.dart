@@ -6,6 +6,7 @@ import 'dart:convert';
 
 import '../models/prepared_voice_binding.dart';
 import '../models/speech_annotation.dart';
+import 'audio_artifact_store.dart';
 
 enum SpeechWorkerCommandType {
   prepareChunk,
@@ -196,6 +197,7 @@ class SpeechWorkerEvent {
     this.elapsedMillis,
     this.streamedPacketCount = 0,
     this.streamedFrameCount = 0,
+    this.ownsTemporaryWav = false,
   });
 
   final SpeechWorkerEventType type;
@@ -210,6 +212,7 @@ class SpeechWorkerEvent {
   final int? elapsedMillis;
   final int streamedPacketCount;
   final int streamedFrameCount;
+  final bool ownsTemporaryWav;
 
   bool get isTerminal =>
       type == SpeechWorkerEventType.completed ||
@@ -230,6 +233,7 @@ class SpeechWorkerEvent {
       'elapsedMillis': elapsedMillis,
       'streamedPacketCount': streamedPacketCount,
       'streamedFrameCount': streamedFrameCount,
+      if (ownsTemporaryWav) 'ownsTemporaryWav': true,
     };
   }
 
@@ -252,6 +256,7 @@ class SpeechWorkerEvent {
       elapsedMillis: map['elapsedMillis'] as int?,
       streamedPacketCount: map['streamedPacketCount'] as int? ?? 0,
       streamedFrameCount: map['streamedFrameCount'] as int? ?? 0,
+      ownsTemporaryWav: map['ownsTemporaryWav'] == true,
     );
   }
 }
@@ -456,10 +461,14 @@ class SpeechWorkerPipeline {
         }
 
         Future<void>? completion;
+        AudioArtifactPin? temporaryWav;
         var terminalObserved = false;
         var terminalPublished = false;
         try {
           void receive(SpeechWorkerEvent event) {
+            if (event.ownsTemporaryWav && temporaryWav == null) {
+              temporaryWav = AudioArtifactPins.adoptTemporary(event.audioPath!);
+            }
             if (_isShutdown ||
                 _isCancelled(chunk.generationId) ||
                 event.sessionId != chunk.sessionId ||
@@ -521,6 +530,10 @@ class SpeechWorkerPipeline {
               ),
             );
           }
+        } finally {
+          // Even stale completions are observed for cleanup. Correction owns
+          // this raw WAV through its awaited completion callback.
+          await temporaryWav?.releaseAndDrain();
         }
       }
     } finally {
