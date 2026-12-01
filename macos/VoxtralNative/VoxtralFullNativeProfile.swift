@@ -23,4 +23,5 @@ enum VoxtralFastNativeProfile {
     static let modelID = "voxtral_4b_fast"
     static let bits = 4
     static let groupSize = 64
+    static let layerCount = 208
 }

@@ -19,7 +19,8 @@ enum VoxtralFastQuantization {
                   weight.dtype == .bfloat16, weight.dim(-1).isMultiple(of: group) else { return nil }
             return path
         })
-        guard eligible == expected, !leaves.contains(where: { $0.1 is Quantized }) else {
+        guard expected.count == VoxtralFastNativeProfile.layerCount, eligible == expected,
+              !leaves.contains(where: { $0.1 is Quantized }) else {
             throw VoxtralWorkerError("The pinned Voxtral Fast quantization input layers do not match.")
         }
 

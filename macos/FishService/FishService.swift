@@ -12,11 +12,13 @@ enum FishProfile: String, Hashable {
     case qwenCustomVoice = "qwen3_tts_1_7b"
     case mossV15 = "moss_tts_8b"
     case voxtralFull = "voxtral_4b"
+    case voxtralFast = "voxtral_4b_fast"
 
     var qwen: QwenNativeProfile? { QwenNativeProfile(rawValue: rawValue) }
     var workerVerifiedName: String? {
         switch self {
         case .voxtralFull: "Voxtral full"
+        case .voxtralFast: "Voxtral Fast"
         case .mossV15: "MOSS v1.5"
         default: qwen?.name
         }
@@ -24,7 +26,7 @@ enum FishProfile: String, Hashable {
     var presetVoices: Set<String>? {
         switch self {
         case .qwenCustomVoice: QwenNativeProfile.customSpeakers
-        case .voxtralFull: VoxtralFullNativeProfile.presetVoices
+        case .voxtralFull, .voxtralFast: VoxtralFullNativeProfile.presetVoices
         default: nil
         }
     }
@@ -35,7 +37,7 @@ enum FishProfile: String, Hashable {
         case .eightBit: "fedc7cc92bab5a180709cbaae6208d10b390bb97"
         case .qwenBase: QwenNativeProfile.base.revision
         case .qwenCustomVoice: QwenNativeProfile.customVoice.revision
-        case .voxtralFull: VoxtralFullNativeProfile.revision
+        case .voxtralFull, .voxtralFast: VoxtralFullNativeProfile.revision
         case .mossV15: MossNativeProfile.revision
         case .bf16: "8c5496f9af370bb9342ab98130b27b5389d1b1cb"
         }
@@ -47,7 +49,7 @@ enum FishProfile: String, Hashable {
         case .eightBit: "mlx-community/fish-audio-drama-3-8bit"
         case .qwenBase: QwenNativeProfile.base.repository
         case .qwenCustomVoice: QwenNativeProfile.customVoice.repository
-        case .voxtralFull: VoxtralFullNativeProfile.repository
+        case .voxtralFull, .voxtralFast: VoxtralFullNativeProfile.repository
         case .mossV15: MossNativeProfile.repository
         case .bf16: "mlx-community/fish-audio-drama-3-bf16"
         }
@@ -62,7 +64,7 @@ enum FishProfile: String, Hashable {
         case .eightBit: 57_000_000_000
         case .bf16: 95_000_000_000
         case .qwenBase, .qwenCustomVoice: 14_000_000_000
-        case .voxtralFull: 24_000_000_000
+        case .voxtralFull, .voxtralFast: 24_000_000_000
         case .mossV15: UInt64(MossNativeProfile.coldMemoryBytes)
         }
     }
@@ -549,25 +551,28 @@ final class FishService: NSObject, NSXPCListenerDelegate {
                     self.loadCount += 1
                     return worker
                 }
-                var previous = 0
-                var verificationTotal: Int?
+                var countedProgress: [String: (completed: Int, total: Int)] = [:]
+                let fast = requested.profile == .voxtralFast
                 let modelName = requested.profile.workerVerifiedName
-                try worker.exchange(["op": "load", "modelId": requested.profile.rawValue,
+                let loaded = try worker.exchange(["op": "load", "modelId": requested.profile.rawValue,
                     "checkpoint": requested.profile.checkpoint, "reportProgress": modelName != nil,
                     "modelDirectory": directory.path, "memoryLimitBytes": limit], receive: { frame in
                     guard let modelName, frame["type"] as? String == "progress",
                           let stage = frame["stage"] as? String else { throw self.invalid }
                     var detail: [String: Any] = ["stage": stage]
                     switch stage {
-                    case "modelVerification":
+                    case "modelVerification", "modelQuantization":
+                        let quantizing = stage == "modelQuantization"
+                        let previous = countedProgress[stage]
+                        guard !quantizing || fast else { throw self.invalid }
                         guard let completed = frame["completedUnits"] as? Int, let total = frame["totalUnits"] as? Int,
-                              total > 0, completed >= previous, completed <= total,
-                              verificationTotal == nil || verificationTotal == total else { throw self.invalid }
-                        verificationTotal = total
-                        previous = completed
-                        detail["unit"] = "bytes"
+                              total > 0, completed >= (previous?.completed ?? 0), completed <= total,
+                              previous == nil || previous?.total == total else { throw self.invalid }
+                        countedProgress[stage] = (completed, total)
+                        detail["unit"] = quantizing ? "layers" : "bytes"
                         detail["completedUnits"] = completed
                         detail["totalUnits"] = total
+                        if quantizing { detail["message"] = "Preparing Voxtral Fast 4-bit layers…" }
                     case "modelLoading":
                         detail["message"] = "Loading the verified \(modelName) model…"
                     default:
@@ -577,6 +582,15 @@ final class FishService: NSObject, NSXPCListenerDelegate {
                         if self.workerID == id, !self.stopping { self.loadDetail = detail }
                     }
                 })
+                if fast {
+                    guard let conversion = countedProgress["modelQuantization"],
+                          conversion.total == VoxtralFastNativeProfile.layerCount, conversion.completed == conversion.total,
+                          loaded["quantizationBits"] as? Int == VoxtralFastNativeProfile.bits,
+                          loaded["quantizationGroupSize"] as? Int == VoxtralFastNativeProfile.groupSize,
+                          loaded["quantizationMode"] as? String == "affine" else {
+                        throw FishServiceFailure("model_unavailable", "The worker did not finish the requested Voxtral Fast quantization.")
+                    }
+                }
                 self.state.async {
                     guard self.workerID == id, !self.stopping else { return }
                     self.clearDeadline()
@@ -809,7 +823,7 @@ final class FishService: NSObject, NSXPCListenerDelegate {
         }
         stopping = true
         armDeadline(seconds: 4, id: id, phase: "shutdown")
-        io.async { try? worker.exchange(["op": "shutdown"]) }
+        io.async { _ = try? worker.exchange(["op": "shutdown"]) }
     }
 
     private func armDeadline(seconds: Double, id: UUID, phase: String) {

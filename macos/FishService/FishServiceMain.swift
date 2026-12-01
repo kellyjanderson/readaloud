@@ -75,7 +75,9 @@ private struct ServiceLocation {
                         throw FishServiceFailure("installation_invalid", "The packaged Voxtral worker signature is invalid.")
                     }
                 }
-                commands[FishModel(backend: .native, profile: .voxtralFull)] = try Self.command(voxtral.path)
+                let command = try Self.command(voxtral.path)
+                commands[FishModel(backend: .native, profile: .voxtralFull)] = command
+                commands[FishModel(backend: .native, profile: .voxtralFast)] = command
             }
             let moss = contents.appendingPathComponent("Helpers/MossNative.app/Contents/MacOS/MossNativeWorker")
             if FileManager.default.isExecutableFile(atPath: moss.path) {
@@ -143,7 +145,9 @@ private struct ServiceLocation {
                 workers[FishModel(backend: .native, profile: .qwenCustomVoice)] = command
             }
             if let voxtral = options["--voxtral-worker"] {
-                workers[FishModel(backend: .native, profile: .voxtralFull)] = try Self.command(voxtral)
+                let command = try Self.command(voxtral)
+                workers[FishModel(backend: .native, profile: .voxtralFull)] = command
+                workers[FishModel(backend: .native, profile: .voxtralFast)] = command
             }
             if let moss = options["--moss-worker"] {
                 workers[FishModel(backend: .native, profile: .mossV15)] = try Self.command(moss)
@@ -241,11 +245,11 @@ private struct ServiceLocation {
                         report(["stage": "modelVerification", "message": "Verifying the pinned \(qwen.name) files before loading."])
                         return snapshot
                     }
-                    if model.profile == .voxtralFull {
+                    if model.profile == .voxtralFull || model.profile == .voxtralFast {
                         guard FileManager.default.isReadableFile(atPath: location.voxtralModel.path) else {
-                            throw FishServiceFailure("model_missing", "Install the pinned Voxtral full folder at \(location.voxtralModel.path) and retry.")
+                            throw FishServiceFailure("model_missing", "Install the pinned Voxtral checkpoint at \(location.voxtralModel.path) and retry.")
                         }
-                        report(["stage": "modelVerification", "message": "Verifying the pinned Voxtral full files before loading."])
+                        report(["stage": "modelVerification", "message": "Verifying the pinned Voxtral files before loading."])
                         return location.voxtralModel
                     }
                     if model.profile == .mossV15 {

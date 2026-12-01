@@ -51,6 +51,7 @@ final class FishServiceBridge {
                 if installed && FileManager.default.isExecutableFile(atPath: helpers
                     .appendingPathComponent("VoxtralNative.app/Contents/MacOS/VoxtralNativeWorker").path) {
                     models.append("voxtral_4b")
+                    models.append("voxtral_4b_fast")
                 }
                 if installed && FileManager.default.isExecutableFile(atPath: helpers
                     .appendingPathComponent("MossNative.app/Contents/MacOS/MossNativeWorker").path) {

@@ -58,7 +58,7 @@ elif [[ -d "$qwen_app" ]]; then
   rm -rf "$qwen_app"
 fi
 voxtral_app="$helpers/VoxtralNative.app"
-if has_dart_define READALOUD_NATIVE_VOXTRAL_FULL=true; then
+if has_dart_define READALOUD_NATIVE_VOXTRAL_FULL=true READALOUD_NATIVE_VOXTRAL_FAST=true; then
   voxtral_products="${READALOUD_VOXTRAL_NATIVE_PRODUCTS:-}"
   if [[ -z "$voxtral_products" ]]; then
     "$root/tools/voxtral_native/build_worker.sh"
