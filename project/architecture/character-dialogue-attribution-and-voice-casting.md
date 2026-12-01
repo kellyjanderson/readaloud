@@ -273,6 +273,20 @@ character, narrator and character turns in one native request. The 4-bit and
 and export contexts remain immutable. See [R1 #158](https://github.com/kellyjanderson/readaloud/issues/158)
 for runtime, timing and listening acceptance.
 
+The experimental `READALOUD_QUALIFIED_FISH_CUTS` Dart define defaults to
+false. Chapter projection can add turns inside a Fish bf16 scene at canonical word starts
+for provider sentences inside a complete, source-corroborated quotation in
+the chapter target. Revision and exact token text must match, with no tight
+dependency crossing the cut. A cut must fit an existing voice range and the
+planner's remaining turn allowance, and yields to authored directions. The
+cut preserves the segment-based boundaries used by saved audio recovery. The
+engine retains its render budget. Projection uses the existing bounded
+chapter worker and cancellation checks. Completed chapters supply immutable
+cut evidence to newly captured prepared-range plans. Already captured
+playback planning and portable audio replay use their existing snapshots.
+Cadence and emitted continuity for this experiment require native playback
+qualification. See [L02 #177](https://github.com/kellyjanderson/readaloud/issues/177).
+
 Local tests include typed singleton/place distinctions, alias ambiguity, changed
 cluster IDs, correction/Reset versus stale results, Fish catalog choice stability,
 and positional portable A/B/A hits with provider creation blocked. Frozen prose

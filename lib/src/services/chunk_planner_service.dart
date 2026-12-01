@@ -171,6 +171,7 @@ class ChunkPlannerGraph {
         softTarget: softTarget,
         turnBudget: nativeScenes ? _fishTurnCap : remainingChunks,
         firstChunk: chunks.isEmpty,
+        nativeScenes: nativeScenes,
       );
       if (parts.isEmpty) break;
       final turns = <ChunkSpec>[];
@@ -205,6 +206,7 @@ class ChunkPlannerGraph {
     required int softTarget,
     required int turnBudget,
     required bool firstChunk,
+    required bool nativeScenes,
   }) {
     final parts = <_FishPart>[];
     var wordCount = 0;
@@ -226,7 +228,7 @@ class ChunkPlannerGraph {
         }
         if (boundary != FishSceneBoundary.continuation) safeCut = parts.length;
       }
-      final additions = _fishParts(input, segment, _offsets[i]);
+      var additions = _fishParts(input, segment, _offsets[i]);
       if (additions.isEmpty) continue;
       final candidateWords =
           wordCount + additions.last.endWord - additions.first.startWord;
@@ -257,11 +259,87 @@ class ChunkPlannerGraph {
         parts.addAll(additions);
         break;
       }
+      // Keep the optional cut inside one native render scene. Separate render
+      // requests would add an intra-segment boundary to saved-audio recovery.
+      final cutBudget = _fishTurnCap - candidateTurns;
+      if (nativeScenes && cutBudget > 0) {
+        final split = _applyQualifiedSentenceCuts(input, additions, cutBudget);
+        if (!identical(split, additions)) {
+          // Each interior split inserts one turn and preserves route,
+          // coverage, and the parts' ability to join adjacent segments.
+          candidateTurns += split.length - additions.length;
+          additions = split;
+        }
+      }
       parts.addAll(additions);
       wordCount = candidateWords;
       turnCount = candidateTurns;
     }
     return parts;
+  }
+
+  List<_FishPart> _applyQualifiedSentenceCuts(
+    ChunkPlannerInput input,
+    List<_FishPart> original,
+    int budget,
+  ) {
+    final segment = original.first.segment;
+    final evidence = input.qualifiedFishSentenceCuts[segment.segmentId];
+    if (evidence == null || evidence.sourceText != segment.normalizedText) {
+      return original;
+    }
+    final authored = input.baseAnnotations
+        .forSegment(segment.segmentId)
+        .any(
+          (annotation) =>
+              (annotation.source ==
+                      SpeechAnnotationSource.explicitSourceMetadata ||
+                  annotation.source == SpeechAnnotationSource.userOverride) &&
+              annotation.kind != SpeechAnnotationKind.discourseRole &&
+              annotation.kind != SpeechAnnotationKind.dialogueSpan,
+        );
+    if (authored) return original;
+    final artifact = _ttsSegmentFor(
+      speechSegment: segment,
+      ttsArtifactSet: input.ttsArtifactSet,
+    );
+    if (artifact.speakText != segment.normalizedText ||
+        artifact.performanceIntents.isNotEmpty ||
+        artifact.emphasisIntents.isNotEmpty) {
+      return original;
+    }
+    final split = <_FishPart>[];
+    for (final part in original) {
+      var left = part.startWord;
+      var qualified = false;
+      for (final local in evidence.wordStarts) {
+        final word = part.segmentStartWord + local;
+        if (budget == 0 || word <= left || word >= part.endWord) continue;
+        final words = segment.wordSpans;
+        if (local >= words.length ||
+            segment.normalizedText.substring(
+                  words[local - 1].endUtf16,
+                  words[local].startUtf16,
+                ) !=
+                ' ') {
+          continue;
+        }
+        if (artifact.pronunciationArtifacts.any(
+              (item) => item.startWord < local && local < item.endWord,
+            ) ||
+            artifact.boundaryIntents.any(
+              (item) => item.startWord < local && local < item.endWord,
+            )) {
+          continue;
+        }
+        split.add(part.subrange(left, word, qualified));
+        left = word;
+        qualified = true;
+        budget--;
+      }
+      split.add(part.subrange(left, part.endWord, qualified));
+    }
+    return split.length == original.length ? original : split;
   }
 
   List<_FishPart> _fishParts(
@@ -352,7 +430,11 @@ class ChunkPlannerGraph {
         dialogueSpanId: first.route.dialogueSpanId,
       ),
       realizedSegments: artifacts,
-      boundaryClass: continuesSentence ? BreakClass.none : null,
+      boundaryClass: first.startsQualifiedSentence
+          ? BreakClass.sentence
+          : continuesSentence
+          ? BreakClass.none
+          : null,
       segmentWordRanges: List.unmodifiable(
         parts.map(
           (part) => ChunkSegmentWordRange(
@@ -385,8 +467,9 @@ class _FishPart {
     this.startWord,
     this.endWord,
     this.route,
-    this.isolatesTurn,
-  );
+    this.isolatesTurn, {
+    this.startsQualifiedSentence = false,
+  });
 
   final SpeechSegment segment;
   final int segmentStartWord;
@@ -394,12 +477,24 @@ class _FishPart {
   final int endWord;
   final _ChunkRoutingContext route;
   final bool isolatesTurn;
+  final bool startsQualifiedSentence;
+
+  _FishPart subrange(int start, int end, bool qualified) => _FishPart(
+    segment,
+    segmentStartWord,
+    start,
+    end,
+    route,
+    isolatesTurn,
+    startsQualifiedSentence: qualified,
+  );
 }
 
 bool _canShareFishTurn(_FishPart left, _FishPart right) =>
     left.endWord == right.startWord &&
     !left.isolatesTurn &&
     !right.isolatesTurn &&
+    !right.startsQualifiedSentence &&
     _canShareChunkRoute(left.route, right.route);
 
 TtsArtifactSegment _rangedArtifact(_FishPart part, ChunkPlannerInput input) {

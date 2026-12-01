@@ -12,6 +12,9 @@ enum FishSceneBoundary {
   sourceRange,
 }
 
+/// Source-bound, segment-local word starts admitted by chapter projection.
+typedef QualifiedFishSentenceCuts = ({String sourceText, List<int> wordStarts});
+
 class ChunkPlannerInput {
   const ChunkPlannerInput({
     required this.speechDocument,
@@ -25,6 +28,7 @@ class ChunkPlannerInput {
     this.startWordIndex,
     this.castAwareSpeechRoutes,
     this.fishSceneBoundaries = const {},
+    this.qualifiedFishSentenceCuts = const {},
     this.maxChunks,
   });
 
@@ -39,6 +43,7 @@ class ChunkPlannerInput {
   final int? startWordIndex;
   final CastAwareSpeechRouteSet? castAwareSpeechRoutes;
   final Map<String, FishSceneBoundary> fishSceneBoundaries;
+  final Map<String, QualifiedFishSentenceCuts> qualifiedFishSentenceCuts;
   final int? maxChunks;
 }
 
