@@ -74,6 +74,78 @@ unknown speakers, differing pronoun/name evidence, and stable selected voices.
 Independent labels and per-function errors are required; the paper's benchmark
 scores do not establish accuracy in our windowing, CPU adaptation or stories.
 
+## Portable provider comparison
+
+The December 1, 2026 comparison ran on an M5 Max with macOS 27.0.1 (26A434)
+and arm64 Swift 6.4.2. It submitted the exact saved `paragraph-context-v2` text for `rain`,
+`orchard`, then `rain` again to the pinned Python worker and to Apple’s
+`NLTagger`. Both CLI processes ran with network access denied. Python revision
+`84f1f34f6f0ec7c6e9c558b4371e61ea2354d95b`, adapter `readaloud-cpu-2` and model
+`a32c85b99e6491f559e0c46c6257b18be0a39a06c15c281389ca0934c229cfb2`
+matched the saved records. See [N06](https://github.com/kellyjanderson/readaloud/issues/189),
+the [public model records](../../test/fixtures/modernbooknlp/README.md),
+[independent prose labels](../../test/fixtures/rc2_prose/README.md) and
+[Apple NLTagger contract](https://developer.apple.com/documentation/naturallanguage/nltagger).
+
+| Evidence | Rain | Orchard |
+| --- | ---: | ---: |
+| Source length in UTF-16 units | 2,326 | 2,071 |
+| Apple token ranges identical to saved Python ranges | 504/504 | 427/427 |
+| Saved Python quotations with both delimiters tagged by Apple | 11/11 | 4/4 |
+| Apple personal-name ranges matching saved Python proper mentions | 18/19 | 12/12 |
+| Python quotation text and linked speaker matching the oracle | 11/11 | 4/4 |
+| Apple full quotation spans and linked speakers | Unavailable | Unavailable |
+
+The Python rerun matched every saved token, entity, quotation and character
+artifact for all three requests. The quote and speaker check compared the exact
+normalized quotation text and the named mentions of the linked cluster against
+the independent oracle after resolving its declared aliases. The Swift probe
+checked the saved text hash, converted upstream codepoint offsets to UTF-16,
+verified each saved token against its source slice, and matched Apple’s
+half-open UTF-16 ranges. The two fixture texts do not exercise surrogate pairs.
+Quote delimiter tags identify punctuation. Apple's framework supplied neither a
+paired literary quotation span nor its attributed speaker, pronoun/coreference
+links or character summaries. See [Apple’s named-entity API](https://developer.apple.com/documentation/naturallanguage/identifying-people-places-and-organizations).
+
+The first Python worker result took **10.013 s** from request processing through
+analysis, including **8.623 s** of model verification and initialization. The
+resident Orchard and repeated Rain requests took **1.105 s** and **1.340 s**.
+Process peak RSS was **4,598,284,288 bytes**. Apple’s first tag enumeration took
+**26.24 ms**, followed by **3.82 ms** and **4.36 ms**. The Apple measurement
+includes tagger construction, token/quote-mark tags and names. These timings
+exclude app launch, document preparation, analysis publication, speech and
+Python runtime installation. Apple’s partial result cannot establish time to
+admitted chapter analysis.
+
+The native probe linked the OS framework, needed no bundled interpreter or
+application model weights, and did not request language asset downloads. That
+observation covers English on the tested host. The Intel macOS 14.0 and iOS 17.0
+arm64 checks used current cross-target SDK type-checking. A production bridge,
+platform builds, device availability, cancellation and signed-app acceptance
+remain unverified for this candidate. The existing Python package ships its own
+arm64 interpreter and dependencies, with checked model weights installed
+separately and usable offline. See the [Read Aloud platform matrix](../../docs/modernbooknlp-provider.md#optional-analysis-support-by-platform).
+
+The [Swift probe](../../tools/compare_modernbooknlp_natural_language.swift) is
+runnable from the repository root. Its inputs are the existing saved records.
+
+```sh
+mkdir -p tmp/n06
+xcrun swiftc -O tools/compare_modernbooknlp_natural_language.swift -o tmp/n06/compare
+/usr/bin/sandbox-exec -p '(version 1) (allow default) (deny network*)' \
+  tmp/n06/compare test/fixtures/modernbooknlp/rain-record.json \
+  test/fixtures/modernbooknlp/orchard-record.json \
+  test/fixtures/modernbooknlp/rain-record.json
+```
+
+To reproduce the Python side, send one schema-1 `analyze` request per saved
+record through `assets/modernbooknlp_worker.py MODEL_ROOT --serve` using the
+qualified runtime’s interpreter. The request text is the saved `text` field.
+All three requests share one process so the second and third can reuse loaded
+weights. The worker reports `loadSeconds`, `inferenceSeconds` and `reusedModel`
+with each result. Model preparation is unnecessary with a complete local QA
+installation. See the [provider protocol](../../lib/src/services/modernbooknlp_provider.dart).
+
 ## References
 
 - [Pinned ModernBookNLP source](https://github.com/gasmichel/ModernBookNLP_QA/tree/84f1f34f6f0ec7c6e9c558b4371e61ea2354d95b/ModernBookNLP): `english_booknlp.py` (`process`, `get_syntax`), `entity_tagger.py`, `gender_inference_model_1.py`, `name_coref.py`.

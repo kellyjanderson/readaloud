@@ -20,6 +20,45 @@ void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
 
   test(
+    'unavailable chapter analysis surfaces failure and Stop restores Play',
+    () async {
+      var providerCreations = 0;
+      final analysis = ModernBookNlpAnalysis(() async {
+        providerCreations++;
+        throw StateError('ModernBookNLP runtime is missing');
+      });
+      final engine = _ChapterPlaybackEngine();
+      final controller = await _controller(analysis: analysis, engine: engine);
+      await controller.initialize();
+      const text = 'Chapter One\n\nAda waited at the door.';
+      await controller.importPastedText(text);
+      await _until(() => controller.isPreparationComplete);
+      expect(analysis.enabled, isFalse);
+      expect(providerCreations, 0);
+
+      await controller.setChapterAnalysisEnabled(true);
+      await _until(
+        () =>
+            controller.preparationProgress[PreparationStage.analysis]?.state ==
+            PreparationWorkState.failed,
+      );
+      expect(providerCreations, 1);
+      expect(
+        controller.preparationProgress[PreparationStage.analysis]?.error,
+        contains('Retry in ModernBookNLP settings.'),
+      );
+      await controller.startPlayback().timeout(const Duration(seconds: 8));
+      expect(engine.requests, isEmpty);
+      expect(controller.hasPendingPlaybackIntent, isFalse);
+
+      await controller.setChapterAnalysisEnabled(false);
+      await controller.startPlayback().timeout(const Duration(seconds: 8));
+      expect(providerCreations, 1);
+      expect(engine.requests.single.text, contains('Ada waited at the door.'));
+    },
+  );
+
+  test(
     'Play publishes an immediately cancellable wait for the requested chapter',
     () async {
       final provider = _ControlledProvider();
