@@ -5,6 +5,7 @@ require 'digest'
 require 'fileutils'
 require 'open3'
 require 'tmpdir'
+require_relative 'bundled_fish_service'
 
 abort 'Usage: NEW_APP_BUNDLE PRIOR_FISH_WAV PRIOR_JSON' unless ARGV.length == 3
 app, wav, json = ARGV.map { |path| File.expand_path(path) }
@@ -33,7 +34,8 @@ plist.merge!('CFBundleIdentifier' => identifier, 'CFBundleExecutable' => 's11_ex
   'CFBundleDevelopmentRegion' => 'en', 'CFBundlePackageType' => 'APPL',
   'NSPrincipalClass' => 'NSApplication', 'LSMinimumSystemVersion' => '14.0',
   'NSHumanReadableCopyright' => 'Local diagnostic only')
-%w[NSMainNibFile FLTEnableMergedPlatformUIThread CFBundleIconFile].each { |key| plist.delete(key) }
+%w[NSMainNibFile FLTEnableMergedPlatformUIThread CFBundleIconFile ReadAloudFishServiceMachName
+   ReadAloudFishServiceAgentPlist].each { |key| plist.delete(key) }
 resources = File.join(app, 'Contents/Resources')
 executables = File.join(app, 'Contents/MacOS')
 FileUtils.mkdir_p([resources, executables])
@@ -70,10 +72,14 @@ Dir.mktmpdir('s11-export-native-build-') do |directory|
   executable = File.join(executables, 's11_export_probe')
   abort 'Swift compile failed' unless system('/usr/bin/xcrun', 'swiftc', '-O', '-parse-as-library',
     '-target', 'arm64-apple-macos14.0', helper_path, harness, '-o', executable)
+  entitlements = BundledFishService.plist(File.join(root, 'macos/Runner/Release.entitlements'))
+  entitlements.delete(BundledFishService::MACH_LOOKUP)
+  path = File.join(directory, 'entitlements.plist')
+  File.write(path, JSON.generate(entitlements))
+  abort 'Cannot encode probe entitlements' unless system('/usr/bin/plutil', '-convert', 'xml1', path)
+  abort 'Signing failed' unless system('/usr/bin/codesign', '--force', '--sign', '-', '--options', 'runtime',
+    '--entitlements', path, app)
 end
-entitlements = File.join(root, 'macos/Runner/Release.entitlements')
-abort 'Signing failed' unless system('/usr/bin/codesign', '--force', '--sign', '-', '--options', 'runtime',
-  '--entitlements', entitlements, app)
 abort 'Signature verification failed' unless system('/usr/bin/codesign', '--verify', '--deep', '--strict', app)
 puts JSON.pretty_generate(manifest.merge(app: app,
   executableSHA256: Digest::SHA256.file(File.join(executables, 's11_export_probe')).hexdigest,

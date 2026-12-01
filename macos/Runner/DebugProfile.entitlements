@@ -15,6 +15,6 @@
 	<key>com.apple.security.network.server</key>
 	<true/>
 	<key>com.apple.security.temporary-exception.mach-lookup.global-name</key>
-	<array><string>com.kellyjanderson.readAloud.fish</string></array>
+	<array><string>$(PRODUCT_BUNDLE_IDENTIFIER).fish</string></array>
 </dict>
 </plist>

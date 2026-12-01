@@ -16,6 +16,6 @@ xcodebuild -workspace macos/Runner.xcworkspace -scheme Runner -configuration Rel
   FLUTTER_TARGET="$target" build
 # Always reseal after Flutter's incremental embed and the Python build phase.
 # Preserve the embedded helper's own inheritance signature (no --deep signing).
-codesign --force --sign - --entitlements macos/Runner/Release.entitlements "$app_bundle"
+codesign --force --sign - --preserve-metadata=entitlements "$app_bundle"
 ruby tools/verify_macos_release_entitlements.rb "$app_bundle"
 printf '%s\n' "$app_bundle"
