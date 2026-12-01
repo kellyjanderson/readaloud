@@ -14,6 +14,24 @@ Future<void> stageVerifiedRadocFlac({
   required int frameCount,
   required Future<void> Function() checkpoint,
   required Future<void> Function(String stage, int completed) onProgress,
+}) => stageVerifiedGeneratedFlac(
+  source: source,
+  destination: destination,
+  frameCount: frameCount,
+  sampleRate: 24000,
+  checkpoint: checkpoint,
+  onProgress: onProgress,
+);
+
+/// The generated cache carries the engine's native rate. Book and standalone
+/// callers keep their separately admitted `stageVerifiedRadocFlac` profile.
+Future<void> stageVerifiedGeneratedFlac({
+  required File source,
+  required File destination,
+  required int frameCount,
+  required int sampleRate,
+  required Future<void> Function() checkpoint,
+  required Future<void> Function(String stage, int completed) onProgress,
 }) async {
   if (!RadocFlacDecoder.isSupported) {
     throw const FormatException('FLAC writing requires macOS arm64.');
@@ -23,7 +41,6 @@ Future<void> stageVerifiedRadocFlac({
       'FLAC writing requires at least 192 frames. Select WAV for this asset.',
     );
   }
-  const sampleRate = 24000;
   const bytesPerFrame = 2;
   const blockFrames = RadocFlacDecoder.readCapacityFrames;
   // AudioToolbox cannot finalize a stream with no full packet. A shorter
@@ -42,8 +59,8 @@ Future<void> stageVerifiedRadocFlac({
     await checkpoint();
     if (await input.length() != header.length + pcmBytes ||
         !_sameBytes(await input.read(header.length), header)) {
-      throw const FormatException(
-        'FLAC staging requires a canonical mono 24 kHz PCM16 WAV '
+      throw FormatException(
+        'FLAC staging requires a canonical mono $sampleRate Hz PCM16 WAV '
         'with the declared frame count.',
       );
     }
