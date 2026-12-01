@@ -24,6 +24,7 @@ class DocumentPreparationSupervisor {
     PdfTextExtractor? pdfTextExtractor,
     this.testImporter,
     this.repository,
+    this.resumeInterruptedFiles = false,
     this.workerEntryPoint = documentPreparationWorker,
   }) : _pdfTextExtractor =
            pdfTextExtractor ??
@@ -31,6 +32,7 @@ class DocumentPreparationSupervisor {
 
   final Duration timeout;
   final ReaderDocumentRepository? repository;
+  final bool resumeInterruptedFiles;
   final PdfTextExtractor _pdfTextExtractor;
 
   /// Compatibility seam for controllable importer tests; never sent to workers.
@@ -137,6 +139,8 @@ class DocumentPreparationSupervisor {
     var timer = Timer(timeout, () => job.cancel(timedOut: true));
     StreamIterator<PdfTextExtractionPage>? pdfPages;
     ReaderDocumentCheckpoint? checkpoint;
+    Future<void>? checkpointCommit;
+    PreparedCheckpointResume? resume;
     _AcquisitionProof? acquisitionProof;
     try {
       var request = job.request;
@@ -218,6 +222,57 @@ class DocumentPreparationSupervisor {
           sourceKey: job.cacheKey!,
           request: request,
         );
+        job.cancelCheckpoint = checkpoint.cancel;
+        if (job.result.isCompleted) return;
+        if (resumeInterruptedFiles &&
+            pathRevision &&
+            _isSupportedRangeFormat(request.fileName) &&
+            cache != null &&
+            !cache.isComplete) {
+          resume = await checkpoint.restorePrefix(
+            cache,
+            onVerified: (count) {
+              if (job.result.isCompleted) return;
+              timer.cancel();
+              timer = Timer(timeout, () => job.cancel(timedOut: true));
+              job.report(
+                PreparationProgress(
+                  stage: PreparationStage.persistence,
+                  state: PreparationWorkState.working,
+                  completed: count,
+                  unit: 'verified ranges',
+                  scope: 'checkpoint verification',
+                ),
+              );
+            },
+          );
+          if (job.result.isCompleted) return;
+          if (resume != null) {
+            final restored = await repository!.open(
+              sourceKey: job.cacheKey!,
+              sourceRevision: request.effectiveSourceRevision,
+            );
+            if (job.result.isCompleted) return;
+            if (restored == null || restored.path != checkpoint.path) {
+              throw StateError('Verified checkpoint prefix was superseded');
+            }
+            for (var i = 1; i <= resume.rangeCount; i++) {
+              final publication = await restored.readCanonicalPublication(
+                i,
+                request: request,
+                isCurrent: () => !job.result.isCompleted,
+              );
+              if (job.result.isCompleted) return;
+              timer.cancel();
+              await Future.any<void>([
+                Future<void>.sync(() => job.onPublication!(publication)),
+                job.result.future.then<void>((_) {}),
+              ]);
+              if (job.result.isCompleted) return;
+              timer = Timer(timeout, () => job.cancel(timedOut: true));
+            }
+          }
+        }
       }
       if (job.acquireSource != null) await job.acquireSource!();
       if (pathRevision) await validatePath();
@@ -296,7 +351,7 @@ class DocumentPreparationSupervisor {
       job.port = port;
       final response = Completer<Object?>();
       final exited = Completer<void>();
-      var sequence = 0;
+      var sequence = resume?.rangeCount ?? 0;
       var discoverySequence = 0;
       SendPort? credit;
       final subscription = port.listen((message) {
@@ -355,7 +410,13 @@ class DocumentPreparationSupervisor {
           // work by completing its callback; stale callbacks cannot grant credit.
           Future<void>.sync(() async {
             if (checkpoint != null) {
-              await checkpoint.commit(message);
+              final write = checkpoint.commit(message);
+              checkpointCommit = write;
+              try {
+                await write;
+              } finally {
+                if (identical(checkpointCommit, write)) checkpointCommit = null;
+              }
               if (job.result.isCompleted) return;
               job.report(
                 PreparationProgress(
@@ -398,6 +459,7 @@ class DocumentPreparationSupervisor {
             port.sendPort,
             incremental: job.onPublication != null,
             nativePdf: progressivePdf,
+            resume: resume,
           ),
           onError: port.sendPort,
           onExit: port.sendPort,
@@ -493,6 +555,11 @@ class DocumentPreparationSupervisor {
       timer.cancel();
       checkpoint?.cancel();
       try {
+        await checkpointCommit;
+      } catch (_) {
+        // The owning publication already handles a write failure.
+      }
+      try {
         await pdfPages?.cancel();
       } catch (error) {
         _lastDrainError = error;
@@ -537,6 +604,7 @@ class _PreparationJob {
   Isolate? isolate;
   ReceivePort? port;
   void Function()? abort;
+  void Function()? cancelCheckpoint;
 
   void report(PreparationProgress progress) {
     if (result.isCompleted) return;
@@ -561,6 +629,7 @@ class _PreparationJob {
   }
 
   void cancel({bool timedOut = false}) {
+    cancelCheckpoint?.call();
     finish(
       timedOut
           ? DocumentPreparationOutcome.timedOut
@@ -577,9 +646,11 @@ class DocumentPreparationWorkerInput {
     this.reply, {
     this.incremental = false,
     this.nativePdf = false,
+    this.resume,
   });
   final bool incremental;
   final bool nativePdf;
+  final PreparedCheckpointResume? resume;
   final DocumentPreparationRequest request;
   final PdfTextExtractionResult? pdf;
   final SendPort reply;
@@ -730,9 +801,10 @@ Future<void> _publishTextRanges(
   var sourceStart = 0;
   var wordStart = 0;
   var segmentStart = 0;
-  ReaderDocument? last;
+  final resume = input.resume;
+  ReaderDocument? last = resume?.lastDocument;
   DocumentImportUnit? previous;
-  String? firstDocumentId;
+  String? firstDocumentId = resume?.firstDocumentId;
   final acquisition = _AcquisitionHasher(request);
   var effectiveInput = input;
   String? completeSourceFingerprint;
@@ -782,6 +854,22 @@ Future<void> _publishTextRanges(
     )) {
       final unit = context.unit;
       final text = unit.text;
+      if (resume != null && sequence < resume.rangeCount) {
+        sequence++;
+        sourceStart += text.length;
+        previous = unit;
+        if (sequence == resume.rangeCount) {
+          if (sourceStart != resume.position.$1 ||
+              unit.locator != resume.lastLocator) {
+            throw const FormatException(
+              'Source does not match checkpoint prefix',
+            );
+          }
+          wordStart = resume.position.$2;
+          segmentStart = resume.position.$3;
+        }
+        continue;
+      }
       final document = importer.importTextFragment(
         text: text,
         title:
@@ -837,6 +925,9 @@ Future<void> _publishTextRanges(
       firstDocumentId ??= document.displayDocument.documentId;
       last = publication.fragment;
       previous = unit;
+    }
+    if (resume != null && sequence < resume.rangeCount) {
+      throw const FormatException('Source ends before checkpoint prefix');
     }
     if (last == null) {
       throw StateError('No readable text was found in the source.');

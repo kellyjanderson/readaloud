@@ -2305,6 +2305,103 @@ void main() {
     },
   );
 
+  for (final failure in ['cancel', 'disk', 'coverage']) {
+    test(
+      'offline conversion preserves output on $failure and can retry',
+      () async {
+        final owner = _WholeSourceExportEngine();
+        final work = await temp.createTemp('offline-');
+        final c = await fishController(
+          owner,
+          preparationSupervisor: DocumentPreparationSupervisor(
+            repository: ReaderDocumentRepository('${work.path}/prepared'),
+            resumeInterruptedFiles: true,
+          ),
+          renderedSceneRepository: RenderedSceneRepository(
+            Directory('${work.path}/scenes'),
+          ),
+          deferInitialSynthesis: false,
+        );
+        final text = List.generate(
+          36,
+          (i) => 'Line $i. Ada stayed near the garden.',
+        ).join('\n\n');
+        final source = await File(
+          '${temp.path}/source.txt',
+        ).writeAsString(text);
+        final output = File('${temp.path}/complete.radoc');
+        final obstruction = Directory(output.path);
+        final marker = File('${obstruction.path}/marker');
+        if (failure == 'disk') {
+          await obstruction.create();
+          await marker.writeAsString('previous output');
+        } else {
+          await output.writeAsString('previous output');
+        }
+        final cancel = Completer<void>();
+        var reachedPublication = false;
+        owner.omitOpeningScene = failure == 'coverage';
+        Future<File> convert(
+          Future<void> cancelled,
+          void Function(String) report,
+        ) => c.convertOfflineBook(
+          input: source,
+          output: output,
+          workDirectory: work,
+          cancelled: cancelled,
+          report: report,
+        );
+        await expectLater(
+          convert(cancel.future, (message) {
+            if (!message.startsWith('Publishing publication.')) return;
+            reachedPublication = true;
+            if (failure == 'cancel') cancel.complete();
+          }),
+          throwsA(anything),
+        );
+        expect(reachedPublication, failure != 'coverage');
+        expect(await source.readAsString(), text);
+        if (failure == 'disk') {
+          expect(await marker.readAsString(), 'previous output');
+          await obstruction.delete(recursive: true);
+        } else {
+          expect(await output.readAsString(), 'previous output');
+        }
+        expect(
+          await temp.list().any((e) => e.path.contains('.radoc-stage-')),
+          isFalse,
+        );
+
+        owner.omitOpeningScene = false;
+        final retry = Completer<void>();
+        final progress = <String>[];
+        final published = await convert(retry.future, progress.add);
+        retry.complete();
+        if (!cancel.isCompleted) cancel.complete();
+        expect(progress, contains('Text ranges 1. Reused 1.'));
+        expect(
+          progress.any((line) => line.startsWith('Analysis members ')),
+          isTrue,
+        );
+        expect(
+          owner.synthesisRequests,
+          isEmpty,
+          reason: 'The command never plays audio.',
+        );
+        final package = RadocAudioPackage();
+        try {
+          final book = await package.open(published);
+          expect(book.manifest.preparationComplete, isTrue);
+          expect(book.manifest.renderingComplete, isTrue);
+          expect(book.manifest.analysisMembers, isEmpty);
+          expect(book.manifest.totalWords, c.preparedWordCount);
+        } finally {
+          await package.dispose();
+        }
+      },
+    );
+  }
+
   test(
     'whole-source export from a later range keeps complete canonical coordinates',
     () async {
@@ -3459,6 +3556,7 @@ class _WholeSourceExportEngine extends _ScopedOfflineEngine {
   final held = Completer<void>();
   final release = Completer<void>();
   bool holdAfterFirst = false;
+  bool omitOpeningScene = false;
   @override
   Future<void> speak(TtsSpeakRequest request) async {
     synthesisRequests.add(request);
@@ -3494,7 +3592,9 @@ class _WholeSourceExportEngine extends _ScopedOfflineEngine {
               sessionId: request.sessionId,
               normalizationVersion: request.normalizationVersion,
               chunkPlan: ChunkPlan(planId: plan.planId, chunks: [chunk]),
-              onRenderedScene: request.onRenderedScene,
+              onRenderedScene: omitOpeningScene && chunk.startWordIndex == 0
+                  ? null
+                  : request.onRenderedScene,
               assignmentRevision: request.assignmentRevision,
               sourceWordOffset: request.sourceWordOffset,
               cancelled: cancellation.future,

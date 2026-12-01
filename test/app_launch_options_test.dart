@@ -32,6 +32,37 @@ void main() {
       expect(result.options.validationError, isNull);
     });
 
+    test(
+      'explicit book conversion implies headless and keeps a radoc output',
+      () {
+        final result = parseAppLaunchOptions([
+          '--convert-book',
+          '--output',
+          'book.radoc',
+          'source.epub',
+        ]);
+        expect(result.options.headless, isTrue);
+        expect(result.options.convertBook, isTrue);
+        expect(result.options.outputPath, 'book.radoc');
+        expect(result.options.validationError, isNull);
+        expect(
+          parseAppLaunchOptions([
+            '--headless',
+            'sample.txt',
+          ]).options.convertBook,
+          isFalse,
+        );
+        expect(
+          parseAppLaunchOptions([
+            '--convert-book',
+            '--probe-text',
+            'Hello.',
+          ]).options.validationError,
+          'Use --convert-book without probe options.',
+        );
+      },
+    );
+
     test('rejects single output path for multiple files', () {
       final result = parseAppLaunchOptions(<String>[
         '--headless',
@@ -73,10 +104,10 @@ void main() {
       ]);
 
       expect(result.options.headless, isTrue);
-      expect(
-        result.options.probeTexts,
-        <String>['for the road.', "John's hand."],
-      );
+      expect(result.options.probeTexts, <String>[
+        'for the road.',
+        "John's hand.",
+      ]);
       expect(result.options.probeFile, isNull);
       expect(result.options.validationError, isNull);
     });
