@@ -6,6 +6,7 @@ require 'fileutils'
 require 'open3'
 require 'timeout'
 require_relative 'run_native_baseline'
+require_relative 'qa_desktop'
 
 module P2NativeProbe
   def self.wav(path, ffmpeg)
@@ -132,17 +133,19 @@ if $PROGRAM_NAME == __FILE__
   abort 'Output already exists' if File.exist?(output)
   abort 'App executable missing' unless File.executable?(app)
   plist = File.expand_path('../Info.plist', File.dirname(app))
-  bundle, status = Open3.capture2('/usr/libexec/PlistBuddy', '-c', 'Print CFBundleIdentifier', plist)
-  abort 'Requires isolated com.kellyjanderson.readAloud.p2 bundle' unless status.success? && bundle.strip == 'com.kellyjanderson.readAloud.p2'
+  bundle_id, status = Open3.capture2('/usr/libexec/PlistBuddy', '-c', 'Print CFBundleIdentifier', plist)
+  abort 'Requires isolated com.kellyjanderson.readAloud.p2 bundle' unless status.success? && bundle_id.strip == 'com.kellyjanderson.readAloud.p2'
+  bundle = File.expand_path('../..', File.dirname(app))
+  environment = QADesktop.process_environment(bundle).merge('READALOUD_ORT_RESOURCE_TRACE' => '1')
   root = File.expand_path('..', __dir__)
   bundled = File.expand_path('../Frameworks/App.framework/Resources/flutter_assets/assets/kokoro', File.dirname(app))
   snapshots = {source: NativeBaselineAssets.snapshot(File.join(root, 'assets/kokoro')), bundled: NativeBaselineAssets.snapshot(bundled)}
   FileUtils.mkdir_p(output)
-  metadata = {contexts: contexts, app: app, bundle_id: bundle.strip, git_head: Open3.capture2('git', '-C', root, 'rev-parse', 'HEAD').first.strip, asset_snapshots: snapshots, executable_sha256: Digest::SHA256.file(app).hexdigest}
+  metadata = {contexts: contexts, app: app, bundle_id: bundle_id.strip, git_head: Open3.capture2('git', '-C', root, 'rev-parse', 'HEAD').first.strip, asset_snapshots: snapshots, executable_sha256: Digest::SHA256.file(app).hexdigest}
   pid = nil
   begin
     File.open(File.join(output, 'native.log'), 'w') do |log|
-      pid = Process.spawn({'READALOUD_ORT_RESOURCE_TRACE' => '1'}, app, File.join(output, 'probe'), contexts.to_s, out: log, err: log, chdir: root)
+      pid = Process.spawn(environment, app, File.join(output, 'probe'), contexts.to_s, out: log, err: log, chdir: root)
       started = Process.clock_gettime(Process::CLOCK_MONOTONIC)
       File.open(File.join(output, 'memory.csv'), 'w') do |memory|
         memory.puts 'elapsed_seconds,rss_kib'

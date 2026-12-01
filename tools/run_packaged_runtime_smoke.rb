@@ -4,12 +4,14 @@ require 'json'
 require 'fileutils'
 require 'timeout'
 require 'rbconfig'
+require_relative 'qa_desktop'
 abort 'Usage: run_packaged_runtime_smoke.rb APP_BUNDLE NEW_OUTPUT_DIRECTORY booknlp|runtime-cancel [RUNTIME_ID]' unless [3, 4].include?(ARGV.size)
 bundle, output = ARGV.take(2).map { |p| File.expand_path(p) }
 mode, runtime = ARGV.drop(2)
 abort 'Unknown native scenario' unless (mode == 'booknlp' && runtime.nil?) || (mode == 'runtime-cancel' && %w[mlx modernbooknlp].include?(runtime))
 abort 'Output exists' if File.exist?(output)
 abort 'Signing preflight failed' unless system(RbConfig.ruby, File.join(__dir__, 'verify_macos_release_entitlements.rb'), bundle)
+environment = QADesktop.process_environment(bundle)
 FileUtils.mkdir_p(output)
 receipt = File.join(output, 'receipt.json')
 args = [mode, runtime, receipt].compact
@@ -19,7 +21,7 @@ status = nil
 error = nil
 begin
   File.open(File.join(output, 'app.log'), 'w') do |log|
-    pid = Process.spawn(File.join(bundle, 'Contents/MacOS/read_aloud'), *args, out: log, err: log, pgroup: true)
+    pid = Process.spawn(environment, File.join(bundle, 'Contents/MacOS/read_aloud'), *args, out: log, err: log, pgroup: true)
     File.write(File.join(output, 'pid'), pid.to_s)
     Timeout.timeout(600) do
       until File.file?(receipt)

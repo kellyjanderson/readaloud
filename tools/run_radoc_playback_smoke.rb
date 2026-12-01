@@ -6,6 +6,7 @@ require 'fileutils'
 require 'rbconfig'
 require 'time'
 require 'timeout'
+require_relative 'qa_desktop'
 
 abort 'Usage: run_radoc_playback_smoke.rb APP_EXECUTABLE BOOK NEW_OUTPUT_DIRECTORY [CAPTURE_EXECUTABLE]' unless [3, 4].include?(ARGV.length)
 app, book, output, capture = ARGV.map { |path| File.expand_path(path) }
@@ -15,6 +16,7 @@ abort 'Output already exists' if File.exist?(output)
 bundle = File.expand_path('../..', File.dirname(app))
 abort 'Expected an app bundle executable' unless bundle.end_with?('.app')
 abort 'Release signing/entitlement preflight failed' unless system(RbConfig.ruby, File.join(__dir__, 'verify_macos_release_entitlements.rb'), bundle)
+desktop_environment = QADesktop.process_environment(bundle)
 FileUtils.mkdir_p(output)
 copied_book = File.join(output, 'copied-input.radoc')
 FileUtils.cp(book, copied_book)
@@ -43,7 +45,8 @@ File.open(File.join(output, 'app.log'), 'w') do |log|
     runner_receipt[:launchUtc] = launched_at.utc.iso8601(6)
     launch_micros = (launched_at.to_r * 1_000_000).to_i
     runner_receipt[:launchMonotonicRawNanos] = Process.clock_gettime(Process::CLOCK_MONOTONIC_RAW, :nanosecond)
-    pid = Process.spawn({'READALOUD_SMOKE_LAUNCH_UNIX_MICROS' => launch_micros.to_s}, app, copied_book, receipt, startup_book, out: log, err: log, pgroup: true)
+    environment = desktop_environment.merge('READALOUD_SMOKE_LAUNCH_UNIX_MICROS' => launch_micros.to_s)
+    pid = Process.spawn(environment, app, copied_book, receipt, startup_book, out: log, err: log, pgroup: true)
     runner_receipt[:pid] = pid
     if capture
       capture_log = File.open(File.join(output, 'capture.log'), 'w')

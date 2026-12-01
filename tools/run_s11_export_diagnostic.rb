@@ -8,6 +8,7 @@ require 'json'
 require 'open3'
 require 'rbconfig'
 require 'timeout'
+require_relative 'qa_desktop'
 
 abort 'Usage: APP_BUNDLE OLD_SOURCE_OR_DASH SOURCE NEW_OUTPUT SOURCE_COMMIT' unless ARGV.length == 5
 bundle, old_source, source, output, commit = ARGV
@@ -29,6 +30,7 @@ rows = lambda do
   end
 end
 abort 'Target app already running' if rows.call.any? { |_, _, command| command == app }
+open_command = QADesktop.background_open_command(bundle)
 FileUtils.mkdir_p(output)
 metadata = {schema: 'readaloud-s11-export-diagnostic-runner-v1', diagnostic_only: true,
             app: app, bundle_id: identifier.strip, source_commit: commit,
@@ -58,7 +60,7 @@ end
 begin
   log = File.join(output, 'native.log')
   File.write(log, '')
-  opener = Process.spawn('/usr/bin/open', '-W', '-n', '-a', bundle,
+  opener = Process.spawn(*open_command, '-W',
                          '--stdout', log, '--stderr', log,
                          '--env', 'HF_HUB_OFFLINE=1',
                          '--env', 'READALOUD_TTS_ENGINE=fish_drama3_8bit',

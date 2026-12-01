@@ -9,6 +9,7 @@ require 'fileutils'
 require 'rbconfig'
 require 'timeout'
 require 'time'
+require_relative 'qa_desktop'
 
 abort 'Usage: run_radoc_first_load_smoke.rb APP_BUNDLE FISH_ENGINE INPUT_DOCUMENT NEW_OUTPUT CAPTURE [load-after-startup|first-load|packet-cancel]' unless [5, 6].include?(ARGV.length)
 bundle, engine, book, output, capture, mode = ARGV
@@ -38,6 +39,7 @@ abort 'Use at least 80 words for multiple packets' unless expected_words >= 80
 abort 'Invalid signature' unless system(RbConfig.ruby, File.join(__dir__, 'verify_macos_release_entitlements.rb'), bundle)
 matching = -> { IO.popen(['/usr/bin/pgrep', '-f', '^' + Regexp.escape(app) + '( |$)'], &:read).split.map(&:to_i) }
 abort 'Target app already running' unless matching.call.empty?
+open_command = QADesktop.background_open_command(bundle)
 FileUtils.mkdir_p(output)
 copied = File.join(output, 'copied-input' + File.extname(book))
 FileUtils.cp(book, copied)
@@ -45,7 +47,7 @@ File.write(File.join(output, 'fixture.json'), JSON.pretty_generate({sourcePath: 
 receipt = File.join(output, 'receipt.json')
 app_log = File.join(output, 'app.log')
 File.write(app_log, '')
-result = {passed: false, mode: mode, launchMethod: 'LaunchServices open -W -n', deadlineSeconds: 300, normalQuit: false, forcedCleanup: false, captureIntroducedPlayGate: false}
+result = {passed: false, mode: mode, launchMethod: 'LaunchServices open -g -W -n', deadlineSeconds: 300, normalQuit: false, forcedCleanup: false, captureIntroducedPlayGate: false}
 errors = []
 if physical_head == '1'
   result[:physicalHeadIndexDiagnostic] = true
@@ -83,7 +85,7 @@ begin
   result[:launchUtc] = launched.utc.iso8601(6)
   micros = (launched.to_r * 1_000_000).to_i
   result[:launchMonotonicRawNanos] = Process.clock_gettime(Process::CLOCK_MONOTONIC_RAW, :nanosecond)
-  opener = Process.spawn('/usr/bin/open', '-W', '-n', '-a', bundle, '--stdout', app_log, '--stderr', app_log, '--env', "READALOUD_SMOKE_LAUNCH_UNIX_MICROS=#{micros}", '--env', "READALOUD_FIRST_LOAD_EXPECTED_WORDS=#{expected_words}", *%w[READALOUD_MLX_TTS_MODEL_PATH READALOUD_MLX_PYTHON READALOUD_SMOKE_QUANTIZATION_BITS READALOUD_DISABLE_SPEECH_ACTIVITY READALOUD_MAPPED_MODEL_LOAD READALOUD_SERIAL_MODEL_LOAD READALOUD_CANCEL_INPUT_MODE READALOUD_S7_INFERENCE_POLICY READALOUD_QUEUE_PHYSICAL_HEAD_INDEX].filter_map { |key| ['--env', "#{key}=#{ENV[key]}"] if ENV[key] }.flatten, *(managed_model ? ['--env', 'HF_HUB_OFFLINE=1', '--env', 'READALOUD_MLX_TTS_MODEL_PATH='] : []), '--args', mode, engine, copied, receipt, pgroup: true)
+  opener = Process.spawn(*open_command, '-W', '--stdout', app_log, '--stderr', app_log, '--env', "READALOUD_SMOKE_LAUNCH_UNIX_MICROS=#{micros}", '--env', "READALOUD_FIRST_LOAD_EXPECTED_WORDS=#{expected_words}", *%w[READALOUD_MLX_TTS_MODEL_PATH READALOUD_MLX_PYTHON READALOUD_SMOKE_QUANTIZATION_BITS READALOUD_DISABLE_SPEECH_ACTIVITY READALOUD_MAPPED_MODEL_LOAD READALOUD_SERIAL_MODEL_LOAD READALOUD_CANCEL_INPUT_MODE READALOUD_S7_INFERENCE_POLICY READALOUD_QUEUE_PHYSICAL_HEAD_INDEX].filter_map { |key| ['--env', "#{key}=#{ENV[key]}"] if ENV[key] }.flatten, *(managed_model ? ['--env', 'HF_HUB_OFFLINE=1', '--env', 'READALOUD_MLX_TTS_MODEL_PATH='] : []), '--args', mode, engine, copied, receipt, pgroup: true)
   result[:launcherPid] = opener
   discovery_end = clock.call + 15
   loop do

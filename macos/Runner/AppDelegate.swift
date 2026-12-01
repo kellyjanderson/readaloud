@@ -4,6 +4,16 @@ import Darwin
 
 @main
 class AppDelegate: FlutterAppDelegate {
+  static func main() {
+    QADesktop.assignBeforeLaunch()
+    if QADesktop.spaceID != nil,
+       ProcessInfo.processInfo.environment["READALOUD_QA_BACKGROUND_ONLY"] == "1",
+       !NSApplication.shared.setActivationPolicy(.prohibited) {
+      QADesktop.fail("Could not disable activation for the automated test process.")
+    }
+    _ = NSApplicationMain(CommandLine.argc, CommandLine.unsafeArgv)
+  }
+
   private let documentAccessChannelName = "read_aloud/document_access"
   private let mlxLifecycleChannelName = "read_aloud/mlx_tts_lifecycle"
   private var activeSecurityScopedURLs: [String: URL] = [:]

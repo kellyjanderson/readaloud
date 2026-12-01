@@ -5,6 +5,13 @@ Status: Bounded P4 automated native cases accepted; active-export input, listeni
 
 ## Implemented structure and limitations
 
+On macOS the vendored just_audio player accepts a process-scoped
+`READALOUD_QA_OUTPUT_DEVICE_UID` for virtual-output tests. It validates the
+device at load and Play and binds the empty AVQueuePlayer before inserting media.
+A missing device returns `qa_output_unavailable`. Ordinary launches use the
+system-selected output. The [BlackHole QA runner](../../tools/README.md#quiet-macos-qa-with-blackhole-16ch)
+records the virtual device independently of the player. The launcher also passes the per-user QA desktop UUID. Before AppKit startup the native QA path resolves the current Space ID and assigns its own process to that desktop. The main window verifies its exclusive membership while transparent. These checks use version-dependent WindowServer functions and abort a QA launch if unavailable.
+
 The controller captures an immutable planning context and asks a resident pure Dart planning worker for an initial three-chunk window. The worker retains the prepared document, cast routes, offsets and routing indexes once per context identity. Refill requests carry scalar epoch/sequence/cursor/window size, and the engine keeps only the current planning window. Realization covers every segment in the returned window. Main-isolate state changes require current document and binding intent; no native handles enter the graph.
 
 Text-only `TtsSpeakRequest` compatibility retains its legacy token metadata preparation, then admits only a three-chunk startup prefix. Its remaining prepared metadata feeds a separate count/time-gated producer rather than synchronously filling the entire native pipeline before first audio. The engine owns both startup drivers and refill/tail futures; pause and stop invalidate identities, wake credit waiters, cancel pure workers and await producer drain. Shutdown cancels export and stops playback before closing runtime owners. The native probe separately checks a text-only request larger than pipeline capacity, position advancement and cancellation with no remaining producer.

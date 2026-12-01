@@ -153,7 +153,8 @@ store whose provider factory deliberately fails if called. It uses the same
 `residentNlpTest` sandbox as the resident probe and a unique run directory. Build
 with the repository Flutter toolchain/configuration first, then
 `sh tools/build_macos_release.sh tools/modernbooknlp_persistence_smoke.dart`, copy and
-sign with the isolated bundle ID as above, and pass a fresh receipt path. Always
+sign with the isolated bundle ID as above. Run
+`ruby tools/qa_desktop.rb APP_EXECUTABLE RECEIPT_JSON` with a fresh receipt path. Always
 Quit that exact app and verify its process and recorded children exit. Speech is
 silent in this probe; passing it is not attribution-quality or audible acceptance.
 

@@ -7,11 +7,17 @@ require 'fileutils'
 require 'rbconfig'
 require 'timeout'
 require 'time'
+require_relative 'open_blackhole_qa'
 
-abort 'Usage: run_radoc_launch_services_smoke.rb APP_BUNDLE BOOK NEW_OUTPUT CAPTURE' unless ARGV.length == 4
+blackhole = ARGV.first == '--blackhole'
+ARGV.shift if blackhole
+usage = 'Usage: run_radoc_launch_services_smoke.rb APP_BUNDLE BOOK NEW_OUTPUT CAPTURE | --blackhole APP_BUNDLE BOOK NEW_OUTPUT'
+abort usage unless ARGV.length == (blackhole ? 3 : 4)
 bundle, book, output, capture = ARGV.map { |p| File.expand_path(p) }
 app = File.join(bundle, 'Contents/MacOS/read_aloud')
-abort 'Missing input or existing output' unless File.executable?(app) && File.file?(book) && File.executable?(capture) && !File.exist?(output)
+abort 'Missing input or existing output' unless File.executable?(app) && File.file?(book) && !File.exist?(output)
+abort 'Capture executable missing' if !blackhole && !File.executable?(capture)
+open_command = blackhole ? BlackHoleQA.launch_command(bundle) : QADesktop.background_open_command(bundle)
 abort 'Invalid signature' unless system(RbConfig.ruby, File.join(__dir__, 'verify_macos_release_entitlements.rb'), bundle)
 matching = -> { IO.popen(['/usr/bin/pgrep', '-f', '^' + Regexp.escape(app) + '( |$)'], &:read).split.map(&:to_i) }
 abort 'Target app already running' unless matching.call.empty?
@@ -24,7 +30,7 @@ File.write(File.join(output, 'fixture.json'), JSON.pretty_generate({sourcePath: 
 receipt = File.join(output, 'receipt.json')
 app_log = File.join(output, 'app.log')
 File.write(app_log, '')
-result = {passed: false, launchMethod: 'LaunchServices open -W -n', deadlineSeconds: 120, normalQuit: false, forcedCleanup: false, captureIntroducedPlayGate: false}
+result = {passed: false, launchMethod: 'LaunchServices open -g -W -n', deadlineSeconds: 120, normalQuit: false, forcedCleanup: false, captureIntroducedPlayGate: false}
 physical_head = ENV['READALOUD_QUEUE_PHYSICAL_HEAD_INDEX']
 abort 'Invalid physical-head QA flag' unless physical_head.nil? || %w[0 1].include?(physical_head)
 errors = []
@@ -55,11 +61,24 @@ open_status = nil
 stop = File.join(output, 'capture.stop')
 deadline = clock.call + 120
 begin
+  if blackhole
+    result[:outputDeviceUID] = BlackHoleQA::UID
+    result[:captureChannels] = [1, 2, 3]
+    cap_log = File.open(File.join(output, 'capture.log'), 'w')
+    cap_input, cap_control = IO.pipe
+    # AVPlayer maps mono speech to the center channel of BlackHole 16ch.
+    mix = 'pan=stereo|c0=c0+0.70710678*c2|c1=c1+0.70710678*c2'
+    cap = Process.spawn('ffmpeg', '-hide_banner', '-nostats', '-loglevel', 'info', '-xerror', '-n',
+                        '-f', 'avfoundation', '-i', ":#{BlackHoleQA::NAME}",
+                        '-af', "#{mix},astats=measure_perchannel=none:measure_overall=Peak_level", '-c:a', 'pcm_f32le',
+                        File.join(output, 'capture.wav'), in: cap_input, out: cap_log, err: cap_log)
+    cap_input.close
+  end
   launched = Time.now
   result[:launchUtc] = launched.utc.iso8601(6)
   micros = (launched.to_r * 1_000_000).to_i
   result[:launchMonotonicRawNanos] = Process.clock_gettime(Process::CLOCK_MONOTONIC_RAW, :nanosecond)
-  opener = Process.spawn('/usr/bin/open', '-W', '-n', '-a', bundle, '--stdout', app_log, '--stderr', app_log, '--env', "READALOUD_SMOKE_LAUNCH_UNIX_MICROS=#{micros}", *(physical_head ? ['--env', "READALOUD_QUEUE_PHYSICAL_HEAD_INDEX=#{physical_head}"] : []), '--args', copied, receipt, startup_book, pgroup: true)
+  opener = Process.spawn(*open_command, '-W', '--stdout', app_log, '--stderr', app_log, '--env', "READALOUD_SMOKE_LAUNCH_UNIX_MICROS=#{micros}", *(physical_head ? ['--env', "READALOUD_QUEUE_PHYSICAL_HEAD_INDEX=#{physical_head}"] : []), '--args', copied, receipt, startup_book, pgroup: true)
   result[:launcherPid] = opener
   discovery_end = clock.call + 15
   loop do
@@ -81,13 +100,19 @@ begin
   result[:pid] = pid
   awake_pid = Process.spawn('/usr/bin/caffeinate', '-d', '-w', pid.to_s)
   result[:awakeGuardPid] = awake_pid
-  cap_log = File.open(File.join(output, 'capture.log'), 'w')
-  cap = Process.spawn(capture, pid.to_s, File.join(output, 'capture.wav'), '110', stop, out: cap_log, err: cap_log)
+  unless blackhole
+    cap_log = File.open(File.join(output, 'capture.log'), 'w')
+    cap = Process.spawn(capture, pid.to_s, File.join(output, 'capture.wav'), '110', stop, out: cap_log, err: cap_log)
+  end
   result[:capturePid] = cap
   puts "RADOC_LAUNCH_SERVICES_STARTED pid=#{pid} output=#{output}"
   STDOUT.flush
   next_inventory = 0
   until File.file?(receipt)
+    if blackhole && Process.waitpid(cap, Process::WNOHANG)
+      cap = nil
+      raise 'BlackHole recorder exited early. See capture.log.'
+    end
     raise 'App exited before receipt' unless alive.call(pid)
     raise 'Native smoke deadline' if clock.call > deadline - 20
     if clock.call >= next_inventory
@@ -111,18 +136,32 @@ rescue => error
   errors << error.message
 ensure
   if cap
-    FileUtils.touch(stop)
+    if blackhole
+      begin
+        cap_control.puts 'q'
+      rescue Errno::EPIPE
+        errors << 'BlackHole recorder stopped before the end of the test'
+      end
+    else
+      FileUtils.touch(stop)
+    end
     begin
       _, status = Timeout.timeout(10) { Process.wait2(cap) }
       result[:captureExitStatus] = status.exitstatus
       errors << 'Capture failed' unless status.success?
+      if blackhole && status.success?
+        level = File.read(cap_log.path)[/Peak level dB:\s*(-?[\d.]+)/, 1]
+        result[:capturePeakDbFS] = Float(level) if level
+        errors << 'BlackHole front and center channels contained no measurable signal' unless level
+      end
     rescue Timeout::Error
       stop_child.call(cap)
       errors << 'Capture required forced cleanup'
-    ensure
-      cap_log.close
     end
   end
+  cap_log&.close
+  cap_input&.close unless cap_input&.closed?
+  cap_control&.close
   if pid
     quit = Process.spawn('/usr/bin/osascript', '-e', "ignoring application responses\ntell application #{bundle.inspect} to quit\nend ignoring")
     begin

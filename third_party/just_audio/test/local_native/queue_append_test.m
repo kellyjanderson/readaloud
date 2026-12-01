@@ -512,6 +512,20 @@ static void finalEOFScenario(NSString *scenario) {
 int main(void) {
     @try {
     @autoreleasepool {
+        // A missing requested device must fail before decoding or starting a default-route player.
+        setenv("READALOUD_QA_OUTPUT_DEVICE_UID", "readaloud-test-missing-output", 1);
+        AudioPlayer *missingRoute = [[AudioPlayer alloc] init];
+        __block NSUInteger rejected = 0;
+        FlutterResult reject = ^(id response) {
+            NSCAssert([response isKindOfClass:FlutterError.class] &&
+                      [[(FlutterError *)response code] isEqual:@"qa_output_unavailable"],
+                      @"missing device silently fell back");
+            rejected++;
+        };
+        [missingRoute load:@{} initialPosition:kCMTimeZero initialIndex:@0 result:reject];
+        [missingRoute play:reject];
+        NSCAssert(rejected == 2 && !missingRoute.player, @"missing route admitted media");
+        unsetenv("READALOUD_QA_OUTPUT_DEVICE_UID");
         const char *scenario = getenv("READALOUD_FINAL_EOF_SCENARIO");
         if (scenario) { finalEOFScenario([NSString stringWithUTF8String:scenario]); return 0; }
         unsetenv("READALOUD_QUEUE_PHYSICAL_HEAD_INDEX");

@@ -373,7 +373,7 @@ audio duration using a supplied corpus; it writes audio and a JSON receipt.
 
 Document-processing diagnostics are independent of synthesis. Build
 `tools/document_preparation_smoke.dart`, clone into the isolated QA bundle, and
-invoke its executable with `SOURCE_TEXT RECEIPT_JSON`. It opens the real reader
+run `ruby tools/qa_desktop.rb APP_EXECUTABLE SOURCE_TEXT RECEIPT_JSON`. It opens the real reader
 UI, runs three document imports with an engine that cannot synthesize, records
 completion and main-isolate timer responsiveness, then closes the app. Its
 preparation timing starts at import, not application launch. The local source

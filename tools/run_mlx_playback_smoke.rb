@@ -5,6 +5,7 @@ require 'fileutils'
 require 'timeout'
 require 'digest'
 require 'rbconfig'
+require_relative 'qa_desktop'
 
 abort 'Usage: run_mlx_playback_smoke.rb APP_EXECUTABLE NEW_OUTPUT_DIRECTORY [ENGINE...]' if ARGV.length < 2
 app, output, *engines = ARGV
@@ -12,6 +13,7 @@ bundle = File.expand_path('../..', File.dirname(app))
 abort 'Release signing/entitlement preflight failed' unless system(RbConfig.ruby, File.join(__dir__, 'verify_macos_release_entitlements.rb'), bundle)
 engines = %w[voxtral_4b qwen3_tts_1_7b moss_tts_8b] if engines.empty?
 abort 'Output already exists' if File.exist?(output)
+environment = QADesktop.process_environment(bundle).merge('READALOUD_SMOKE_NORMAL_QUIT' => '1')
 FileUtils.mkdir_p(output)
 if ENV['READALOUD_SMOKE_DOCUMENT_PATH']
   source = ENV.fetch('READALOUD_SMOKE_DOCUMENT_PATH')
@@ -30,7 +32,7 @@ engines.each do |engine|
   receipt = File.join(output, "#{engine}.json")
   begin
     File.open(File.join(output, "#{engine}.log"), 'w') do |log|
-      pid = Process.spawn({'READALOUD_SMOKE_NORMAL_QUIT' => '1'}, app, engine, receipt, out: log, err: log, pgroup: true)
+      pid = Process.spawn(environment, app, engine, receipt, out: log, err: log, pgroup: true)
       status = Timeout.timeout(timeout_seconds) do
         loop do
           exited = Process.wait2(pid, Process::WNOHANG)

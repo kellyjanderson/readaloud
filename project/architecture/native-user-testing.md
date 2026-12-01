@@ -36,3 +36,7 @@ access stays available while the app is running so save/export cases do not
 require quitting before choosing their output location.
 
 The browser remains a manual fallback; it cannot reliably launch `.app` bundles. Its original results remain available. Native runner acceptance requires real launch with arguments/environment, visible input intake, ordinary Quit and process exit, as well as refusal and persistence checks. That evidence does not establish M3 support, startup limits, acoustic quality or distribution clearance.
+
+## Unattended macOS tests
+
+The native smoke and diagnostic runners pass the configured Mission Control desktop UUID before AppKit starts. Directly executed test processes also disable activation. The main QA window uses normal window level, stays outside full-screen tiles and remains transparent until WindowServer confirms its exclusive membership on that desktop. A background-only or BlackHole QA launch without a desktop UUID exits before opening a window. These checks apply to temporary signed test copies as well. The desktop assignment uses private WindowServer APIs and is verified on the host macOS version. [QA launcher and setup](../../tools/README.md#dedicated-desktop-for-macos-qa)
