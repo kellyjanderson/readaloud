@@ -1073,6 +1073,139 @@ void main() {
   );
 
   test(
+    'a failed manifest write retains the previous cursor and permits retry',
+    () async {
+      final q = request(1);
+      final writer = await repository.begin(sourceKey: 'book', request: q);
+      final opening = publication(q);
+      await writer.commit(opening);
+      final second = publication(
+        q,
+        sequence: 2,
+        sourceStart: opening.range.sourceEnd,
+        wordStart: opening.range.wordEnd,
+        segmentStart: opening.range.segmentEnd,
+      );
+      final generation = Directory(
+        writer.path,
+      ).uri.pathSegments.reversed.firstWhere((segment) => segment.isNotEmpty);
+      final obstruction = await Directory(
+        '${Directory(writer.path).parent.path}/manifest.$generation.tmp',
+      ).create();
+      await expectLater(
+        writer.commit(second),
+        throwsA(isA<FileSystemException>()),
+      );
+      expect(writer.committedRangeCount, 1);
+      Future<ReaderDocumentCache?> open() => repository.open(
+        sourceKey: 'book',
+        sourceRevision: q.effectiveSourceRevision,
+      );
+      final partial = (await open())!;
+      expect(partial.rangeCount, 1);
+      expect(partial.isComplete, isFalse);
+      await obstruction.delete();
+      await writer.commit(second);
+      await writer.complete();
+      final complete = (await open())!;
+      expect(complete.rangeCount, 2);
+      expect(complete.isComplete, isTrue);
+    },
+  );
+
+  for (final corrupt in [false, true]) {
+    test(
+      'offline retry reuses the verified prefix (corrupt tail: $corrupt)',
+      () async {
+        final file = await File('${directory.path}/retry.txt').writeAsString(
+          List.generate(
+            1500,
+            (i) => 'Line $i. Ada looked forward.',
+          ).join('\n\n'),
+        );
+        final revision = (await fileSourceRevision(file.path))!;
+        DocumentPreparationRequest fileRequest(int number) =>
+            DocumentPreparationRequest(
+              ownerId: 'offline',
+              revision: number,
+              kind: DocumentPreparationKind.bytes,
+              fileName: 'retry.txt',
+              sourcePath: file.path,
+              sourceRevision: revision,
+            );
+        final supervisor = DocumentPreparationSupervisor(
+          repository: repository,
+          resumeInterruptedFiles: true,
+        );
+        addTearDown(supervisor.shutdown);
+        final original = <DocumentPreparationPublication>[];
+        final interrupted = await supervisor.prepareRanges(
+          fileRequest(1),
+          cacheKey: 'book',
+          onPublication: (range) async {
+            original.add(range);
+            if (original.length == 3) supervisor.cancel();
+          },
+        );
+        expect(interrupted.outcome, DocumentPreparationOutcome.cancelled);
+        Future<ReaderDocumentCache?> open() =>
+            repository.open(sourceKey: 'book', sourceRevision: revision);
+        final partial = (await open())!;
+        expect(partial.rangeCount, 3);
+        expect(partial.isComplete, isFalse);
+        if (corrupt) {
+          await File('${partial.path}/3.json').writeAsString('broken');
+        }
+
+        final replayed = <DocumentPreparationPublication>[];
+        final discovered = <int>[];
+        final result = await supervisor.prepareRanges(
+          fileRequest(2),
+          cacheKey: 'book',
+          onCharacterDiscovery: (range) => discovered.add(range.sequence),
+          onPublication: (range) async => replayed.add(range),
+        );
+        expect(
+          result.outcome,
+          DocumentPreparationOutcome.ready,
+          reason: result.error,
+        );
+        final reused = corrupt ? 2 : 3;
+        expect(discovered.first, reused + 1);
+        for (var i = 0; i < reused; i++) {
+          final range = replayed[i];
+          expect(range.request.revision, 2);
+          expect(range.isLast, isFalse);
+          expect(range.progress.single.scope, 'cache');
+          expect(range.progress.single.state, PreparationWorkState.working);
+          expect(
+            range.fragment.speakableText,
+            original[i].fragment.speakableText,
+          );
+          expect(range.range.wordStart, original[i].range.wordStart);
+        }
+        expect(replayed.length, greaterThan(3));
+        final clean = <DocumentPreparationPublication>[];
+        final fromSource = await supervisor.prepareRanges(
+          fileRequest(3),
+          cacheKey: 'clean',
+          onPublication: (range) async => clean.add(range),
+        );
+        expect(fromSource.outcome, DocumentPreparationOutcome.ready);
+        expect(
+          replayed.map((range) => range.fragment.speakableText),
+          clean.map((range) => range.fragment.speakableText),
+        );
+        expect(
+          replayed.map((range) => range.range.wordEnd),
+          clean.map((range) => range.range.wordEnd),
+        );
+        expect((await open())!.isComplete, isTrue);
+      },
+    );
+  }
+
+  test(
     'cancelling cache replay releases slot despite an uncompleted consumer',
     () async {
       final supervisor = DocumentPreparationSupervisor(repository: repository);
