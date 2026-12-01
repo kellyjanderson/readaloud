@@ -1,0 +1,103 @@
+{
+  "deviceIdentity": "Apple M5 Max/137438953472",
+  "sourceCommit": "6eb6e7a282af73dad12d60ebca01e7afd6334199",
+  "case": "native-8bit-11903",
+  "sourceReceiptSHA256": "993f47782394db8f413aec5babdeb496fa1feddffc34de8cf512343c3f428078",
+  "scope": "Ad hoc signed two-reader run on macOS. Physical footprint sums of the QA readers, per-user service and its worker sampled throughout five renders and two profile transitions.",
+  "variants": {
+    "8bit": {
+      "runtime": "fish-drama3-q8-shared-native-v1",
+      "checkpoint": "fedc7cc92bab5a180709cbaae6208d10b390bb97",
+      "observedWholeTreePeakBytes": 44347507976,
+      "peakSample": {
+        "at": 1796114265.7829719,
+        "phase": "B1",
+        "available": 28226650112,
+        "pressure": 1,
+        "bytes": {
+          "11931": 54035560,
+          "11944": 12927528,
+          "12159": 44235045392,
+          "12227": 45499496
+        }
+      },
+      "admissionAdditionalEnvelopeBytes": 57000000000,
+      "basis": "Existing 57 GB conservative admission reserve exceeds this bounded native peak by more than 25%.",
+      "coldReady": {
+        "processIds": [
+          11931,
+          11944,
+          12159
+        ],
+        "physicalMemoryBytes": 137438953472,
+        "availableMemoryBytes": 33569226752,
+        "totalFootprintBytes": 41402645704
+      },
+      "warmJoin": {
+        "processIds": [
+          11931,
+          11944,
+          12159,
+          12227
+        ],
+        "physicalMemoryBytes": 137438953472,
+        "availableMemoryBytes": 31324372992,
+        "totalFootprintBytes": 42042540576
+      },
+      "joinDeltaWholeTreeBytes": 639894872,
+      "profiles": {
+        "cold-A": {
+          "modelId": "fish_drama3_8bit",
+          "checkpoint": "fedc7cc92bab5a180709cbaae6208d10b390bb97",
+          "ownerPID": 11944,
+          "workerPID": 12159,
+          "loadCount": 1,
+          "generation": "80BAA452-8AB3-4A4D-A980-8C2BAA8B04D3"
+        },
+        "warm-B": {
+          "modelId": "fish_drama3_8bit",
+          "checkpoint": "fedc7cc92bab5a180709cbaae6208d10b390bb97",
+          "ownerPID": 11944,
+          "workerPID": 12159,
+          "loadCount": 1,
+          "generation": "80BAA452-8AB3-4A4D-A980-8C2BAA8B04D3"
+        },
+        "switch-4bit": {
+          "modelId": "fish_drama3_4bit",
+          "checkpoint": "2b0c8028998533972e77359cce56b8bf1c5d6d4a",
+          "ownerPID": 11944,
+          "workerPID": 13090,
+          "loadCount": 2,
+          "generation": "4C008A9D-E00C-4EEB-A708-942EC8BF32B4"
+        },
+        "switch-back": {
+          "modelId": "fish_drama3_8bit",
+          "checkpoint": "fedc7cc92bab5a180709cbaae6208d10b390bb97",
+          "ownerPID": 11944,
+          "workerPID": 13269,
+          "loadCount": 3,
+          "generation": "C1B01867-68E1-4D01-96D4-F5F992153B81"
+        }
+      },
+      "cleanup": {
+        "workerExitedAfterIdle": true,
+        "cleanupErrors": [],
+        "survivors": [],
+        "quit": {
+          "B": "PID 12227: exited after normal Quit",
+          "A": "PID 11931: exited after normal Quit"
+        },
+        "activation": {
+          "A": {
+            "events": [],
+            "initial": 0
+          },
+          "B": {
+            "initial": 0,
+            "events": []
+          }
+        }
+      }
+    }
+  }
+}
