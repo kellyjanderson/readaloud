@@ -1,6 +1,196 @@
 part of 'reader_controller.dart';
 
 extension ReaderAudioBookPersistence on ReaderController {
+  /// Copy only verified, still-matching complete book audio. The ordinary
+  /// synthesis export handles gaps, stale derivatives and incompatible PCM.
+  Future<TtsExportResult?> _tryExportResolvedAudioBook(
+    _ReaderAudioBook session,
+    String outputPath, {
+    required String title,
+    required String voiceId,
+    required double rate,
+    required bool Function() current,
+    required void Function(RadocPackageProgress) onProgress,
+  }) async {
+    final manifest = session.book.manifest;
+    if (!manifest.renderingComplete ||
+        manifest.scenes.isEmpty ||
+        voiceAssignmentState.hasPending) {
+      return null;
+    }
+    final first = manifest.scenes.first;
+    final raw = first.dependencies['raw'] as Map?;
+    final engineId = raw?['engineId'];
+    final engineVersion = raw?['engineVersion'];
+    final normalizationVersion = raw?['normalizationVersion'];
+    if (engineId is! String ||
+        engineId.isEmpty ||
+        engineVersion is! String ||
+        engineVersion.isEmpty ||
+        normalizationVersion is! String ||
+        normalizationVersion.isEmpty) {
+      return null;
+    }
+    String? previousRaw;
+    for (final scene in manifest.scenes) {
+      final source = scene.dependencies['raw'] as Map?;
+      final provenance = scene.provenance;
+      final identity = provenance['rawArtifactIdentity'];
+      if (scene.frameCount <= 0 ||
+          scene.sampleRate != first.sampleRate ||
+          scene.channels != first.channels ||
+          source?['engineId'] != engineId ||
+          source?['engineVersion'] != engineVersion ||
+          source?['normalizationVersion'] != normalizationVersion ||
+          source?['synthesisRate'] != rate ||
+          provenance['boundaryPolicyVersion'] !=
+              SynthesisBoundaryPolicy.version ||
+          scene.dependencies['boundaryPolicyVersion'] !=
+              SynthesisBoundaryPolicy.version ||
+          identity is! String ||
+          identity.isEmpty ||
+          provenance['predecessorRawArtifactIdentity'] != previousRaw ||
+          scene.dependencies['predecessorRawArtifactIdentity'] != previousRaw) {
+        return null;
+      }
+      previousRaw = identity;
+    }
+    void requireCurrent() {
+      if (!current()) throw const PlanningCancelled();
+    }
+
+    final reader = RadocAudioPackage();
+    final assembler = ExportedAudioAssembler(
+      onProgress: (progress) {
+        onProgress(
+          RadocPackageProgress(
+            stage: switch (progress.stage) {
+              'copying' => 'Copying placed audio',
+              'staged' => 'Publishing WAV and metadata',
+              _ => 'Preparing WAV assembly',
+            },
+            completed:
+                progress.completedChunks ??
+                (progress.stage == 'staged' ? manifest.scenes.length : 0),
+            total: null,
+            unit: 'scenes',
+          ),
+        );
+      },
+    );
+    try {
+      onProgress(
+        const RadocPackageProgress(
+          stage: 'Checking saved audio',
+          completed: 0,
+          total: null,
+          unit: 'scenes',
+        ),
+      );
+      final handle = await reader.open(
+        File(session.book.packagePath),
+        isCurrent: current,
+      );
+      requireCurrent();
+      if (handle.manifestDigest != session.book.manifestDigest) {
+        throw const FormatException('Audio book changed while reading.');
+      }
+      final chunks = <ExportedAudioChunk>[];
+      var frame = 0;
+      for (final scene in manifest.scenes) {
+        final matched = await _findBookScene(session, scene.startWord, current);
+        requireCurrent();
+        // Respect playback's preferred local replacements. Export admission
+        // exclusively owns package-extracted assets, so a local match takes
+        // the ordinary rendition path.
+        if (matched == null ||
+            matched.audioPath != null ||
+            !identical(matched.scene, scene)) {
+          return null;
+        }
+        final file = await reader.materializeMember(
+          handle,
+          scene.audioMember,
+          isCurrent: current,
+        );
+        requireCurrent();
+        final turns = (scene.provenance['sceneTurns'] as List?) ?? const [];
+        final end = frame + scene.frameCount;
+        chunks.add(
+          ExportedAudioChunk(
+            chunkId: scene.sceneId,
+            cacheKey: scene.dependencyDigest,
+            audioPath: file.path,
+            duration: Duration(
+              microseconds: (scene.frameCount * 1000000 / scene.sampleRate)
+                  .round(),
+            ),
+            segmentIds: const [],
+            startWordIndex: scene.startWord,
+            endWordIndex: scene.endWord,
+            voiceId: voiceId,
+            sceneTurns: [
+              for (final turn in turns)
+                NativeSpeechTurn.fromMap(
+                  Map<String, dynamic>.from(turn as Map),
+                ),
+            ],
+            placements: [
+              AudioPlacement.asset(
+                output: AudioFrameInterval(
+                  start: frame,
+                  end: end,
+                  sampleRate: scene.sampleRate,
+                ),
+                asset: AudioAssetSlice(
+                  assetId: scene.sceneId,
+                  frames: AudioFrameInterval(
+                    start: 0,
+                    end: scene.frameCount,
+                    sampleRate: scene.sampleRate,
+                  ),
+                ),
+              ),
+            ],
+          ),
+        );
+        frame = end;
+        onProgress(
+          RadocPackageProgress(
+            stage: 'Checking saved audio',
+            completed: chunks.length,
+            total: null,
+            unit: 'scenes',
+          ),
+        );
+      }
+      requireCurrent();
+      return await assembler.assemble(
+        ExportedAudioAssemblyRequest(
+          outputPath: outputPath,
+          engineId: engineId,
+          engineVersion: engineVersion,
+          documentId: manifest.documentId,
+          documentTitle: title,
+          sourceDescription: 'Saved audio book',
+          voiceId: voiceId,
+          rate: rate,
+          normalizationVersion: normalizationVersion,
+          chunks: chunks,
+        ),
+        isCurrent: current,
+      );
+    } on ExportAssemblyCancelled {
+      throw const PlanningCancelled();
+    } finally {
+      try {
+        await assembler.shutdown();
+      } finally {
+        await reader.dispose();
+      }
+    }
+  }
+
   /// Playback and export each await one callback on their own producer tail:
   /// one can publish while the other waits. Keep cancellable waiting outside
   /// Lock's non-removable queue so retired callers detach without queued I/O.
