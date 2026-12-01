@@ -328,7 +328,16 @@ between blocks and before the existing revision-gated atomic replacement.
 The service drains native handles and removes private staging on failure or
 cancellation, so a retry can publish to the same destination.
 
-The existing File → Save Audio Book flow still requests v5. C02 checks exact
+The existing File → Save Audio Book flow requests v5. A typed generated scene
+asset can supply its WAV member directly from FLAC in the package worker's
+private export stage. The worker checks decoded frames and the original WAV
+digest, then validates the staged member against the portable manifest. Ordinary
+archived WAV and v6 FLAC members retain their existing paths. Complete offline
+WAV export can likewise use a generated replacement when its source span,
+PCM format and full predecessor chain are compatible. The export's private
+projection survives assembly and is then removed.
+
+C02 checks exact
 mono PCM, scene materialization, local seek, corruption and D03 canonical
 saved-range reads. C03 checks v6 export, offline reopen and republish with the
 A04 placed PCM, explicit WAV, interruption and retry. Signed application

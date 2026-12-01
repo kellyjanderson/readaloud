@@ -18,6 +18,7 @@ class _ReaderAudioBook {
   bool current = true;
   bool chapterAnalysisRequested = false;
   Future<_BookAudio>? boundaryWork;
+  final List<Directory> transientRenderStages = [];
   Completer<void>? renderCancellation;
   Future<void>? renderWork;
   _BookRenderStream? renderStream;
@@ -54,8 +55,17 @@ class _ReaderAudioBook {
     } catch (_) {
       // Save Audio owns the terminal assembly result.
     }
-    await package.dispose();
-    await sourceLease?.close();
+    try {
+      await package.dispose();
+    } finally {
+      try {
+        for (final stage in transientRenderStages) {
+          await stage.delete(recursive: true);
+        }
+      } finally {
+        await sourceLease?.close();
+      }
+    }
   }
 }
 
@@ -622,8 +632,9 @@ extension ReaderAudioBookSupport on ReaderController {
   Future<_BookScene?> _findBookScene(
     _ReaderAudioBook session,
     int word,
-    bool Function() current,
-  ) async {
+    bool Function() current, {
+    Future<void>? cancelled,
+  }) async {
     final descriptor = session.book.manifest.scenes
         .where((s) => s.startWord <= word && word < s.endWord)
         .firstOrNull;
@@ -637,6 +648,7 @@ extension ReaderAudioBookSupport on ReaderController {
         scene.startWord,
         scene.endWord,
         current,
+        cancelled: cancelled,
       );
       if (source == null ||
           !_bookSceneSourceMatches(scene, source) ||
@@ -654,6 +666,7 @@ extension ReaderAudioBookSupport on ReaderController {
           session.book.manifest.sourceId,
           start,
           isCurrent: current,
+          cancelled: cancelled,
         );
         if (saved != null) {
           final scene = _publishedScene(saved);
@@ -661,12 +674,16 @@ extension ReaderAudioBookSupport on ReaderController {
           if (source != null) {
             return _BookScene(
               scene,
-              audioPath: saved.audioPath,
-              rawAudioPath: saved.rawAudioPath,
+              audio: saved.audio,
+              rawAudio: saved.rawAudio,
               source: source,
             );
           }
         }
+      } on FormatException catch (error) {
+        // The generated cache is disposable. A portable member or a new
+        // bounded render can recover this passage independently.
+        _logDiagnostic('Generated scene cache read failed', error: error);
       } finally {
         await reader.dispose();
       }
@@ -680,8 +697,9 @@ extension ReaderAudioBookSupport on ReaderController {
     _ReaderAudioBook book,
     int startWord,
     int endWord,
-    bool Function() current,
-  ) async {
+    bool Function() current, {
+    Future<void>? cancelled,
+  }) async {
     final descriptors = book.book.manifest.preparedRanges;
     final first = descriptors.indexWhere(
       (r) => r.startWord <= startWord && startWord < r.endWord,
@@ -703,7 +721,6 @@ extension ReaderAudioBookSupport on ReaderController {
       }
       nextWord = descriptor.endWord;
     }
-    final cancelled = _playbackCancellation.future;
     Future<_BookSceneSource> read([
       void Function(RadocPackageProgress)? report,
     ]) async {
@@ -857,6 +874,7 @@ extension ReaderAudioBookSupport on ReaderController {
       original?.startWord ?? word,
       original?.endWord ?? following?.startWord ?? range.range.wordEnd,
       current,
+      cancelled: cancelled ?? _playbackCancellation.future,
     );
     if (sceneSource == null) {
       throw StateError('Saved scene has incompatible prepared source ranges.');
@@ -919,6 +937,7 @@ extension ReaderAudioBookSupport on ReaderController {
         previous?.scene.provenance['trailingSilenceMicros'] as int?;
     Future<void> produce() async {
       Directory? staging;
+      TransientRenderedScene? transient;
       _BookScene? finished;
       Object? failure;
       StackTrace? failureStack;
@@ -964,11 +983,44 @@ extension ReaderAudioBookSupport on ReaderController {
             onRenderedScene: _renderedSceneWriter(
               document: document,
               sourceWordOffset: offset,
+              fallback: (
+                directory: staging,
+                accept: (scene) => transient = scene,
+              ),
             ),
           ),
         );
         if (!renderCurrent()) throw const PlanningCancelled();
-        finished = await _findBookScene(session, word, renderCurrent);
+        if (transient case final rendered?) {
+          final descriptor = _publishedScene(rendered);
+          final source = _BookSceneSource(
+            sceneSource.ranges,
+            descriptor.startWord,
+            descriptor.endWord,
+          );
+          if (source.startWord != chunk.startWordIndex + offset ||
+              source.endWord != chunk.endWordIndex + offset ||
+              !_bookSceneSourceMatches(descriptor, source) ||
+              !_bookSceneMatches(session, descriptor, source)) {
+            throw const FormatException(
+              'Rendered scene does not match source.',
+            );
+          }
+          finished = _BookScene(
+            descriptor,
+            source: source,
+            transient: rendered,
+          );
+          session.transientRenderStages.add(staging);
+          staging = null;
+        } else {
+          finished = await _findBookScene(
+            session,
+            word,
+            renderCurrent,
+            cancelled: cancellation.future,
+          );
+        }
         if (finished == null) {
           throw StateError('Rendered scene was not committed.');
         }
@@ -1026,7 +1078,12 @@ extension ReaderAudioBookSupport on ReaderController {
         _audioGapWord ??
         (_currentWordIndex + (_activePreparedRange?.range.wordStart ?? 0));
     if (_playbackEndedAtDocumentEnd || word >= manifest.totalWords) word = 0;
-    final firstScene = await _findBookScene(session, word, current);
+    final firstScene = await _findBookScene(
+      session,
+      word,
+      current,
+      cancelled: playbackCancelled,
+    );
     final bufferSynthesizedOpening = firstScene == null;
     _BookRenderStream? rendering;
     _BookPlaybackPart? firstPart;
@@ -1182,7 +1239,12 @@ extension ReaderAudioBookSupport on ReaderController {
 
       Future<_BookScene> prepare() async {
         // Reuse a valid rendering from an earlier play of the same package.
-        final saved = await _findBookScene(session, gap.word, gapCurrent);
+        final saved = await _findBookScene(
+          session,
+          gap.word,
+          gapCurrent,
+          cancelled: cancel.future,
+        );
         if (!gapCurrent()) throw const PlanningCancelled();
         if (saved != null) return saved;
         final ticket = beginReadingStage(
@@ -1271,6 +1333,7 @@ extension ReaderAudioBookSupport on ReaderController {
           packet.startWordIndex,
           packet.endWordIndex,
           current,
+          cancelled: playbackCancelled,
         );
         if (source == null || _joinedBookSource(packet.text) != source.text) {
           throw const FormatException('Packet scene does not match source.');
@@ -1325,8 +1388,6 @@ extension ReaderAudioBookSupport on ReaderController {
       final file = File(resolvedAudio.path);
       previousScene = _BookScene(
         value.scene,
-        audioPath: resolvedAudio.path,
-        rawAudioPath: value.rawAudioPath,
         trailingMicros: resolvedAudio.trailingMicros,
       );
       if (!current()) throw const PlanningCancelled();
@@ -1398,6 +1459,7 @@ extension ReaderAudioBookSupport on ReaderController {
         session,
         wordEnd,
         () => !canceled && current(),
+        cancelled: cancelled,
       );
       _BookPlaybackPart part;
       final prepared = lookahead;
@@ -1527,13 +1589,15 @@ Future<DocumentAnalysisRecord> _readBookAnalysisFile(String path) =>
 class _BookScene {
   const _BookScene(
     this.scene, {
-    this.audioPath,
-    this.rawAudioPath,
+    this.audio,
+    this.rawAudio,
+    this.transient,
     this.trailingMicros,
     this.source,
   });
   final RadocAudioScene scene;
-  final String? audioPath, rawAudioPath;
+  final GeneratedSceneAudio? audio, rawAudio;
+  final TransientRenderedScene? transient;
   final int? trailingMicros;
   final _BookSceneSource? source;
 }
@@ -1706,14 +1770,12 @@ class _BookRenderStream {
 String _joinedBookSource(String text) =>
     text.replaceAll(RegExp(r'\s+'), ' ').trim();
 
-RadocAudioScene _publishedScene(StoredRenderedScene s) => RadocAudioScene(
+RadocAudioScene _publishedScene(RenderedSceneEvidence s) => RadocAudioScene(
   sceneId: s.sceneId,
   startWord: s.startWordIndex,
   endWord: s.endWordIndex,
   audioMember: 'audio/${s.sceneId}-${s.dependencyDigest}.wav',
-  rawAudioMember: s.rawAudioPath == null
-      ? null
-      : 'raw/${s.rawDependencyDigest}.wav',
+  rawAudioMember: s.hasRawAudio ? 'raw/${s.rawDependencyDigest}.wav' : null,
   dependencyDigest: s.dependencyDigest,
   dependencies: s.dependencies,
   provenance: {
@@ -1751,6 +1813,21 @@ extension ReaderAudioBookBoundaries on ReaderController {
     ),
   );
 
+  Future<File> _materializeGeneratedBookAudio(
+    _ReaderAudioBook session,
+    GeneratedSceneAudio asset,
+    bool Function() current,
+  ) => _trackBookOperation<File>(
+    _documentRevision,
+    'Decode saved scene',
+    (report) => session.package.materializeGeneratedSceneAudio(
+      session.book,
+      asset,
+      isCurrent: current,
+      onProgress: report,
+    ),
+  );
+
   Future<_BookAudio> _resolveBookAudio(
     _ReaderAudioBook session,
     _BookScene value,
@@ -1767,9 +1844,13 @@ extension ReaderAudioBookBoundaries on ReaderController {
         previousRaw != null &&
         previousRaw != capturedPrevious;
     if (!changedPredecessor) {
-      final file = value.audioPath == null
-          ? await _materializeBookMember(session, scene.audioMember, current)
-          : File(value.audioPath!);
+      final file = await _resolveBookWav(
+        session,
+        scene.audioMember,
+        value.audio,
+        value.transient?.audioPath,
+        current,
+      );
       return _BookAudio(
         file.path,
         Duration(
@@ -1788,9 +1869,13 @@ extension ReaderAudioBookBoundaries on ReaderController {
         'The preceding scene changed, but this book lacks raw boundary evidence. Render this passage again.',
       );
     }
-    final rawFile = value.rawAudioPath == null
-        ? await _materializeBookMember(session, rawMember, current)
-        : File(value.rawAudioPath!);
+    final rawFile = await _resolveBookWav(
+      session,
+      rawMember,
+      value.rawAudio,
+      value.transient?.rawAudioPath,
+      current,
+    );
     if (!current()) throw const PlanningCancelled();
     // Existing native-rate boundary policy owns DSP. A single bounded scene
     // worker drains before package cleanup; Pause invalidates admission at once.
@@ -1862,6 +1947,20 @@ extension ReaderAudioBookBoundaries on ReaderController {
       ),
     );
     return audio;
+  }
+
+  Future<File> _resolveBookWav(
+    _ReaderAudioBook session,
+    String member,
+    GeneratedSceneAudio? generated,
+    String? transient,
+    bool Function() current,
+  ) async {
+    if (transient != null) return File(transient);
+    if (generated != null) {
+      return _materializeGeneratedBookAudio(session, generated, current);
+    }
+    return _materializeBookMember(session, member, current);
   }
 }
 
