@@ -56,10 +56,11 @@ Those locations do not assert a new test run for this documentation change.
 
 | Engine / selectable configuration | Source state | Native evidence and limits | Distributed state |
 | --- | --- | --- | --- |
-| Fish Drama 3 bf16 | Pinned integrity, scene/delivery adapter, memory admission and lifecycle implemented | Bounded scenes and M5 Max/128 GiB memory evidence; earlier scene listening only | Unreleased; final candidate packaging/onboarding open |
+| Fish Drama 3 bf16 | Pinned Python scene adapter and optional separate-turn Swift worker | Native worker rendered three deliveries. Signed two-reader admission was refused on available memory | Unreleased; final candidate packaging/onboarding open |
 | Fish Drama 3 8-bit | Pinned checkpoint and shared Swift worker for separate turns | Two-reader precision switching and captured final words on M5 Max with 128 GiB | Unreleased; final candidate packaging/onboarding open |
 | Fish Drama 3 4-bit | Verified native store, shared Swift worker and separate-turn reference voices | Two signed readers, matched process captures and an ordinary offline book export on M5 Max with 128 GiB | Feature branch, local arm64 build |
-| Qwen3-TTS Base / CustomVoice | Reference-conditioned Base and fixed-preset CustomVoice adapters implemented | Earlier bounded native smoke; current integrated candidate and perceptual variety unqualified | Unreleased; declared MLX runtime required |
+| Qwen3-TTS Base | Reference-conditioned Python adapter and optional native Swift worker | Signed native reader captured three complete turns on M5 Max. Cold document open took 14.32 seconds. | Local arm64 build with the native opt-in or declared Python runtime |
+| Qwen3-TTS CustomVoice | Fixed-preset Python adapter | Earlier bounded smoke test | Declared MLX runtime required |
 | Voxtral TTS 4B / optional in-memory 4-bit | Preset adapter and precision/cache identity implemented | Earlier bounded native smoke; local reference cloning unavailable; current candidate unqualified | Unreleased; noncommercial model license; declared MLX runtime required |
 | MOSS-TTS v1.5 | Reference-conditioned adapter implemented | Earlier bounded native smoke; current candidate and perceptual variety unqualified | Unreleased; declared MLX runtime/tokenizer required |
 | Kokoro | ONNX adapter and resource/voice routing implemented | Earlier P0–P4 bounded evidence; current candidate/human gates remain open | Local Kokoro-only builds possible; public release qualification open |
