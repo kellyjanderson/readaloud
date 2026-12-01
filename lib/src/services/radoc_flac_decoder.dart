@@ -3,6 +3,12 @@ import 'dart:ffi';
 import 'dart:io';
 import 'dart:typed_data';
 
+import 'package:crypto/crypto.dart';
+
+import 'pcm_wav.dart';
+
+part 'radoc_flac_encoder.dart';
+
 /// The C02 FLAC packet profile is native FLAC with one mono PCM16 track.
 /// AudioToolbox owns compression and frame decoding. This scanner checks only
 /// the stream identity and metadata/index bounds before opening native code.
@@ -159,25 +165,7 @@ final class RadocFlacDecoder {
           'Native FLAC frame count differs from manifest.',
         );
       }
-      scratch.format
-        ..rate = sampleRate.toDouble()
-        ..id = _lpcm
-        ..flags = _pcm16Flags
-        ..bytesPerPacket = 2
-        ..framesPerPacket = 1
-        ..bytesPerFrame = 2
-        ..channels = 1
-        ..bits = 16
-        ..reserved = 0;
-      _check(
-        _setProperty(
-          _file,
-          _clientFormat,
-          sizeOf<_AudioFormat>(),
-          _format.cast(),
-        ),
-        'set PCM16 format',
-      );
+      _setPcm16ClientFormat(_file, _format, sampleRate);
     } catch (_) {
       close();
       rethrow;
@@ -200,31 +188,18 @@ final class RadocFlacDecoder {
       _scratch.offsetOf(_AudioScratchOffsets.buffers).cast();
 
   void _openFile(File file) {
-    final path = utf8.encode(file.path);
-    final native = _alloc<Uint8>(path.length);
-    try {
-      native.asTypedList(path.length).setAll(0, path);
-      final url = _makeUrl(nullptr, native, path.length, 0);
-      if (url == nullptr) {
-        throw const FormatException('Invalid FLAC staging URL.');
+    _withFlacFileUrl(file, (url) {
+      final result = _scratch
+          .offsetOf(_AudioScratchOffsets.file)
+          .cast<Pointer<Void>>();
+      result.value = nullptr;
+      final status = _open(url, result);
+      _file = result.value;
+      _check(status, 'open stream');
+      if (_file == nullptr) {
+        throw const FormatException('No native FLAC stream.');
       }
-      try {
-        final result = _scratch
-            .offsetOf(_AudioScratchOffsets.file)
-            .cast<Pointer<Void>>();
-        result.value = nullptr;
-        final status = _open(url, result);
-        _file = result.value;
-        _check(status, 'open stream');
-        if (_file == nullptr) {
-          throw const FormatException('No native FLAC stream.');
-        }
-      } finally {
-        _release(url);
-      }
-    } finally {
-      _free(native.cast());
-    }
+    });
   }
 
   void seek(int firstFrame) =>
@@ -340,7 +315,7 @@ final _free = _libc
 Pointer<T> _alloc<T extends NativeType>(int bytes) {
   final result = _malloc(bytes);
   if (result == nullptr) {
-    throw StateError('Could not allocate FLAC decoder buffer.');
+    throw StateError('Could not allocate FLAC buffer.');
   }
   return result.cast();
 }
@@ -389,6 +364,46 @@ final _dispose = _audio
     .lookupFunction<Int32 Function(Pointer<Void>), int Function(Pointer<Void>)>(
       'ExtAudioFileDispose',
     );
+
+void _withFlacFileUrl(File file, void Function(Pointer<Void>) use) {
+  final path = utf8.encode(file.path);
+  final native = _alloc<Uint8>(path.length);
+  try {
+    native.asTypedList(path.length).setAll(0, path);
+    final url = _makeUrl(nullptr, native, path.length, 0);
+    if (url == nullptr) {
+      throw const FormatException('Invalid FLAC staging URL.');
+    }
+    try {
+      use(url);
+    } finally {
+      _release(url);
+    }
+  } finally {
+    _free(native.cast());
+  }
+}
+
+void _setPcm16ClientFormat(
+  Pointer<Void> file,
+  Pointer<_AudioFormat> format,
+  int sampleRate,
+) {
+  format.ref
+    ..rate = sampleRate.toDouble()
+    ..id = _lpcm
+    ..flags = _pcm16Flags
+    ..bytesPerPacket = 2
+    ..framesPerPacket = 1
+    ..bytesPerFrame = 2
+    ..channels = 1
+    ..bits = 16
+    ..reserved = 0;
+  _check(
+    _setProperty(file, _clientFormat, sizeOf<_AudioFormat>(), format.cast()),
+    'set PCM16 format',
+  );
+}
 
 void _check(int status, String operation) {
   if (status != 0) {

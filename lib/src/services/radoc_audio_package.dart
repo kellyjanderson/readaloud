@@ -158,6 +158,9 @@ class RadocAudioPackage {
   }
 
   /// Member files contain the existing prepared/analysis codecs or native WAVs.
+  /// A v6 scene marked FLAC takes finalized canonical PCM16 WAV input for
+  /// encoding and byte-for-byte verification. Raw and unmarked members retain
+  /// their original codec. Callers can republish a verified materialized WAV.
   /// Caller pins source artifacts until this future drains. Hashes and sizes
   /// are filled from staged copies; supplied stale checksum metadata is ignored.
   Future<RadocAudioManifest> export({
@@ -541,10 +544,14 @@ Future<RadocAudioManifest> _export(_Worker owner) async {
   final destination = File(payload['path'] as String);
   final draft = payload['manifest'] as RadocAudioManifest;
   final sources = payload['members'] as Map<String, String>;
-  if (draft.formatVersion != RadocAudioManifest.version) {
-    throw const RadocPackageException('This writer supports radoc-v5 only.');
-  }
   draft.validate(requireMembers: false);
+  final flacScenes = {
+    for (final scene in draft.scenes)
+      if (scene.isFlac) scene.audioMember: scene,
+  };
+  if (flacScenes.isNotEmpty && !RadocFlacDecoder.isSupported) {
+    throw const RadocPackageException('FLAC writing requires macOS arm64.');
+  }
   final refs = draft.referencedMembers;
   if (sources.length != refs.length ||
       !sources.keys.toSet().containsAll(refs)) {
@@ -560,7 +567,8 @@ Future<RadocAudioManifest> _export(_Worker owner) async {
   try {
     final members = <RadocAudioMember>[];
     final staged = <String, File>{};
-    var total = 0;
+    var totalInputBytes = 0;
+    var totalOutputBytes = 0;
     for (final name in refs) {
       await owner.checkpoint();
       final source = File(sources[name]!);
@@ -573,18 +581,45 @@ Future<RadocAudioManifest> _export(_Worker owner) async {
       }
       final size = await source.length();
       _bound(size, limits.maxMemberBytes, 'member size');
-      total += size;
-      _bound(total, limits.maxTotalMemberBytes, 'total member size');
+      totalInputBytes += size;
+      _bound(totalInputBytes, limits.maxTotalMemberBytes, 'total member size');
       final copy = File('${stage.path}/member-${members.length}');
-      final digest = await _copyAndHash(source, copy, size, owner, name);
+      var digest = await _copyAndHash(source, copy, size, owner, name);
+      var outputSize = size;
+      var memberFile = copy;
+      if (flacScenes[name] case final scene?) {
+        final encoded = File('${copy.path}.flac');
+        await stageVerifiedRadocFlac(
+          source: copy,
+          destination: encoded,
+          frameCount: scene.frameCount,
+          checkpoint: owner.checkpoint,
+          onProgress: (stage, completed) => owner.progress(
+            stage,
+            completed,
+            scene.frameCount,
+            unit: 'frames',
+            member: name,
+          ),
+        );
+        outputSize = await encoded.length();
+        _bound(outputSize, limits.maxMemberBytes, 'encoded FLAC member size');
+        digest = await _hashFile(encoded, owner);
+        await copy.delete();
+        memberFile = encoded;
+      }
+      totalOutputBytes += outputSize;
+      _bound(totalOutputBytes, limits.maxTotalMemberBytes, 'total member size');
       members.add(
-        RadocAudioMember(name: name, sizeBytes: size, sha256: digest),
+        RadocAudioMember(name: name, sizeBytes: outputSize, sha256: digest),
       );
-      staged[name] = copy;
+      staged[name] = memberFile;
     }
     final manifest = draft.withMembers(members)..validate();
     for (final scene in manifest.scenes) {
-      await _validateAudio(staged[scene.audioMember]!, scene, owner);
+      if (!scene.isFlac) {
+        await _validateAudio(staged[scene.audioMember]!, scene, owner);
+      }
       if (scene.rawAudioMember != null) {
         await _validateAudio(
           staged[scene.rawAudioMember]!,
@@ -691,6 +726,17 @@ Future<String> _copyAndHash(
     await input.close();
     await output.close();
   }
+}
+
+Future<String> _hashFile(File file, _Worker owner) async {
+  final digest = _DigestSink();
+  final hash = sha256.startChunkedConversion(digest);
+  await for (final bytes in file.openRead()) {
+    await owner.checkpoint();
+    hash.add(bytes);
+  }
+  hash.close();
+  return digest.value.toString();
 }
 
 class _Index {
