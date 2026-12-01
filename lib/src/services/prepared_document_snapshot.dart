@@ -178,6 +178,26 @@ class CanonicalPreparationPublication extends DocumentPreparationPublication {
         ),
       );
 
+  /// Saved documents already carry canonical bounds, mappings and coverage.
+  /// Attach the current reader's demand identity without rebuilding the range.
+  CanonicalPreparationPublication.saved({
+    required DocumentPreparationRequest request,
+    required super.sequence,
+    required this.canonicalRange,
+    required super.isLast,
+  }) : super(
+         request: request.identityOnly,
+         range: canonicalRange.bounds,
+         fragment: canonicalRange.fragment,
+         coverage: const {
+           PreparationStage.normalization,
+           PreparationStage.mapping,
+           PreparationStage.analysis,
+           PreparationStage.pronunciation,
+         },
+         progress: const [],
+       );
+
   CanonicalPreparationPublication._(
     DocumentPreparationPublication publication,
     this.canonicalRange,

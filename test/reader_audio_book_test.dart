@@ -31,6 +31,7 @@ import 'package:read_aloud/src/models/radoc_audio_manifest.dart';
 import 'package:read_aloud/src/services/audio_artifact_store.dart';
 import 'package:read_aloud/src/services/document_import_service.dart';
 import 'package:read_aloud/src/services/modernbooknlp_analysis.dart';
+import 'package:read_aloud/src/services/prepared_document_snapshot.dart';
 import 'package:read_aloud/src/services/radoc_audio_package.dart';
 import 'package:read_aloud/src/services/reader_document_serialization_service.dart';
 import 'package:read_aloud/src/services/tts_engine.dart';
@@ -893,6 +894,39 @@ void main() {
     expect(controller.currentWordIndex, 1);
     expect(engine.modelCalls, 0);
   });
+
+  test(
+    'indexed range demand and seek belong to the opened book revision',
+    () async {
+      final path = (await fixture(crossingScene: true)).path;
+      await controller.importFilePaths([path]);
+      final first = (await controller.readPreparedRange(1))!;
+      final second = (await controller.readPreparedRange(2))!;
+      expect(
+        first.canonicalRange.anchor.revision,
+        second.canonicalRange.anchor.revision,
+      );
+      expect(
+        second.canonicalRange.anchor.sourceUnit,
+        endsWith('prepared/1.json'),
+      );
+      expect(second.canonicalRange.coverage.audio, RangeCoverage.unknown);
+      expect(second.range.wordStart, 2);
+      await controller.seekToWord(1, document: second.fragment, range: second);
+      expect(controller.document, same(second.fragment));
+
+      final inFlight = controller.readPreparedRange(3);
+      final reopening = controller.importFilePaths([path]);
+      expect(await inFlight, isNull);
+      await reopening;
+      final newFirst = (await controller.readPreparedRange(1))!;
+      expect(newFirst.canonicalRange.anchor, first.canonicalRange.anchor);
+      expect(newFirst.request.revision, isNot(first.request.revision));
+      await controller.seekToWord(1, document: second.fragment, range: second);
+      expect(controller.document, same(newFirst.fragment));
+      expect(controller.activePreparedRangeSequence, 1);
+    },
+  );
 
   test(
     'regeneration uses the full prepared span and reuses its neighbors',
