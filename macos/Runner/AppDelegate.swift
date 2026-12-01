@@ -682,7 +682,8 @@ class AppDelegate: FlutterAppDelegate {
           cancellation: owner.coordinationCancellation)
         DispatchQueue.main.async {
           owner.busy = false
-          NSLog("[read_aloud.audio_export] Published WAV/JSON owner=\(owner.id)")
+          let format = owner.destination.pathExtension.uppercased()
+          NSLog("[read_aloud.audio_export] Published \(format)/JSON owner=\(owner.id)")
           result(nil)
         }
       } catch {
