@@ -20,6 +20,7 @@ class GeneratedAudioCache {
   final Directory directory;
   static const _schema = 2;
   static const _prefix = 'flac-';
+  static const _maxMetadataBytes = 2 * 1024 * 1024;
 
   Future<AudioArtifact?> lookup(
     String identity, {
@@ -91,7 +92,8 @@ class GeneratedAudioCache {
         // Some valid native WAV rates are refused by the platform encoder.
         // Integrity and declaration errors still fail publication visibly.
         if (error.message.startsWith('FLAC failed to create stream') ||
-            error.message.startsWith('FLAC failed to set PCM client format')) {
+            error.message.startsWith('FLAC failed to set PCM16 format') ||
+            error.message.startsWith('FLAC failed to write PCM')) {
           await checkpoint?.call();
           return null;
         }
@@ -112,6 +114,10 @@ class GeneratedAudioCache {
         'generatedWavSha256': wavDigest,
       };
       final metadataBytes = utf8.encode(jsonEncode(complete));
+      if (metadataBytes.length > _maxMetadataBytes) {
+        await checkpoint?.call();
+        return null;
+      }
       await File(
         '${stage.path}/audio.json',
       ).writeAsBytes(metadataBytes, flush: true);
@@ -178,6 +184,14 @@ class GeneratedAudioCache {
     GeneratedAudioCheckpoint? checkpoint, {
     String? identity,
   }) async {
+    Future<void> check() async {
+      try {
+        await checkpoint?.call();
+      } catch (error, stack) {
+        throw _CacheCheckpointStopped(error, stack);
+      }
+    }
+
     try {
       if (await FileSystemEntity.type(generation.path, followLinks: false) !=
           FileSystemEntityType.directory) {
@@ -195,7 +209,8 @@ class GeneratedAudioCache {
         }
       }
       final [audio, manifest, sidecar] = files;
-      if (await manifest.length() > 4096 || await sidecar.length() > 2 << 20) {
+      if (await manifest.length() > 4096 ||
+          await sidecar.length() > _maxMetadataBytes) {
         return null;
       }
       final m = jsonDecode(await manifest.readAsString());
@@ -220,7 +235,7 @@ class GeneratedAudioCache {
       }
       final metadataBytes = await sidecar.readAsBytes();
       if (m['metadataSha256'] != sha256.convert(metadataBytes).toString() ||
-          m['flacSha256'] != await _hashFile(audio, checkpoint)) {
+          m['flacSha256'] != await _hashFile(audio, check)) {
         return null;
       }
       final metadata = jsonDecode(utf8.decode(metadataBytes));
@@ -241,7 +256,7 @@ class GeneratedAudioCache {
         sampleRate: rate,
         frameCount: frames,
         maxBlockFrames: RadocFlacDecoder.readCapacityFrames,
-        checkpoint: checkpoint ?? _noCheckpoint,
+        checkpoint: check,
       );
       return _GeneratedRecord(
         AudioArtifact(
@@ -254,6 +269,8 @@ class GeneratedAudioCache {
         m['pcmSha256'] as String,
         Digest(pcmMd5),
       );
+    } on _CacheCheckpointStopped catch (cancelled) {
+      Error.throwWithStackTrace(cancelled.error, cancelled.stack);
     } on FileSystemException {
       return null;
     } on FormatException {
@@ -271,13 +288,28 @@ bool isGeneratedFlacPath(String path) =>
 Future<Uint8List> readGeneratedAudioWav(
   String path, {
   GeneratedAudioCheckpoint? checkpoint,
+  int? maximumWavBytes,
 }) async {
   if (!isGeneratedFlacPath(path)) {
     await checkpoint?.call();
-    return File(path).readAsBytes();
+    final file = File(path);
+    if (maximumWavBytes == null) return file.readAsBytes();
+    final input = await file.open();
+    try {
+      final bytes = await input.length();
+      _requireWavLength(bytes, maximumWavBytes);
+      return await input.read(bytes);
+    } finally {
+      await input.close();
+    }
   }
   final output = BytesBuilder(copy: true);
-  await _decodeWav(path, (bytes) async => output.add(bytes), checkpoint);
+  await _decodeWav(
+    path,
+    (bytes) async => output.add(bytes),
+    checkpoint,
+    maximumWavBytes: maximumWavBytes,
+  );
   return output.takeBytes();
 }
 
@@ -325,11 +357,13 @@ Future<void> _decodeWav(
   Future<void> Function(Uint8List) write,
   GeneratedAudioCheckpoint? checkpoint, {
   Future<void> Function(int completedFrames)? onProgress,
+  int? maximumWavBytes,
 }) async {
   final file = File(path);
   final record = await GeneratedAudioCache._read(file.parent, checkpoint);
   if (record == null) throw const FormatException('Invalid generated FLAC.');
   final artifact = record.artifact;
+  _requireWavLength(44 + artifact.frames * 2, maximumWavBytes);
   final header = encodePcmWavHeader(
     PcmFormat(
       sampleRate: artifact.sampleRate,
@@ -388,11 +422,23 @@ Future<void> _decodeWav(
   }
 }
 
+void _requireWavLength(int bytes, int? maximum) {
+  if (maximum != null && bytes > maximum) {
+    throw const FormatException('Generated audio exceeds bounded WAV size.');
+  }
+}
+
 class _GeneratedRecord {
   const _GeneratedRecord(this.artifact, this.pcmSha256, this.pcmMd5);
   final AudioArtifact artifact;
   final String pcmSha256;
   final Digest pcmMd5;
+}
+
+class _CacheCheckpointStopped implements Exception {
+  const _CacheCheckpointStopped(this.error, this.stack);
+  final Object error;
+  final StackTrace stack;
 }
 
 class _DigestSink implements Sink<Digest> {
