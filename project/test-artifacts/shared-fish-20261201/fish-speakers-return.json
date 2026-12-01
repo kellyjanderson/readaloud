@@ -1,0 +1,93 @@
+{
+  "schema": "readaloud-fish-original-return-speaker-ranking-v1",
+  "datePacific": "2026-12-01",
+  "fixtureSHA256": "fb607a8922998e2686611c5afb49b87e17f567b5a638e688f6dc5cbbbd1ebaa7",
+  "speakerMethod": "Pinned Qwen Base MLX CPU encoder, L2-normalized cosine versus two complete references, reduced from original PCM to 24 kHz.",
+  "speakerEncoderCheckpoint": "mlx-community/Qwen3-TTS-12Hz-1.7B-Base-bf16@a6eb4f68e4b056f1215157bb696209bc82a6db48",
+  "references": {
+    "library_ben": {
+      "sha256": "0a88cd844a47d1059dc755dacc7a9cb7fca0ebee4680bfbaf73dd378d1a8a308",
+      "asset": "assets/voice_library/ben.wav",
+      "sampleRateHz": 24000,
+      "frames": 247680
+    },
+    "library_audrey": {
+      "sha256": "d4ffe59104bd027141bd73848592bec76225e9e45a4131869498b277e557684b",
+      "asset": "assets/voice_library/audrey.wav",
+      "sampleRateHz": 24000,
+      "frames": 261120
+    }
+  },
+  "referenceControls": {
+    "method": "Compare disjoint time halves of each supplied reference to the opposite half of both references.",
+    "fullReferenceCrossCosine": 0.9406346331943726,
+    "firstHalfVersusSecondHalf": {
+      "library_audrey": {
+        "library_audrey": 0.9905835868880651,
+        "library_ben": 0.936837425826642
+      },
+      "library_ben": {
+        "library_audrey": 0.9333165101526311,
+        "library_ben": 0.9921525886057054
+      }
+    }
+  },
+  "evidenceLimits": [
+    "The speaker encoder received the waveform from the original app tap. The renderer WAV localized the speech interval.",
+    "One return line per runtime against two reference recordings. Scores do not supply a speaker-identity or listening acceptance threshold."
+  ],
+  "cases": [
+    {
+      "case": "native-8bit-24616",
+      "backend": "native",
+      "turn": "A2",
+      "text": "She closed the garden gate.",
+      "sourceCommit": "6eb6e7a282af73dad12d60ebca01e7afd6334199",
+      "captureReceiptSHA256": "7727520eeb915957c1f309a87e22c2d6d25539d3dd4ab4fe115b0f0adc56614b",
+      "originalTapWavSHA256": "f7b4380d8a5ebddc9ee6b7bb20b371ec341a579ddbc0315b26bb1a63a97ee74d",
+      "locatorWavSHA256": "daeaac840a9bde6f33c713a2600e49cca9d35560990d739692a1590dac944225",
+      "tapRateHz": 48000,
+      "alignedStartFrame": 17401,
+      "alignedFrameCount": 84707,
+      "captureToSourceCosine": 0.9988508133923355,
+      "captureLossCountersZero": true,
+      "expectedVoice": "library_audrey",
+      "cosinesByReference": {
+        "library_audrey": 0.9694843190089037,
+        "library_ben": 0.9098963775889124
+      },
+      "rankedVoices": [
+        "library_audrey",
+        "library_ben"
+      ],
+      "expectedMinusAlternate": 0.05958794141999135,
+      "expectedRankedFirst": true
+    },
+    {
+      "case": "python-8bit-25509",
+      "backend": "python",
+      "turn": "A2",
+      "text": "She closed the garden gate.",
+      "sourceCommit": "6eb6e7a282af73dad12d60ebca01e7afd6334199",
+      "captureReceiptSHA256": "94e595c24004a7a5ce8509b637eb418d503bd7f3d3bd5e77e1d5537b6ec9f879",
+      "originalTapWavSHA256": "4dfd017adbfc28a0f200bf9833719c462c3efcdba1f01273702022c4afb61c9c",
+      "locatorWavSHA256": "c634f3705181426c38d543aeea61ae5e8d73c488473352edfc3a2baffea42152",
+      "tapRateHz": 48000,
+      "alignedStartFrame": 13861,
+      "alignedFrameCount": 84707,
+      "captureToSourceCosine": 0.9980150331195846,
+      "captureLossCountersZero": true,
+      "expectedVoice": "library_audrey",
+      "cosinesByReference": {
+        "library_audrey": 0.9700889173912477,
+        "library_ben": 0.9123502375742978
+      },
+      "rankedVoices": [
+        "library_audrey",
+        "library_ben"
+      ],
+      "expectedMinusAlternate": 0.05773867981694991,
+      "expectedRankedFirst": true
+    }
+  ]
+}
