@@ -1,4 +1,8 @@
 import 'package:read_aloud/src/models/character.dart';
+import 'package:read_aloud/src/models/cast_voice_assignment.dart';
+import 'package:read_aloud/src/services/kokoro_voice_catalog.dart';
+import 'package:read_aloud/src/services/mlx_speech_worker_processor.dart';
+import 'package:read_aloud/src/services/mlx_voice_library.dart';
 import 'package:read_aloud/src/services/work_character_store.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:read_aloud/src/models/reader_appearance_mode.dart';
@@ -54,6 +58,99 @@ void main() {
         'fish_drama3': 'fish-reference',
       });
     });
+
+    test(
+      'legacy Kokoro profile and edited cast retain their preset IDs',
+      () async {
+        const workId = 'legacy-book';
+        const castId = 'cast_character_mara';
+        const narrator = 'af_bella';
+        const savedCastVoice = 'am_michael';
+        const editedCastVoice = 'am_fenrir';
+        SharedPreferences.setMockInitialValues({
+          'reader.ttsEngineId': 'kokoro',
+          'reader.selectedVoiceId': narrator,
+          'reader.voiceSpeeds': '{"af_bella":1.15,"am_michael":0.9}',
+          'reader.storedDocumentCastVoiceAssignments':
+              '{"$workId":{"$castId":"$savedCastVoice"}}',
+          'reader.sourceVoiceDocumentIds': '{"legacy-source":"$workId"}',
+        });
+        final service = ReaderPreferencesService();
+        final profile = await service.load();
+        final cast = profile.characterSnapshot!.restore();
+        final kokoroVoices = KokoroVoiceCatalog.profilesForIds(
+          KokoroVoiceCatalog.bundledVoiceIds,
+        );
+        CastVoiceAssignment? resolveKokoro(WorkCharacterStore owner) => owner
+            .resolve(
+              workId: workId,
+              engineId: 'kokoro',
+              voices: kokoroVoices,
+              narratorVoiceId: narrator,
+            )
+            .forCastId(castId);
+
+        expect(profile.ttsEngineId, 'kokoro');
+        expect(profile.selectedVoiceId, narrator);
+        expect(resolveKokoro(cast)?.effectiveVoiceId, savedCastVoice);
+
+        await MlxVoiceLibrary.load();
+        const fishEngine = 'fish_drama3_4bit';
+        final fishVoices = mlxVoicesFor(fishEngine);
+        final fishVoiceIds = fishVoices.map((voice) => voice.id).toSet();
+        expect(fishVoiceIds, isNotEmpty);
+        expect(
+          fishVoiceIds.intersection({
+            narrator,
+            savedCastVoice,
+            editedCastVoice,
+          }),
+          isEmpty,
+        );
+
+        final fishAssignment = cast
+            .resolve(
+              workId: workId,
+              engineId: fishEngine,
+              voices: fishVoices,
+              narratorVoiceId: defaultVoiceIdFor(fishEngine),
+            )
+            .forCastId(castId)!;
+        expect(
+          fishAssignment.decisionKind,
+          VoiceAssignmentDecisionKind.automatic,
+        );
+        expect(fishVoiceIds, contains(fishAssignment.effectiveVoiceId));
+        expect(cast.selections(workId), {castId: savedCastVoice});
+
+        cast.select(workId, castId, editedCastVoice);
+        await service.save(
+          ttsEngineId: profile.ttsEngineId,
+          selectedVoiceId: profile.selectedVoiceId,
+          narratorVoiceIds: const {'kokoro': narrator},
+          fontFamily: profile.fontFamily,
+          fontScale: profile.fontScale,
+          appearanceMode: profile.appearanceMode,
+          multiVoiceEnabled: profile.multiVoiceEnabled,
+          voiceSpeeds: profile.voiceSpeeds,
+          storedDocumentCastVoiceAssignments: cast.legacySelections,
+          sourceVoiceDocumentIds: profile.sourceVoiceDocumentIds,
+          characterSnapshot: cast.snapshot(),
+        );
+
+        final restored = await ReaderPreferencesService().load();
+        final restoredCast = restored.characterSnapshot!.restore();
+        expect(restored.ttsEngineId, 'kokoro');
+        expect(restored.selectedVoiceId, narrator);
+        expect(restored.narratorVoiceIds, {'kokoro': narrator});
+        expect(restored.voiceSpeeds, {narrator: 1.15, savedCastVoice: 0.9});
+        expect(restored.sourceVoiceDocumentIds, {'legacy-source': workId});
+        expect(resolveKokoro(restoredCast)?.effectiveVoiceId, editedCastVoice);
+        final selection = restoredCast.character(workId, castId)!.selectedVoice;
+        expect(selection.mode, VoiceSelectionMode.explicit);
+        expect(selection.revision, 2);
+      },
+    );
 
     test(
       'VS17 migration writes one owner; Reset and aliases survive a preference reload',
