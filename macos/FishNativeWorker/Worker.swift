@@ -17,7 +17,20 @@ private final class ResidentWorker {
     private let idle = DispatchGroup()
     private var model: FishAudioDrama3Model?
     private var current: (String, Task<Void, Never>)?
-    private static let revision = "2b0c8028998533972e77359cce56b8bf1c5d6d4a"
+    // The service authenticates the checkpoint directory against its manifest.
+    // Keep the worker's accepted model/precision identities explicit as well.
+    private static let checkpoints = [
+        "fish_drama3_4bit": "mlx-community/fish-audio-drama-3-4bit@2b0c8028998533972e77359cce56b8bf1c5d6d4a",
+        "fish_drama3_8bit": "mlx-community/fish-audio-drama-3-8bit@fedc7cc92bab5a180709cbaae6208d10b390bb97",
+        "fish_drama3": "mlx-community/fish-audio-drama-3-bf16@8c5496f9af370bb9342ab98130b27b5389d1b1cb",
+    ]
+
+    private static func acceptsCheckpoint(_ checkpoint: String, for modelId: String) -> Bool {
+        guard let expected = checkpoints[modelId] else { return false }
+        if checkpoint == expected { return true }
+        // Earlier owners passed only the revision for the original 4-bit model.
+        return modelId == "fish_drama3_4bit" && expected.split(separator: "@").last == checkpoint[...]
+    }
 
     func send(_ object: [String: Any]) {
         output.lock()
@@ -54,12 +67,14 @@ private final class ResidentWorker {
             do {
                 switch op {
                 case "load":
-                    guard model == nil, input["modelId"] as? String == "fish_drama3_4bit",
+                    guard model == nil, let modelId = input["modelId"] as? String,
                           let checkpoint = input["checkpoint"] as? String,
-                          [Self.revision, FishAudioDrama3Model.defaultModelId + "@" + Self.revision].contains(checkpoint),
-                          let path = input["modelDirectory"] as? String, path.hasPrefix("/"),
-                          let limit = input["memoryLimitBytes"] as? Int, limit > 0, limit <= 100_000_000_000
-                    else { throw WorkerError("Expected the verified 4-bit pin and an admitted memory limit") }
+                          Self.acceptsCheckpoint(checkpoint, for: modelId),
+                          let path = input["modelDirectory"] as? String, path.hasPrefix("/")
+                    else { throw WorkerError("Expected an unloaded worker and a verified Fish checkpoint for the requested profile") }
+                    guard let limit = input["memoryLimitBytes"] as? Int,
+                          limit > 0, limit <= 100_000_000_000
+                    else { throw WorkerError("Expected an admitted Fish memory limit") }
                     Memory.memoryLimit = limit
                     model = try await FishAudioDrama3Model.fromBundle(URL(fileURLWithPath: path))
                 case "synthesize":
@@ -70,6 +85,8 @@ private final class ResidentWorker {
                 default: throw WorkerError("Unknown Fish worker command")
                 }
                 reply = ["ok": true]
+            } catch let error as FishAudioError {
+                reply = ["ok": false, "message": Task.isCancelled ? "Cancelled" : error.description]
             } catch {
                 reply = ["ok": false, "message": Task.isCancelled ? "Cancelled" : error.localizedDescription]
             }

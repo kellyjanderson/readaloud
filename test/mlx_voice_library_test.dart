@@ -15,6 +15,14 @@ void main() {
 
   test('model startup never downloads unrequested reference voices', () async {
     var networkClients = 0;
+    const channel = MethodChannel('read_aloud/mlx_tts_lifecycle');
+    final messenger =
+        TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
+    messenger.setMockMethodCallHandler(channel, (call) async {
+      if (call.method == 'fishModelLocations') return <String, String>{};
+      return null;
+    });
+    addTearDown(() => messenger.setMockMethodCallHandler(channel, null));
     final processor = MlxSpeechWorkerChunkProcessor(
       engineId: 'fish_drama3',
       modelPath: '',

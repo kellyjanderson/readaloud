@@ -1,0 +1,37 @@
+--- a/Sources/MLXAudioTTS/Models/MossTTS/MossTTSModel.swift
++++ b/Sources/MLXAudioTTS/Models/MossTTS/MossTTSModel.swift
+@@ -412,6 +412,7 @@
+         var currentInputIDs = inputIDs
+         var generationIDs = inputIDs
+         var isStopping = false
++        var completedAudio = false
+         var audioLengths = 0
+         var delayedLengths = Int.max
+
+@@ -436,6 +437,7 @@
+         ]
+
+         for timeStep in 0 ..< maxNewTokens {
++            try Task.checkCancellation()
+             let outputs = try self(inputIDs: currentInputIDs, cache: cache)
+             let nextTokenLogits = outputs.enumerated().map { index, logits in
+                 logits[0..., -1, 0...] / MLXArray(index == 0 ? textTemperature : audioTemperature)
+@@ -505,6 +507,7 @@
+                 audioLengths += 1
+             }
+             if nextTextTokenValue == config.audioEndTokenID {
++                completedAudio = true
+                 audioLengths = 0
+             }
+             if delayedLengths == Int.max && nextTextTokenValue == config.audioAssistantDelaySlotTokenID {
+@@ -526,6 +529,10 @@
+             if isStopping { break }
+         }
+
++        try Task.checkCancellation()
++        guard isStopping, completedAudio else {
++            throw AudioGenerationError.generationFailed("MOSS reached its token limit before speech ended.")
++        }
+         var startIndex = Self.findLastEqual(inputIDs[0, 0..., 0], target: config.imStartTokenID)
+         startIndex = startIndex != -1 ? startIndex + 3 : seqLen
+         let startLength = seqLen - startIndex

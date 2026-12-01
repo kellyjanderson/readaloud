@@ -1,0 +1,164 @@
+{
+  "schema": "readaloud-native-qwen-reader-evidence-v1",
+  "issue": 184,
+  "datePacific": "2026-12-01",
+  "scope": "One signed background-only arm64 QA reader, normal document intake, reader controller, Qwen speech processor, authenticated launchd XPC service, packaged Swift helper, AVQueuePlayer and exact-PID CoreAudio process tap.",
+  "source": {
+    "integrationBase": "d56c74d954b789ee259a2243ccbcaa05ca3d78d1",
+    "integratedWorkingTreeAtBuild": true,
+    "testedSourceSHA256": {
+      "lib/src/services/fish_service_client.dart": "20571e0e6dc6289768a1f9772f54cddd65f61034bd4023da71fef8899e642eb3",
+      "lib/src/services/kokoro_tts_engine.dart": "57dbeac4a4554f0cffbcc41588426a1ef547cde84146afb5d90d9d38abf64a39",
+      "lib/src/services/mlx_speech_worker_processor.dart": "a28b244defff8a17261d0655e983b285d86720cd99a69f4ac43c643df3e10c43",
+      "macos/FishService/FishService.swift": "3e7f00f81543dbf7ee293d5af5caa06b7bc7d70a1bab01e26dd4af46d83d8d64",
+      "macos/FishService/FishServiceMain.swift": "ce657515731ae004f0ed4baf5b101a8f106f5c74c09546f2384bdcc7e20eba9e",
+      "macos/Runner/FishServiceBridge.swift": "09b5ba31a290c426a9ef63c105ac0fa27808c1869c77a4d6f9da6e784f42df62",
+      "tools/embed_fish_service.sh": "b9b1835e257111180628de14ebc610bb334c9eda16f2755889f8f3dfa603e6f6",
+      "tools/qwen_reader_probe.dart": "368866c2ae5ec9606058028019c98d813b8e8824fa44e4cbbb511b81d2702c31"
+    },
+    "workerSourceCommit": "d949b53a4e7318ba03816d5f6e4ef1a3932658c7",
+    "workerDependencyCommit": "c7755e2504181a771941bb6f9f26ea79b3cdfce3",
+    "mlxSwiftVersion": "0.33.0"
+  },
+  "device": {
+    "name": "Apple M5 Max",
+    "physicalBytes": 137438953472,
+    "macOS": "27.0.1",
+    "build": "26A434"
+  },
+  "checkpoint": "mlx-community/Qwen3-TTS-12Hz-1.7B-Base-bf16@a6eb4f68e4b056f1215157bb696209bc82a6db48",
+  "verifiedSnapshotFiles": 12,
+  "verifiedSnapshotBytes": 4544210194,
+  "observedArtifactModelIdentity": "fish-service-v1/native/qwen3_tts_base_1_7b@a6eb4f68e4b056f1215157bb696209bc82a6db48",
+  "reportedRuntimeVersion": "qwen3-tts-base-bf16-shared-native-v1",
+  "referenceSHA256": {
+    "ava": "d4e1e097a0fe6e9d894846f5891cd553bc9f5b092d98f7a81f58116a3363492f",
+    "ben": "0a88cd844a47d1059dc755dacc7a9cb7fca0ebee4680bfbaf73dd378d1a8a308"
+  },
+  "package": {
+    "arm64": true,
+    "appSandbox": true,
+    "dartDefine": "READALOUD_NATIVE_QWEN_BASE=true",
+    "readerCDHash": "be7c72ac477bdc19f36f25a1a50c18260298fd2b",
+    "serviceCDHash": "40fd8aa7b712997773e1a300dad68b862fe9459f",
+    "serviceSHA256": "bccc38360ed7b2d025e78f9eaededb679e2cb39e131d31897f4c3048ba5bcb1d",
+    "qwenWorkerCDHash": "925468fe2d0eee917901b931fe69fb4963bae2ac",
+    "qwenWorkerSHA256": "58e50642ba73dcdde0ec888beb784356ebcac6805c6267dd4cdcbe33b833856b",
+    "qwenMetalSHA256": "1802f1eba2f0997d4eb0e538b64b261dd21e7fd7f3847b955361f272f4bbf69f",
+    "qwenInfoSHA256": "b7591c75ce821c330fd3571b62b62e52ecfc9503876ee86dc5b7cf3dcc3da25c",
+    "qwenLockfileSHA256": "74d6ea6d51f4b0afe385b693ccbdab72d355cc5d4f5ff4c04d36edb58c60f5a4"
+  },
+  "isolation": {
+    "readerSandboxNetworkClientEntitlement": false,
+    "qaServiceAndWorkerNetworkDenied": true,
+    "installedHubWriteDenied": true,
+    "outputDeviceUID": "BlackHole16ch_UID",
+    "defaultOutputUnchanged": true,
+    "preexistingReaderSamePID": true,
+    "targetActivations": 0,
+    "normalQuitVerified": true,
+    "survivingOwnedProcesses": 0
+  },
+  "timing": {
+    "dartEntryToStartupCompleteMillis": 3922,
+    "nativeDocumentChannelRegistrationToFirstSpeechMillis": 18770.769,
+    "captureClock": "First turn uses the process tap callback receipt at the first sample crossing the 0.01 threshold. Other turns use the first callback receipt and the capture frame clock, so those are estimates.",
+    "staging": "Startup and route verification precede all Opens. A silent app-only route kept the tap active. Each Play is a file-signaled controller request after the target document prepared a range and acknowledged explicit voice selection.",
+    "launchBoundary": "The OS launch request timestamp was not collected. Native document channel registration is a later app log timestamp.",
+    "acceptance": "Timing is diagnostic through native speech migration. Physical speaker onset and ungated Open-to-Play timing remain unmeasured."
+  },
+  "capture": {
+    "mechanism": "CoreAudioProcessTap",
+    "readerPID": 16923,
+    "sampleRate": 48000,
+    "frames": 1300992,
+    "sha256": "3eabe17e3fcf109ac6cd9c25762ff895d2880e12ac130c528ddc724248376d85",
+    "lossCounters": {
+      "droppedBuffers": 0,
+      "poolOverflows": 0,
+      "deviceOverloads": 0,
+      "timestampDiscontinuities": 0,
+      "formatChanges": 0,
+      "callbackStalls": 0
+    },
+    "peakOutsideMatchedTurnsWith250msAllowance": 0.0,
+    "wordEvidence": "Local Whisper base CPU transcription of each matched per-process recording interval.",
+    "speakerEvidence": "Qwen Base CPU speaker encoder from the pinned snapshot; uncalibrated",
+    "turns": [
+      {
+        "turn": 1,
+        "input": "The morning train had already left. Wait by the oak tree.",
+        "inputSHA256": "75e03a1e01ecf3bef3672c691f15c0065a7188373a2d76f30a34097b8c95b1ba",
+        "voice": "library_ava",
+        "completedSourceWords": 11,
+        "synthesisCalls": 1,
+        "queuedPackets": 5,
+        "queuedPCMFramesAt24kHz": 76200,
+        "captureOnsetFrameAt48kHz": 693554,
+        "fullWaveformCosine": 0.9999856327877862,
+        "lowestActive250msCosine": 0.9998942809292867,
+        "finalActive250msCosine": 0.9999904631400565,
+        "capturedTranscript": "The morning train had already left, wait by the oak tree.",
+        "speakerCosineVersusReferences": {
+          "ava": 0.9665225148200989,
+          "ben": 0.9065584540367126
+        },
+        "openEventToPlayGateMillis": 201.157,
+        "openEventToFirstSpeechMillis": 14317.769,
+        "playGateToFirstSpeechMillis": 14116.612,
+        "playGateToNaturalEOFMillis": 17318.242
+      },
+      {
+        "turn": 2,
+        "input": "The morning train had already left. Bring the silver key.",
+        "inputSHA256": "deea0d13f6c82a40212de26833d8a6cf28418ddf603009369672e39f9de0eaa6",
+        "voice": "library_ben",
+        "completedSourceWords": 10,
+        "synthesisCalls": 1,
+        "queuedPackets": 6,
+        "queuedPCMFramesAt24kHz": 93384,
+        "captureOnsetFrameAt48kHz": 891322,
+        "fullWaveformCosine": 0.9999799972140937,
+        "lowestActive250msCosine": 0.9997956601860035,
+        "finalActive250msCosine": 0.9999901118795717,
+        "capturedTranscript": "The morning train had already left.\n Bring the silver key.",
+        "speakerCosineVersusReferences": {
+          "ava": 0.9092122316360474,
+          "ben": 0.9684962630271912
+        },
+        "openEventToPlayGateMillis": 201.351,
+        "openEventToFirstSpeechMillis": 881.339,
+        "playGateToFirstSpeechMillis": 679.988,
+        "playGateToNaturalEOFMillis": 4679.363
+      },
+      {
+        "turn": 3,
+        "input": "The morning train had already left. Ring the bronze bell.",
+        "inputSHA256": "2257b57ebca158de2139dd7fa7673e8cf6828c29a7f07681c0e894b58bfb5312",
+        "voice": "library_ava",
+        "completedSourceWords": 10,
+        "synthesisCalls": 1,
+        "queuedPackets": 5,
+        "queuedPCMFramesAt24kHz": 85008,
+        "captureOnsetFrameAt48kHz": 1127711,
+        "fullWaveformCosine": 0.9999792096099982,
+        "lowestActive250msCosine": 0.9999011027776966,
+        "finalActive250msCosine": 0.9999941030753061,
+        "capturedTranscript": "The morning train had already left.\n Ring the bronze bell.",
+        "speakerCosineVersusReferences": {
+          "ava": 0.9638168811798096,
+          "ben": 0.9045839309692383
+        },
+        "openEventToPlayGateMillis": 199.806,
+        "openEventToFirstSpeechMillis": 882.11,
+        "playGateToFirstSpeechMillis": 682.304,
+        "playGateToNaturalEOFMillis": 4279.995
+      }
+    ]
+  },
+  "limits": [
+    "Three short English documents with one reference per turn and explicit reader-controller voice selection.",
+    "Human listening, physical-output validation, consumer release acceptance and minimum macOS version testing remain open.",
+    "Bundled sign/route proof is for this opt-in instrumented QA app. Later unrelated integration changes retain their own evidence."
+  ]
+}

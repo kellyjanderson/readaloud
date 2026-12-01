@@ -1,0 +1,216 @@
+{
+  "schema": "readaloud-qwen-original-three-turn-comparison-v1",
+  "datePacific": "2026-12-01",
+  "fixtureSHA256": "fb607a8922998e2686611c5afb49b87e17f567b5a638e688f6dc5cbbbd1ebaa7",
+  "speakerMethod": "Pinned Qwen Base MLX CPU encoder, L2-normalized cosine versus two complete references, reduced from original PCM to 24 kHz.",
+  "speakerEncoderCheckpoint": "mlx-community/Qwen3-TTS-12Hz-1.7B-Base-bf16@a6eb4f68e4b056f1215157bb696209bc82a6db48",
+  "references": {
+    "library_ben": {
+      "sha256": "0a88cd844a47d1059dc755dacc7a9cb7fca0ebee4680bfbaf73dd378d1a8a308",
+      "asset": "assets/voice_library/ben.wav",
+      "sampleRateHz": 24000,
+      "frames": 247680
+    },
+    "library_audrey": {
+      "sha256": "d4ffe59104bd027141bd73848592bec76225e9e45a4131869498b277e557684b",
+      "asset": "assets/voice_library/audrey.wav",
+      "sampleRateHz": 24000,
+      "frames": 261120
+    }
+  },
+  "referenceControls": {
+    "method": "Compare disjoint time halves of each supplied reference to the opposite half of both references.",
+    "fullReferenceCrossCosine": 0.9406346331943726,
+    "firstHalfVersusSecondHalf": {
+      "library_audrey": {
+        "library_audrey": 0.9905835868880651,
+        "library_ben": 0.936837425826642
+      },
+      "library_ben": {
+        "library_audrey": 0.9333165101526311,
+        "library_ben": 0.9921525886057054
+      }
+    }
+  },
+  "checkpoint": "mlx-community/Qwen3-TTS-12Hz-1.7B-Base-bf16@a6eb4f68e4b056f1215157bb696209bc82a6db48",
+  "nativeWorkerSHA256": "d4bcc71088f8d85f0a52d14d2c36189b3508ab9af195139401caf0f07ea77600",
+  "nativeMetalSHA256": "1802f1eba2f0997d4eb0e538b64b261dd21e7fd7f3847b955361f272f4bbf69f",
+  "renderFixture": "Original N01 Audrey, Ben, Audrey text and pinned library references.",
+  "comparisonReceiptSHA256": "770898729663817854ae8c2c67052a5c2cecc3ad1b82dcc70303f192d6bee4b6",
+  "loadProgress": {
+    "verificationEvents": 80,
+    "initialBytes": 0,
+    "finalBytes": 4544210194,
+    "totalBytes": 4544210194,
+    "strictlyIncreasing": true,
+    "largestByteStep": 67108864,
+    "modelLoadingBeforeTerminalSuccess": true
+  },
+  "runIsolation": "Fresh resident native and Python children ran serially with network and model-hub write access denied.",
+  "software": {
+    "nativeMLXSwift": "0.33.0",
+    "python": "3.12.13",
+    "pythonMLX": "0.32.4",
+    "pythonMLXAudio": "0.6.3",
+    "transcription": "Local whisper.cpp CPU, Whisper base"
+  },
+  "evidenceLimits": [
+    "Direct worker PCM, two references and three short lines. The separate signed reader receipt retains its own fixture and scope.",
+    "A fresh process can reuse operating-system shader and filesystem caches. First PCM is timed after each synthesize request. The Python worker reports its first packet after its non-streaming generation call.",
+    "The speaker ranking is a two-reference diagnostic with uncalibrated absolute cosines. Human listening remains open."
+  ],
+  "cases": [
+    {
+      "backend": "native",
+      "loadSeconds": 3.0809529999969527,
+      "peakFootprintBytes": 10799485752,
+      "rows": [
+        {
+          "turn": 1,
+          "text": "The lantern burned beside the gate.",
+          "transcript": "The lantern burned beside the gate.",
+          "transcriptExactIgnoringCaseAndPunctuation": true,
+          "processStateAtRender": "first render after fresh process load",
+          "firstPCMSeconds": 8.038310000003548,
+          "completeSeconds": 8.550514000002295,
+          "sampleRateHz": 24000,
+          "frames": 57600,
+          "wavSHA256": "79eb453c7ec13c35b050be2426d2a1fc4a22bcbe1007dd5c7a854dae75008e2a",
+          "expectedVoice": "library_audrey",
+          "cosinesByReference": {
+            "library_audrey": 0.9860969652809743,
+            "library_ben": 0.9367731879817692
+          },
+          "rankedVoices": [
+            "library_audrey",
+            "library_ben"
+          ],
+          "expectedMinusAlternate": 0.04932377729920512,
+          "expectedRankedFirst": true
+        },
+        {
+          "turn": 2,
+          "text": "Please bring the blue notebook.",
+          "transcript": "Please bring the blue notebook.",
+          "transcriptExactIgnoringCaseAndPunctuation": true,
+          "processStateAtRender": "resident process",
+          "firstPCMSeconds": 0.19113300000026356,
+          "completeSeconds": 0.686612999998033,
+          "sampleRateHz": 24000,
+          "frames": 55680,
+          "wavSHA256": "95caf2186626f3a90b9b126e8b9de9e27b3dcde27608194643f0ce444632b2d5",
+          "expectedVoice": "library_ben",
+          "cosinesByReference": {
+            "library_audrey": 0.9416812608367553,
+            "library_ben": 0.9827071347239161
+          },
+          "rankedVoices": [
+            "library_ben",
+            "library_audrey"
+          ],
+          "expectedMinusAlternate": 0.041025873887160835,
+          "expectedRankedFirst": true
+        },
+        {
+          "turn": 3,
+          "text": "She closed the garden gate.",
+          "transcript": "She closed the garden gate.",
+          "transcriptExactIgnoringCaseAndPunctuation": true,
+          "processStateAtRender": "resident process",
+          "firstPCMSeconds": 0.17971000001125503,
+          "completeSeconds": 0.6814750000048662,
+          "sampleRateHz": 24000,
+          "frames": 55680,
+          "wavSHA256": "c519b54715aadc3fbd1f8cb23732ec2f2ab6d95e19a55fa67dc0289deaeead33",
+          "expectedVoice": "library_audrey",
+          "cosinesByReference": {
+            "library_audrey": 0.985499202422502,
+            "library_ben": 0.9339858309313073
+          },
+          "rankedVoices": [
+            "library_audrey",
+            "library_ben"
+          ],
+          "expectedMinusAlternate": 0.051513371491194726,
+          "expectedRankedFirst": true
+        }
+      ]
+    },
+    {
+      "backend": "python",
+      "loadSeconds": 1.6966410000022734,
+      "peakFootprintBytes": 9067303376,
+      "rows": [
+        {
+          "turn": 1,
+          "text": "The lantern burned beside the gate.",
+          "transcript": "The lantern burned beside the gate.",
+          "transcriptExactIgnoringCaseAndPunctuation": true,
+          "processStateAtRender": "first render after fresh process load",
+          "firstPCMSeconds": 0.9646619999984978,
+          "completeSeconds": 0.9651580000063404,
+          "sampleRateHz": 24000,
+          "frames": 69120,
+          "wavSHA256": "beb3387ef314a05e1c871cb39f11cd564e1457a5ed30337f532f797889c787e1",
+          "expectedVoice": "library_audrey",
+          "cosinesByReference": {
+            "library_audrey": 0.9915051562217836,
+            "library_ben": 0.938798342990868
+          },
+          "rankedVoices": [
+            "library_audrey",
+            "library_ben"
+          ],
+          "expectedMinusAlternate": 0.05270681323091564,
+          "expectedRankedFirst": true
+        },
+        {
+          "turn": 2,
+          "text": "Please bring the blue notebook.",
+          "transcript": "Please bring the blue notebook.",
+          "transcriptExactIgnoringCaseAndPunctuation": true,
+          "processStateAtRender": "resident process",
+          "firstPCMSeconds": 0.6948550000088289,
+          "completeSeconds": 0.6954610000102548,
+          "sampleRateHz": 24000,
+          "frames": 48000,
+          "wavSHA256": "e1692f38017f7c8c59f9bad984f0e9b9bf7563415e98255f1f5c6456ed66a956",
+          "expectedVoice": "library_ben",
+          "cosinesByReference": {
+            "library_audrey": 0.9415726399358486,
+            "library_ben": 0.9799439164972928
+          },
+          "rankedVoices": [
+            "library_ben",
+            "library_audrey"
+          ],
+          "expectedMinusAlternate": 0.038371276561444234,
+          "expectedRankedFirst": true
+        },
+        {
+          "turn": 3,
+          "text": "She closed the garden gate.",
+          "transcript": "She closed the garden gate.",
+          "transcriptExactIgnoringCaseAndPunctuation": true,
+          "processStateAtRender": "resident process",
+          "firstPCMSeconds": 0.6457220000011148,
+          "completeSeconds": 0.6461580000031972,
+          "sampleRateHz": 24000,
+          "frames": 46080,
+          "wavSHA256": "600ed2b7aafa55538176c384898887d544e17b8ccf23b42d91212442ffb9f6d9",
+          "expectedVoice": "library_audrey",
+          "cosinesByReference": {
+            "library_audrey": 0.9851919336098988,
+            "library_ben": 0.926450701656711
+          },
+          "rankedVoices": [
+            "library_audrey",
+            "library_ben"
+          ],
+          "expectedMinusAlternate": 0.05874123195318781,
+          "expectedRankedFirst": true
+        }
+      ]
+    }
+  ]
+}

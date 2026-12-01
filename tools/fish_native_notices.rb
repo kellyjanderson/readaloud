@@ -6,9 +6,9 @@ require 'open3'
 require 'pathname'
 
 package = Pathname(ARGV.fetch(0)).expand_path
-output = package.join('.build/release/FishNativeNotices')
+output = package.join('.build/release', ARGV.fetch(1, 'FishNativeNotices'))
 FileUtils.mkdir_p(output)
-FileUtils.cp(package.join('LICENSE'), output.join('speech-swift-LICENSE'))
+FileUtils.cp(package.join('LICENSE'), output.join(ARGV.fetch(2, 'speech-swift-LICENSE')))
 FileUtils.cp(package.join('Package.resolved'), output)
 package.join('.build/checkouts').children.sort.each do |repo|
   list, status = Open3.capture2('git', '-C', repo.to_s, 'ls-files', '-z')

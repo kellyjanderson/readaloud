@@ -1,0 +1,192 @@
+{
+  "schema": "readaloud-direct-fish-bf16-comparison-v1",
+  "sourceCommit": "105afd3a1709833db017f0ce84e6a761af9cc94c",
+  "device": {
+    "identity": "Apple M5 Max/137438953472",
+    "macOS": "27.0.1",
+    "architecture": "arm64"
+  },
+  "checkpoint": "mlx-community/fish-audio-drama-3-bf16@8c5496f9af370bb9342ab98130b27b5389d1b1cb",
+  "checkpointFiles": 26,
+  "checkpointBytes": 72376553253,
+  "scope": "One offline direct native worker run with five rendered mono WAV outputs. Python was refused at memory preflight before a worker started. Native used the installed exact pin and validated header layout and metadata digests before loading.",
+  "memory": {
+    "minimumDiagnosticAdmissionBytes": 95000000000,
+    "wholeProcessGuardBytes": 99000000000,
+    "osReserveBytes": 6871947673,
+    "sampleIntervalSeconds": 0.3,
+    "scope": "Sampled concurrent runner and worker physical footprint under diagnostic admission criteria."
+  },
+  "native": {
+    "admittedPreflightBytes": 98990464152,
+    "availablePreflightBytes": 108584026112,
+    "pressureAtPreflight": 1,
+    "peakWholeBytes": 74648178792,
+    "minimumAvailableBytes": 40085995520,
+    "coldLoadSeconds": 6.739,
+    "workerPID": 3116,
+    "runnerPID": 3102,
+    "workerExit": 0,
+    "shutdownAcknowledged": true,
+    "guardAbort": null,
+    "sdkCommit": "8effd8f8cbcb6aa1b9355cc6120c2290f05eafd7",
+    "binarySHA256": "dc9616c6abf0b1066ae4cb53cf769b06ab261df1e0b419b8cce5e822b4edd5ab",
+    "minimumDeployment": "macOS 15.0"
+  },
+  "python": {
+    "status": "refused before starting worker",
+    "requiredDiagnosticAdmissionBytes": 95000000000,
+    "admittedPreflightBytes": 65424467559,
+    "availablePreflightBytes": 72296415232,
+    "pressureAtPreflight": 1,
+    "runnerPID": 16639,
+    "verifiedAssetsThisRun": false,
+    "renderedPassages": 0,
+    "candidateRuntime": {
+      "python": "3.12.13",
+      "mlx": "0.32.4",
+      "mlx-audio": "0.6.3"
+    },
+    "headroomShortfallBytes": 29575532441
+  },
+  "fixture": {
+    "pcm": "44.1 kHz mono signed 16-bit",
+    "asr": "Local whisper.cpp large-v3-turbo, CPU",
+    "firstPCMScope": "Synthesis command to first emitted worker PCM notification. Python uses file spooling; native uses framed PCM.",
+    "timingScope": "Native load timing starts after offline metadata validation. Python stopped at preflight.",
+    "pitchMethod": "45 ms mean-centered normalized autocorrelation at 8 kHz over 75\u2013400 Hz; selected periodic windows. Pitch provides supporting separation evidence only.",
+    "references": {
+      "audrey": {
+        "medianF0Hz": 216.2,
+        "periodicWindows": 578,
+        "sha256": "d4ffe59104bd027141bd73848592bec76225e9e45a4131869498b277e557684b"
+      },
+      "ben": {
+        "medianF0Hz": 80.8,
+        "periodicWindows": 177,
+        "sha256": "0a88cd844a47d1059dc755dacc7a9cb7fca0ebee4680bfbaf73dd378d1a8a308"
+      }
+    },
+    "renders": [
+      {
+        "label": "neutral",
+        "text": "The lantern burned beside the gate.",
+        "voiceID": "library_audrey",
+        "referenceSHA256": "d4ffe59104bd027141bd73848592bec76225e9e45a4131869498b277e557684b",
+        "native": {
+          "firstPCMSeconds": 5.693,
+          "renderSeconds": 7.089,
+          "packets": 33,
+          "frames": 100352,
+          "terminalOK": true,
+          "transcript": "The lantern burned beside the gate.",
+          "wordSequenceMatches": true,
+          "wordCount": 6,
+          "finalWord": "gate",
+          "durationSeconds": 2.2756,
+          "rmsDBFS": -20.04,
+          "saturatedFrames": 0,
+          "wavSHA256": "c782b16a9fb7ac311e2748b734219a5d42f56f49154d74d0e38a1086e67e51d7",
+          "periodicWindows": 151,
+          "medianF0Hz": 216.2
+        }
+      },
+      {
+        "label": "ben",
+        "text": "Please bring the blue notebook.",
+        "voiceID": "library_ben",
+        "referenceSHA256": "0a88cd844a47d1059dc755dacc7a9cb7fca0ebee4680bfbaf73dd378d1a8a308",
+        "native": {
+          "firstPCMSeconds": 0.798,
+          "renderSeconds": 1.882,
+          "packets": 26,
+          "frames": 79872,
+          "terminalOK": true,
+          "transcript": "Please bring the blue notebook.",
+          "wordSequenceMatches": true,
+          "wordCount": 5,
+          "finalWord": "notebook",
+          "durationSeconds": 1.8112,
+          "rmsDBFS": -18.4,
+          "saturatedFrames": 0,
+          "wavSHA256": "957a1f4e55aaba066456c4d41533a16a7426ea8dfc3d94fe851a066827980f5e",
+          "periodicWindows": 97,
+          "medianF0Hz": 101.3
+        }
+      },
+      {
+        "label": "return",
+        "text": "The porch was quiet.",
+        "voiceID": "library_audrey",
+        "referenceSHA256": "d4ffe59104bd027141bd73848592bec76225e9e45a4131869498b277e557684b",
+        "native": {
+          "firstPCMSeconds": 0.868,
+          "renderSeconds": 1.787,
+          "packets": 23,
+          "frames": 69632,
+          "terminalOK": true,
+          "transcript": "The porch was quiet.",
+          "wordSequenceMatches": true,
+          "wordCount": 4,
+          "finalWord": "quiet",
+          "durationSeconds": 1.579,
+          "rmsDBFS": -20.96,
+          "saturatedFrames": 0,
+          "wavSHA256": "17768ec46c9a3f0f2f5575801378e3efea5fd2785b96afdcf8304c9c32c75750",
+          "periodicWindows": 65,
+          "medianF0Hz": 200.0
+        }
+      },
+      {
+        "label": "whisper",
+        "text": "[whispers] The lantern burned beside the gate.",
+        "voiceID": "library_audrey",
+        "referenceSHA256": "d4ffe59104bd027141bd73848592bec76225e9e45a4131869498b277e557684b",
+        "native": {
+          "firstPCMSeconds": 0.837,
+          "renderSeconds": 2.426,
+          "packets": 38,
+          "frames": 116736,
+          "terminalOK": true,
+          "transcript": "The lantern burned beside the gate.",
+          "wordSequenceMatches": true,
+          "wordCount": 6,
+          "finalWord": "gate",
+          "durationSeconds": 2.6471,
+          "rmsDBFS": -36.45,
+          "saturatedFrames": 0,
+          "wavSHA256": "3387d9f3285ec1bd5e4806a5954fd1816b73afd9af657994591c9bb648a6f509",
+          "periodicWindows": 0,
+          "medianF0Hz": null
+        }
+      },
+      {
+        "label": "shout",
+        "text": "[shouting] The lantern burned beside the gate.",
+        "voiceID": "library_audrey",
+        "referenceSHA256": "d4ffe59104bd027141bd73848592bec76225e9e45a4131869498b277e557684b",
+        "native": {
+          "firstPCMSeconds": 0.844,
+          "renderSeconds": 2.519,
+          "packets": 38,
+          "frames": 116736,
+          "terminalOK": true,
+          "transcript": "The lantern burned beside the gate!",
+          "wordSequenceMatches": true,
+          "wordCount": 6,
+          "finalWord": "gate",
+          "durationSeconds": 2.6471,
+          "rmsDBFS": -17.42,
+          "saturatedFrames": 0,
+          "wavSHA256": "223f9a6e4c88cc2d8ddd562135a8c0e009f433f0ba8949bcd246d6dfb41914b0",
+          "periodicWindows": 159,
+          "medianF0Hz": 266.7
+        }
+      }
+    ]
+  },
+  "limits": [
+    "Human voice identity, expressive quality and signed two-reader device playback require separate acceptance.",
+    "Elapsed timings are diagnostic under R3."
+  ]
+}

@@ -4,20 +4,85 @@ enum FishBackend: String, Hashable {
     case native, python
 }
 
-struct FishModel: Equatable {
-    static let id = "fish_drama3_4bit"
-    static let revision = "2b0c8028998533972e77359cce56b8bf1c5d6d4a"
-    let backend: FishBackend
+enum FishProfile: String, Hashable {
+    case fourBit = "fish_drama3_4bit"
+    case eightBit = "fish_drama3_8bit"
+    case bf16 = "fish_drama3"
+    case qwenBase = "qwen3_tts_base_1_7b"
+    case qwenCustomVoice = "qwen3_tts_1_7b"
+    case mossV15 = "moss_tts_8b"
+    case voxtralFull = "voxtral_4b"
+    case voxtralFast = "voxtral_4b_fast"
 
-    var identity: String { "fish-service-v1/\(backend.rawValue)/\(Self.id)@\(Self.revision)" }
+    var qwen: QwenNativeProfile? { QwenNativeProfile(rawValue: rawValue) }
+    var workerVerifiedName: String? {
+        switch self {
+        case .voxtralFull: "Voxtral full"
+        case .voxtralFast: "Voxtral Fast"
+        case .mossV15: "MOSS v1.5"
+        default: qwen?.name
+        }
+    }
+    var presetVoices: Set<String>? {
+        switch self {
+        case .qwenCustomVoice: QwenNativeProfile.customSpeakers
+        case .voxtralFull, .voxtralFast: VoxtralFullNativeProfile.presetVoices
+        default: nil
+        }
+    }
+
+    var revision: String {
+        switch self {
+        case .fourBit: "2b0c8028998533972e77359cce56b8bf1c5d6d4a"
+        case .eightBit: "fedc7cc92bab5a180709cbaae6208d10b390bb97"
+        case .qwenBase: QwenNativeProfile.base.revision
+        case .qwenCustomVoice: QwenNativeProfile.customVoice.revision
+        case .voxtralFull, .voxtralFast: VoxtralFullNativeProfile.revision
+        case .mossV15: MossNativeProfile.revision
+        case .bf16: "8c5496f9af370bb9342ab98130b27b5389d1b1cb"
+        }
+    }
+
+    var repository: String {
+        switch self {
+        case .fourBit: "mlx-community/fish-audio-drama-3-4bit"
+        case .eightBit: "mlx-community/fish-audio-drama-3-8bit"
+        case .qwenBase: QwenNativeProfile.base.repository
+        case .qwenCustomVoice: QwenNativeProfile.customVoice.repository
+        case .voxtralFull, .voxtralFast: VoxtralFullNativeProfile.repository
+        case .mossV15: MossNativeProfile.repository
+        case .bf16: "mlx-community/fish-audio-drama-3-bf16"
+        }
+    }
+    var checkpoint: String { "\(repository)@\(revision)" }
+
+    // Conservative cold load reserves. The 4-bit reserve retains N02's
+    // measured margin. The other reserves are gates for qualification.
+    var coldBytes: UInt64 {
+        switch self {
+        case .fourBit: 33_000_000_000
+        case .eightBit: 57_000_000_000
+        case .bf16: 95_000_000_000
+        case .qwenBase, .qwenCustomVoice: 14_000_000_000
+        case .voxtralFull, .voxtralFast: 24_000_000_000
+        case .mossV15: UInt64(MossNativeProfile.coldMemoryBytes)
+        }
+    }
+}
+
+struct FishModel: Hashable {
+    let backend: FishBackend
+    let profile: FishProfile
+
+    var identity: String { "fish-service-v1/\(backend.rawValue)/\(profile.rawValue)@\(profile.revision)" }
 }
 
 struct FishServiceConfiguration {
-    let workers: [FishBackend: FishWorkerCommand]
+    let workers: [FishModel: FishWorkerCommand]
     let scratch: URL
-    let coldBytes: UInt64
     let reservePerLease: UInt64
     var idleSeconds: Double = 8
+    var contentionSeconds: Double = 180
     var loadSeconds: Double = 180
     var renderSeconds: Double = 120
     let measure: (Set<pid_t>) throws -> FishMemorySample
@@ -53,17 +118,28 @@ final class FishLoadCancellation {
 
 private final class FishLease {
     let id = UUID().uuidString
+    weak var peer: FishServicePeer?
     let connection: UUID
     let pid: pid_t
+    let model: FishModel
+    let generation: String
+    var contentionDeadline: DispatchWorkItem?
     var requests: [String: FishRender] = [:]
     var queue: [FishRender] = []
     var seenRequests: [String: Int] = [:]
     var requestOrder: [String] = []
     var failure: FishServiceFailure?
 
-    init(connection: UUID, pid: pid_t) {
-        self.connection = connection
-        self.pid = pid
+    init(peer: FishServicePeer, model: FishModel, generation: String) {
+        self.peer = peer
+        connection = peer.id
+        pid = peer.pid
+        self.model = model
+        self.generation = generation
+    }
+
+    var identity: [String: String] {
+        ["sessionId": id, "generation": generation, "modelIdentity": model.identity]
     }
 
     func remember(_ id: String, revision: Int) {
@@ -76,6 +152,11 @@ private final class FishLease {
     }
 }
 
+private struct FishRetiredLease {
+    let identity: [String: String]
+    let failure: FishServiceFailure
+}
+
 private final class FishRender {
     static let maxBufferedBytes = 8 * 1024 * 1024
     let id: String
@@ -84,9 +165,8 @@ private final class FishRender {
     let token = UUID().uuidString
     let text: String
     let voice: String
-    let referenceAudio: Data
-    let referenceText: String
-    let referenceExtension: String
+    let reference: (audio: Data, transcript: String, fileExtension: String)?
+    let language: String
     var packets: [FishPCM] = []
     var offset = 0
     var bufferedBytes = 0
@@ -99,30 +179,42 @@ private final class FishRender {
     var cancelled = false
     var failure: FishServiceFailure?
 
-    init(fields: [String: Any], id: String, revision: Int, leaseID: UUID) throws {
+    init(fields: [String: Any], id: String, revision: Int, leaseID: UUID, profile: FishProfile) throws {
         guard let text = FishServiceWire.boundedString(fields["text"], bytes: 8192),
               !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
               let voice = FishServiceWire.boundedString(fields["voiceId"], bytes: 256),
-              let transcript = FishServiceWire.boundedString(fields["referenceText"], bytes: 8192),
-              let audio = fields["referenceAudio"] as? Data, (4...2_097_152).contains(audio.count),
               let priority = fields["priority"] as? String, ["playback", "export"].contains(priority) else {
-            throw FishServiceFailure("invalid_request", "Fish needs bounded text and a compatible reference recording and transcript.")
+            throw FishServiceFailure("invalid_request", "Speech rendering needs bounded text, a voice and a valid priority.")
         }
-        let magic = Array(audio.prefix(12))
-        if magic.starts(with: [82, 73, 70, 70]), magic.suffix(4).elementsEqual([87, 65, 86, 69]) {
-            referenceExtension = "wav"
-        } else if magic.starts(with: [73, 68, 51]) || (magic[0] == 0xff && magic[1] & 0xe0 == 0xe0) {
-            referenceExtension = "mp3"
+        if let presets = profile.presetVoices {
+            guard presets.contains(voice),
+                  fields["referenceAudio"] == nil, fields["referenceText"] == nil else {
+                throw FishServiceFailure("invalid_request", "The selected model requires a known preset voice without reference audio or transcript.")
+            }
+            reference = nil
         } else {
-            throw FishServiceFailure("invalid_request", "The Fish reference recording must be WAV or MP3.")
+            guard let transcript = FishServiceWire.boundedString(fields["referenceText"], bytes: 8192),
+                  let audio = fields["referenceAudio"] as? Data, (4...2_097_152).contains(audio.count) else {
+                throw FishServiceFailure("invalid_request", "The selected voice needs a compatible reference recording and transcript.")
+            }
+            let magic = Array(audio.prefix(12))
+            if magic.starts(with: [82, 73, 70, 70]), magic.suffix(4).elementsEqual([87, 65, 86, 69]) {
+                reference = (audio, transcript, "wav")
+            } else if magic.starts(with: [73, 68, 51]) || (magic[0] == 0xff && magic[1] & 0xe0 == 0xe0) {
+                reference = (audio, transcript, "mp3")
+            } else {
+                throw FishServiceFailure("invalid_request", "The reference recording must be WAV or MP3.")
+            }
         }
         self.id = id
         self.revision = revision
         self.leaseID = leaseID
         self.text = text
         self.voice = voice
-        self.referenceAudio = audio
-        self.referenceText = transcript
+        guard let language = FishServiceWire.boundedString(fields["language"] ?? "en", bytes: 64) else {
+            throw FishServiceFailure("invalid_request", "The reference voice language tag is invalid.")
+        }
+        self.language = language
     }
 }
 
@@ -160,8 +252,11 @@ final class FishService: NSObject, NSXPCListenerDelegate {
     private let peerLock = NSLock()
     private var peerCount = 0
     private var leases: [UUID: FishLease] = [:]
+    // Each consecutive group for the same exact model shares a prospective
+    // generation. It is assigned once and stays valid through promotion.
+    private var waiting: [FishLease] = []
     private var readyClients: [UUID] = []
-    private var generation = UUID().uuidString
+    private var generation: String?
     private var model: FishModel?
     private var worker: FishServiceWorker?
     private var workerID: UUID?
@@ -176,7 +271,7 @@ final class FishService: NSObject, NSXPCListenerDelegate {
     private var loadDetail: [String: Any] = ["stage": "modelLoading"]
     private var admission: FishMemorySample?
     private var activePeerCalls: [UUID: Int] = [:]
-    private var leaseFailures: [UUID: FishServiceFailure] = [:]
+    private var leaseFailures: [UUID: FishRetiredLease] = [:]
     private var lastServed: UUID?
     private var unavailableMemorySamples = 0
 
@@ -256,17 +351,24 @@ final class FishService: NSObject, NSXPCListenerDelegate {
             leaseFailures.removeValue(forKey: peer.id)
             return response
         }
-        if let failure = leaseFailures[peer.id] { throw failure }
-        guard let lease = leases[peer.id], lease.id == fields["sessionId"] as? String,
-              let model, model.identity == fields["modelIdentity"] as? String,
-              generation == fields["generation"] as? String else { throw staleLease }
-        let identity = sessionFields(lease, model: model)
+        if let retired = leaseFailures[peer.id], matches(fields, identity: retired.identity) {
+            if method == "close" {
+                leaseFailures.removeValue(forKey: peer.id)
+                return retired.identity.merging(["status": "closed"]) { _, new in new }
+            }
+            throw retired.failure
+        }
+        guard let lease = lease(for: peer.id), matches(fields, identity: lease.identity) else { throw staleLease }
+        let identity: [String: Any] = lease.identity
         if method == "close" {
             retire(peer.id)
             return identity.merging(["status": "closed"]) { _, new in new }
         }
         if let failure = lease.failure { throw failure }
-        if method == "status" { return status(lease, model: model) }
+        if method == "status" { return status(lease) }
+        guard leases[peer.id] === lease else {
+            throw FishServiceFailure("model_waiting", "This Fish profile is still waiting for the active readers.")
+        }
         guard let id = FishServiceWire.boundedString(fields["requestId"], bytes: 128),
               let revision = fields["revision"] as? Int, revision >= 0 else { throw invalid }
         let envelope = identity.merging(["requestId": id, "revision": revision]) { _, new in new }
@@ -279,7 +381,8 @@ final class FishService: NSObject, NSXPCListenerDelegate {
             guard lease.requests.count < 2 else {
                 throw FishServiceFailure("queue_full", "This reader already has two pending Fish renders.")
             }
-            let render = try FishRender(fields: fields, id: id, revision: revision, leaseID: peer.id)
+            let render = try FishRender(fields: fields, id: id, revision: revision, leaseID: peer.id,
+                                        profile: lease.model.profile)
             lease.requests[id] = render
             lease.remember(id, revision: revision)
             lease.queue.append(render)
@@ -306,62 +409,92 @@ final class FishService: NSObject, NSXPCListenerDelegate {
         guard fields["protocolVersion"] as? Int == FishServiceWire.version else {
             throw FishServiceFailure("protocol_mismatch", "This Fish service supports protocol 1. Install matching reader and service versions.")
         }
-        guard fields["modelId"] as? String == FishModel.id, fields["checkpoint"] as? String == FishModel.revision else {
-            throw FishServiceFailure("unsupported_model", "This Fish service supports the pinned Drama 3 4-bit checkpoint.")
+        guard let modelID = fields["modelId"] as? String, let profile = FishProfile(rawValue: modelID),
+              let checkpoint = fields["checkpoint"] as? String,
+              checkpoint == profile.revision || checkpoint == profile.checkpoint else {
+            throw FishServiceFailure("unsupported_model", "This Fish service requires an exact pinned checkpoint for the requested profile.")
         }
-        guard let name = fields["backend"] as? String, let backend = FishBackend(rawValue: name),
-              configuration.workers[backend] != nil else {
-            throw FishServiceFailure("unsupported_backend", "The requested Fish backend is unavailable on this installation.")
+        guard let name = fields["backend"] as? String, let backend = FishBackend(rawValue: name) else {
+            throw FishServiceFailure("unsupported_backend", "The requested Fish backend is unknown.")
+        }
+        let requested = FishModel(backend: backend, profile: profile)
+        guard configuration.workers[requested] != nil else {
+            throw FishServiceFailure("unsupported_backend",
+                "The requested \(profile.rawValue) profile is unavailable on the \(backend.rawValue) backend of this installation.")
         }
         if backend == .native {
             guard #available(macOS 15, *) else {
                 throw FishServiceFailure("unsupported_backend", "Native Fish requires macOS 15 or later.")
             }
         }
-        let requested = FishModel(backend: backend)
-        guard !stopping, model == nil || model == requested else {
-            throw FishServiceFailure("model_busy", "Another Fish identity is resident. Wait for its readers to finish and retry.")
-        }
-        if let lease = leases[peer.id] {
+        if let lease = lease(for: peer.id) {
+            guard lease.model == requested else {
+                throw FishServiceFailure("lease_active", "Close this reader's current Fish session before opening another profile.")
+            }
             if let failure = lease.failure { throw failure }
-            return status(lease, model: requested)
+            return status(lease)
         }
-        guard leases.count < 4 else {
+        guard leases.count + waiting.count < 4 else {
             throw FishServiceFailure("queue_full", "The Fish service already has four open reader leases.")
         }
+        if stopping || !waiting.isEmpty || (model != nil && model != requested) {
+            // Check the cost of admitting a waiter while the old owner is
+            // resident. A full cold check belongs after old-process exit.
+            let sample = try configuration.measure(roots(including: peer.pid))
+            let reserve = configuration.reservePerLease * UInt64(leases.count + waiting.count + 1)
+            guard try sample.budget() >= reserve else { throw memoryRefused }
+            let batch = waiting.last.flatMap { $0.model == requested ? $0.generation : nil } ?? UUID().uuidString
+            let lease = FishLease(peer: peer, model: requested, generation: batch)
+            waiting.append(lease)
+            armContentionDeadline(lease)
+            scheduleIdle()
+            return status(lease)
+        }
+        let lease = FishLease(peer: peer, model: requested, generation: generation ?? UUID().uuidString)
+        try admit(lease)
+        return status(lease)
+    }
+
+    private func admit(_ lease: FishLease) throws {
+        guard lease.peer?.isRetired == false else { throw staleLease }
         // Preflight counts each reader tree and the owner tree exactly once.
         // A warm join is measured with its actual reader already present.
-        let sample = try configuration.measure(roots(including: peer.pid))
+        let sample = try configuration.measure(roots(including: lease.pid))
         let leaseReserve = configuration.reservePerLease * UInt64(leases.count + 1)
         let loadedFootprint = worker.flatMap { sample.processFootprints[$0.process.processIdentifier] } ?? 0
-        let cold = ready ? 0 : configuration.coldBytes - min(configuration.coldBytes, loadedFootprint)
-        guard try sample.budget() >= cold + leaseReserve else {
-            throw FishServiceFailure("memory_refused",
-                "The Fish model and participating readers exceed measured headroom. Close a reader or try a smaller model.")
-        }
-        guard !leases.values.contains(where: { $0.failure != nil }) else { throw staleLease }
+        let coldBytes = lease.model.profile.coldBytes
+        let cold = ready ? 0 : coldBytes - min(coldBytes, loadedFootprint)
+        guard try sample.budget() >= cold + leaseReserve else { throw memoryRefused }
         admission = sample
         idle?.cancel()
         idle = nil
-        let lease = FishLease(connection: peer.id, pid: peer.pid)
-        leases[peer.id] = lease
-        if model == nil { start(requested) }
-        return status(lease, model: requested)
+        leases[lease.connection] = lease
+        if model == nil { start(lease) }
     }
 
-    private func sessionFields(_ lease: FishLease, model: FishModel) -> [String: Any] {
-        ["sessionId": lease.id, "generation": generation, "modelIdentity": model.identity]
+    private func matches(_ fields: [String: Any], identity: [String: String]) -> Bool {
+        identity.allSatisfy { fields[$0.key] as? String == $0.value }
     }
 
-    private func status(_ lease: FishLease, model: FishModel) -> [String: Any] {
-        var fields = sessionFields(lease, model: model)
-        fields["status"] = ready ? "ready" : "waiting"
+    private func lease(for peer: UUID) -> FishLease? {
+        leases[peer] ?? waiting.first { $0.connection == peer }
+    }
+
+    private func status(_ lease: FishLease) -> [String: Any] {
+        let admitted = leases[lease.connection] === lease
+        var fields: [String: Any] = lease.identity
+        fields["status"] = admitted && ready ? "ready" : "waiting"
         fields["ownerPID"] = Int(getpid())
         fields["loadCount"] = loadCount
         fields["protocolVersion"] = FishServiceWire.version
-        fields["backend"] = model.backend.rawValue
-        fields["modelId"] = FishModel.id
-        fields["checkpoint"] = FishModel.revision
+        fields["backend"] = lease.model.backend.rawValue
+        fields["modelId"] = lease.model.profile.rawValue
+        fields["checkpoint"] = lease.model.profile.revision
+        guard admitted else {
+            fields["stage"] = "modelContention"
+            fields["message"] = "\(lease.model.profile.rawValue) is waiting for other readers to release the shared model."
+            return fields
+        }
         if let worker { fields["workerPID"] = Int(worker.process.processIdentifier) }
         if !ready { fields.merge(loadDetail) { _, new in new } }
         if let admission { fields["memory"] = admission.fields }
@@ -370,14 +503,17 @@ final class FishService: NSObject, NSXPCListenerDelegate {
 
     private func roots(including pid: pid_t? = nil) -> Set<pid_t> {
         var roots = Set(leases.values.map(\.pid))
+        roots.formUnion(waiting.map(\.pid))
         roots.insert(getpid())
         if let pid { roots.insert(pid) }
         return roots
     }
 
-    private func start(_ requested: FishModel) {
-        guard let command = configuration.workers[requested.backend] else { return }
+    private func start(_ lease: FishLease) {
+        let requested = lease.model
+        guard let command = configuration.workers[requested] else { return }
         model = requested
+        generation = lease.generation
         let id = UUID()
         workerID = id
         let cancellation = FishLoadCancellation()
@@ -397,7 +533,7 @@ final class FishService: NSObject, NSXPCListenerDelegate {
                     let measured = try self.configuration.measure(self.roots())
                     let budget = try measured.budget()
                     let reserves = self.configuration.reservePerLease * UInt64(self.leases.count)
-                    guard budget >= self.configuration.coldBytes + reserves else {
+                    guard budget >= requested.profile.coldBytes + reserves else {
                         throw FishServiceFailure("memory_refused", "Memory headroom changed before the Fish model could load. Retry preparation.")
                     }
                     self.admission = measured
@@ -415,8 +551,46 @@ final class FishService: NSObject, NSXPCListenerDelegate {
                     self.loadCount += 1
                     return worker
                 }
-                try worker.exchange(["op": "load", "modelId": FishModel.id, "checkpoint": FishModel.revision,
-                    "modelDirectory": directory.path, "memoryLimitBytes": limit])
+                var countedProgress: [String: (completed: Int, total: Int)] = [:]
+                let fast = requested.profile == .voxtralFast
+                let modelName = requested.profile.workerVerifiedName
+                let loaded = try worker.exchange(["op": "load", "modelId": requested.profile.rawValue,
+                    "checkpoint": requested.profile.checkpoint, "reportProgress": modelName != nil,
+                    "modelDirectory": directory.path, "memoryLimitBytes": limit], receive: { frame in
+                    guard let modelName, frame["type"] as? String == "progress",
+                          let stage = frame["stage"] as? String else { throw self.invalid }
+                    var detail: [String: Any] = ["stage": stage]
+                    switch stage {
+                    case "modelVerification", "modelQuantization":
+                        let quantizing = stage == "modelQuantization"
+                        let previous = countedProgress[stage]
+                        guard !quantizing || fast else { throw self.invalid }
+                        guard let completed = frame["completedUnits"] as? Int, let total = frame["totalUnits"] as? Int,
+                              total > 0, completed >= (previous?.completed ?? 0), completed <= total,
+                              previous == nil || previous?.total == total else { throw self.invalid }
+                        countedProgress[stage] = (completed, total)
+                        detail["unit"] = quantizing ? "layers" : "bytes"
+                        detail["completedUnits"] = completed
+                        detail["totalUnits"] = total
+                        if quantizing { detail["message"] = "Preparing Voxtral Fast 4-bit layers…" }
+                    case "modelLoading":
+                        detail["message"] = "Loading the verified \(modelName) model…"
+                    default:
+                        throw self.invalid
+                    }
+                    self.state.sync {
+                        if self.workerID == id, !self.stopping { self.loadDetail = detail }
+                    }
+                })
+                if fast {
+                    guard let conversion = countedProgress["modelQuantization"],
+                          conversion.total == VoxtralFastNativeProfile.layerCount, conversion.completed == conversion.total,
+                          loaded["quantizationBits"] as? Int == VoxtralFastNativeProfile.bits,
+                          loaded["quantizationGroupSize"] as? Int == VoxtralFastNativeProfile.groupSize,
+                          loaded["quantizationMode"] as? String == "affine" else {
+                        throw FishServiceFailure("model_unavailable", "The worker did not finish the requested Voxtral Fast quantization.")
+                    }
+                }
                 self.state.async {
                     guard self.workerID == id, !self.stopping else { return }
                     self.clearDeadline()
@@ -454,14 +628,18 @@ final class FishService: NSObject, NSXPCListenerDelegate {
         io.async {
             let result = Result<Void, Error> {
                 let directory = self.configuration.scratch.appendingPathComponent(render.token, isDirectory: true)
-                try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: false,
-                                                        attributes: [.posixPermissions: 0o700])
                 defer { try? FileManager.default.removeItem(at: directory) }
-                let reference = directory.appendingPathComponent("reference.\(render.referenceExtension)")
-                try render.referenceAudio.write(to: reference, options: .withoutOverwriting)
-                try worker.exchange(["op": "synthesize", "renderToken": render.token,
-                    "text": render.text, "voiceId": render.voice, "referenceAudioPath": reference.path,
-                    "referenceText": render.referenceText], sent: {
+                var request = ["op": "synthesize", "renderToken": render.token,
+                               "text": render.text, "voiceId": render.voice, "language": render.language]
+                if let reference = render.reference {
+                    try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: false,
+                                                            attributes: [.posixPermissions: 0o700])
+                    let file = directory.appendingPathComponent("reference.\(reference.fileExtension)")
+                    try reference.audio.write(to: file, options: .withoutOverwriting)
+                    request["referenceAudioPath"] = file.path
+                    request["referenceText"] = reference.transcript
+                }
+                try worker.exchange(request, sent: {
                     self.state.sync {
                         guard self.workerID == workerID, self.active === render else { return }
                         render.sent = true
@@ -574,27 +752,78 @@ final class FishService: NSObject, NSXPCListenerDelegate {
     }
 
     private func retire(_ peer: UUID) {
-        guard let lease = leases.removeValue(forKey: peer) else { return }
-        for render in Array(lease.requests.values) { cancel(render, lease: lease) }
+        if let lease = leases.removeValue(forKey: peer) {
+            for render in Array(lease.requests.values) { cancel(render, lease: lease) }
+        } else if let index = waiting.firstIndex(where: { $0.connection == peer }) {
+            waiting.remove(at: index).contentionDeadline?.cancel()
+        }
         scheduleIdle()
     }
 
+    private func armContentionDeadline(_ lease: FishLease) {
+        let item = DispatchWorkItem { [weak self, weak lease] in
+            guard let self, let lease, let index = self.waiting.firstIndex(where: { $0 === lease }) else { return }
+            self.waiting.remove(at: index)
+            lease.contentionDeadline = nil
+            self.recordFailure(FishServiceFailure("contention_timeout",
+                "The shared Fish model is still in use. Retry after the other readers release it."), for: lease)
+            self.scheduleIdle()
+        }
+        lease.contentionDeadline = item
+        state.asyncAfter(deadline: .now() + configuration.contentionSeconds, execute: item)
+    }
+
+    private func advanceWaiters() {
+        while let first = waiting.first {
+            // Admit one FIFO group per process. Recheck every reader's
+            // footprint after the previous worker has actually exited.
+            while let next = waiting.first, next.generation == first.generation {
+                waiting.removeFirst().contentionDeadline?.cancel()
+                next.contentionDeadline = nil
+                do {
+                    try admit(next)
+                } catch {
+                    recordFailure(error as? FishServiceFailure ?? memoryRefused, for: next)
+                }
+            }
+            if model != nil { return }
+        }
+    }
+
+    private func recordFailure(_ failure: FishServiceFailure, for lease: FishLease) {
+        leaseFailures[lease.connection] = FishRetiredLease(identity: lease.identity, failure: failure)
+    }
+
     private func scheduleIdle() {
-        guard leases.isEmpty, model != nil, idle == nil, !stopping else { return }
+        guard leases.isEmpty, model != nil, !stopping else { return }
+        if !waiting.isEmpty {
+            idle?.cancel()
+            idle = nil
+            // An explicitly closed lease may still have a cancelled render
+            // draining on the worker lane. Its own deadline stays in force.
+            guard active == nil else { return }
+            shutDown()
+            return
+        }
+        guard idle == nil else { return }
         let item = DispatchWorkItem { [weak self] in
             guard let self else { return }
             self.idle = nil
             guard self.leases.isEmpty else { return }
-            guard self.active == nil, self.ready, let worker = self.worker, let id = self.workerID else {
-                self.fail(FishServiceFailure("stale_session", "The last Fish reader closed."))
-                return
-            }
-            self.stopping = true
-            self.armDeadline(seconds: 4, id: id, phase: "shutdown")
-            self.io.async { try? worker.exchange(["op": "shutdown"]) }
+            self.shutDown()
         }
         idle = item
         state.asyncAfter(deadline: .now() + configuration.idleSeconds, execute: item)
+    }
+
+    private func shutDown() {
+        guard active == nil, ready, let worker, let id = workerID else {
+            fail(FishServiceFailure("stale_session", "The last Fish reader closed."))
+            return
+        }
+        stopping = true
+        armDeadline(seconds: 4, id: id, phase: "shutdown")
+        io.async { _ = try? worker.exchange(["op": "shutdown"]) }
     }
 
     private func armDeadline(seconds: Double, id: UUID, phase: String) {
@@ -622,6 +851,7 @@ final class FishService: NSObject, NSXPCListenerDelegate {
             for lease in Array(self.leases.values) where kill(lease.pid, 0) == -1 && errno == ESRCH {
                 self.retire(lease.connection)
             }
+            guard !self.stopping else { return }
             do {
                 let sample = try self.configuration.measure(self.roots())
                 _ = try sample.budget()
@@ -685,8 +915,8 @@ final class FishService: NSObject, NSXPCListenerDelegate {
         monitor = nil
         idle?.cancel()
         idle = nil
-        for (peer, lease) in leases {
-            if let failure = lease.failure { leaseFailures[peer] = failure }
+        for lease in leases.values {
+            if let failure = lease.failure { recordFailure(failure, for: lease) }
         }
         leases.removeAll()
         readyClients.removeAll()
@@ -700,10 +930,15 @@ final class FishService: NSObject, NSXPCListenerDelegate {
         workerID = nil
         loadCancellation = nil
         model = nil
-        generation = UUID().uuidString
+        generation = nil
+        advanceWaiters()
     }
 
     private var invalid: FishServiceFailure { FishServiceFailure("invalid_request", "Invalid Fish service request.") }
     private var staleRequest: FishServiceFailure { FishServiceFailure("stale_request", "This Fish request has already retired.") }
     private var staleLease: FishServiceFailure { FishServiceFailure("stale_session", "This Fish session has ended. Reopen the model and retry.") }
+    private var memoryRefused: FishServiceFailure {
+        FishServiceFailure("memory_refused",
+            "The Fish model and participating readers exceed measured headroom. Close a reader or try a smaller model.")
+    }
 }

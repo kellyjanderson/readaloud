@@ -1,0 +1,192 @@
+{
+  "schema": "readaloud-shared-fish-eight-bit-original-fixture-v1",
+  "issue": 182,
+  "date": "2026-12-01",
+  "companion": {
+    "file": "eight-bit.json",
+    "commit": "ac93a2f698b96cf64c374812d95b50cea561f126",
+    "scope": "The earlier repeated-A fixture remains the evidence for cancellable contention and offline precision switching."
+  },
+  "source": {
+    "readerAndService": "6eb6e7a282af73dad12d60ebca01e7afd6334199",
+    "nativeWorkerSource": "105afd3a1709833db017f0ce84e6a761af9cc94c",
+    "fishServiceCodeSigningHash": "d006e5d09413ae0aa42d7f5d2b8dac1558c09edf",
+    "fishNativeWorkerCodeSigningHash": "a456f93654d0de617078f6d63772a3cff4ad92d3",
+    "pythonRuntime": {
+      "mlx": "0.32.4",
+      "mlx-audio": "0.6.3"
+    }
+  },
+  "model": {
+    "id": "fish_drama3_8bit",
+    "repository": "mlx-community/fish-audio-drama-3-8bit",
+    "revision": "fedc7cc92bab5a180709cbaae6208d10b390bb97",
+    "verifiedFiles": 20,
+    "bytes": 42177609321
+  },
+  "exactN01Fixture": {
+    "sha256": "fb607a8922998e2686611c5afb49b87e17f567b5a638e688f6dc5cbbbd1ebaa7",
+    "turns": {
+      "A1": [
+        "audrey",
+        "The lantern burned beside the gate."
+      ],
+      "B1": [
+        "ben",
+        "Please bring the blue notebook."
+      ],
+      "A2": [
+        "audrey",
+        "She closed the garden gate."
+      ]
+    },
+    "referenceVoices": {
+      "library_audrey": {
+        "audioSha256": "d4ffe59104bd027141bd73848592bec76225e9e45a4131869498b277e557684b",
+        "referenceTextSha256": "56fd5aba109939b7788bfb56734437bad879af825417122620843555ecb9a960"
+      },
+      "library_ben": {
+        "audioSha256": "0a88cd844a47d1059dc755dacc7a9cb7fca0ebee4680bfbaf73dd378d1a8a308",
+        "referenceTextSha256": "56fd5aba109939b7788bfb56734437bad879af825417122620843555ecb9a960"
+      }
+    }
+  },
+  "native": {
+    "case": "native-8bit-24616",
+    "readerPids": {
+      "A": 24665,
+      "B": 24904
+    },
+    "ownerPid": 24690,
+    "workerPid": 24819,
+    "sharedLoadCount": 1,
+    "coldOpenUs": {
+      "openReplyUs": 45191,
+      "readyUs": 23445088
+    },
+    "warmJoinUs": {
+      "openReplyUs": 4544,
+      "readyUs": 4565
+    },
+    "memory": {
+      "peakParticipantFootprintBytes": 44331795672,
+      "lowestAvailableBytes": 30381948928,
+      "warmJoinObservedFootprintBytes": 42074325536,
+      "secondReaderFirstObservedFootprintBytes": 41059384,
+      "pressure": "normal throughout"
+    },
+    "capturedTurns": {
+      "A1": {
+        "transcript": "The lantern burned beside the gate.",
+        "framesAt44100Hz": 104448,
+        "firstPcmUs": 4717420,
+        "renderEofUs": 6140488,
+        "waveformCorrelation": 0.998832,
+        "lastHalfSecondCorrelation": 0.997764,
+        "otherReaderCorrelation": 0.102736,
+        "capturedWavSha256": "ebbadb72702876f72080d101ae755e4134fa67f5f255915973cf47bcd5da17e1"
+      },
+      "B1": {
+        "transcript": "Please bring the blue notebook.",
+        "framesAt44100Hz": 77824,
+        "firstPcmUs": 1304855,
+        "renderEofUs": 2463288,
+        "waveformCorrelation": 0.999015,
+        "lastHalfSecondCorrelation": 0.999085,
+        "otherReaderCorrelation": 0.088218,
+        "capturedWavSha256": "ee37ee29369d6d7b5549cd6cacfbcbd0cec22b5e0513ac776c66e3766e172aa9"
+      },
+      "A2": {
+        "transcript": "She closed the garden gate.",
+        "framesAt44100Hz": 77824,
+        "firstPcmUs": 1258948,
+        "renderEofUs": 2342184,
+        "waveformCorrelation": 0.998851,
+        "lastHalfSecondCorrelation": 0.998907,
+        "otherReaderCorrelation": 0.109599,
+        "capturedWavSha256": "f7b4380d8a5ebddc9ee6b7bb20b371ec341a579ddbc0315b26bb1a63a97ee74d"
+      }
+    },
+    "cleanup": {
+      "normalQuitReaderPids": [
+        24665,
+        24904
+      ],
+      "activations": 0,
+      "survivingQaPids": [],
+      "childExitedBeforeBootout": true,
+      "systemOutputAndPreexistingReaderUnchanged": true
+    }
+  },
+  "python": {
+    "case": "python-8bit-25509",
+    "readerPids": {
+      "A": 25553,
+      "B": 25918
+    },
+    "ownerPid": 25572,
+    "workerPid": 25771,
+    "sharedLoadCount": 1,
+    "coldOpenUs": {
+      "openReplyUs": 36752,
+      "readyUs": 22856818
+    },
+    "warmJoinUs": {
+      "openReplyUs": 4208,
+      "readyUs": 4223
+    },
+    "memory": {
+      "peakParticipantFootprintBytes": 44471223848,
+      "lowestAvailableBytes": 30197710848,
+      "warmJoinObservedFootprintBytes": 43371693488,
+      "secondReaderFirstObservedFootprintBytes": 41354368,
+      "pressure": "normal throughout"
+    },
+    "capturedTurns": {
+      "A1": {
+        "transcript": "The lantern burned beside the gate.",
+        "framesAt44100Hz": 92160,
+        "firstPcmUs": 3562383,
+        "renderEofUs": 4482775,
+        "waveformCorrelation": 0.998475,
+        "lastHalfSecondCorrelation": 0.997475,
+        "otherReaderCorrelation": 0.06796,
+        "capturedWavSha256": "66ad3681293515c76eaf306dcda0ad44ddedf8d50d7a10442a80e8c6ac2a263d"
+      },
+      "B1": {
+        "transcript": "Please bring the blue notebook.",
+        "framesAt44100Hz": 77824,
+        "firstPcmUs": 996183,
+        "renderEofUs": 1750152,
+        "waveformCorrelation": 0.999401,
+        "lastHalfSecondCorrelation": 0.998558,
+        "otherReaderCorrelation": 0.066098,
+        "capturedWavSha256": "0a350b2c1a5268440724777d83348b8310082bb81ea488a599aa353f2e0476ce"
+      },
+      "A2": {
+        "transcript": "She closed the garden gate.",
+        "framesAt44100Hz": 77824,
+        "firstPcmUs": 746522,
+        "renderEofUs": 1499575,
+        "waveformCorrelation": 0.998015,
+        "lastHalfSecondCorrelation": 0.99838,
+        "otherReaderCorrelation": 0.058332,
+        "capturedWavSha256": "4dfd017adbfc28a0f200bf9833719c462c3efcdba1f01273702022c4afb61c9c"
+      }
+    },
+    "cleanup": {
+      "normalQuitReaderPids": [
+        25553,
+        25918
+      ],
+      "activations": 0,
+      "survivingQaPids": [],
+      "childExitedBeforeBootout": true,
+      "systemOutputAndPreexistingReaderUnchanged": true
+    }
+  },
+  "limits": [
+    "Isolated signed macOS readers and a diagnostic launchd job used the verified offline model store. Each capture played the completed render through per-app BlackHole and an independent process tap.",
+    "Recorded Stopwatch intervals cover open, ready and render delivery through the Dart client. OS caching was uncontrolled. Both three-turn captures had zero loss or overload and passed exact-word CPU Whisper base checks. Human listening and a timing threshold remain outside this evidence."
+  ]
+}

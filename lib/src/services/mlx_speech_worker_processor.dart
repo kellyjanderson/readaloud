@@ -33,9 +33,9 @@ String mlxTtsVersionFor(
   int bits, {
   String? engineId,
   bool nativeScenes = true,
-}) => engineId == sharedNativeFishEngineId
-    ? sharedNativeFishRuntime
-    : '$mlxTtsModelVersion-q$bits${isDramaEngine(engineId ?? '') ? (engineId == 'fish_drama3' && bits == 0 && nativeScenes ? '-native-scene-v2' : '-native-cast-v1') : ''}';
+}) =>
+    sharedNativeRuntimeFor(engineId, quantizationBits: bits) ??
+    '$mlxTtsModelVersion-q$bits${isDramaEngine(engineId ?? '') ? (engineId == 'fish_drama3' && bits == 0 && nativeScenes ? '-native-scene-v2' : '-native-cast-v1') : ''}';
 const MethodChannel _mlxLifecycleChannel = MethodChannel(
   'read_aloud/mlx_tts_lifecycle',
 );
@@ -278,7 +278,13 @@ class MlxSpeechWorkerChunkProcessor
   final void Function(String? message)? onStatus;
   final void Function(TtsResourceProgress? progress)? onResourceProgress;
   final Future<RuntimeMemorySnapshot> Function()? runtimeMemorySampler;
-  bool get _usesSharedNativeFish => engineId == sharedNativeFishEngineId;
+  bool get _usesSharedNative =>
+      sharedNativeRuntimeFor(engineId, quantizationBits: quantizationBits) !=
+      null;
+
+  ({String modelId, String runtime, String revision})?
+  get _sharedNativeLocalProfile =>
+      sharedNativeLocalProfileFor(engineId, quantizationBits: quantizationBits);
   final FishServiceClient _fishService;
   FishSnapshotRequest? _fishSnapshot;
   FishServiceLease? _fishLease;
@@ -426,7 +432,7 @@ class MlxSpeechWorkerChunkProcessor
 
   Future<void> prepareModel() async {
     if (_closed) throw StateError('MLX inference owner is closed.');
-    if (_modelIdentity != null && !_usesSharedNativeFish) return;
+    if (_modelIdentity != null && !_usesSharedNative) return;
     if (_fishLease != null) return;
     // Runtime acquisition and verification precede the Python request. Keep
     // their native scheduling activity owned until all preparation drains too.
@@ -512,6 +518,7 @@ class MlxSpeechWorkerChunkProcessor
         ? snapshot.catalog.variants[engineId]!
         : null;
     if (!_catalogRefreshStarted &&
+        _sharedNativeLocalProfile == null &&
         Platform.environment['HF_HUB_OFFLINE'] != '1' &&
         Platform.environment['FLUTTER_TEST'] != 'true') {
       _catalogRefreshStarted = true;
@@ -527,14 +534,14 @@ class MlxSpeechWorkerChunkProcessor
         }),
       );
     }
-    if (_usesSharedNativeFish) {
+    if (_usesSharedNative) {
       _modelRoot = mlxRoot.path;
       _store ??= AudioArtifactStore(
         Directory(
           '${supportDirectory.path}/generated-audio/fish-native-raw-v1',
         ),
       );
-      await _prepareSharedFishModel(variant!, operationId, epoch);
+      await _prepareSharedModel(variant, operationId, epoch);
       return;
     }
     // Explicit developer folders retain their unqualified provenance. Normal
@@ -681,17 +688,24 @@ class MlxSpeechWorkerChunkProcessor
     }
   }
 
-  Future<void> _prepareSharedFishModel(
-    FishDramaVariantDescriptor variant,
+  Future<void> _prepareSharedModel(
+    FishDramaVariantDescriptor? variant,
     String operationId,
     int epoch,
   ) async {
-    if (variant.integrityManifest == null) {
-      throw StateError('No pinned Fish 4-bit integrity manifest is available.');
+    final localProfile = _sharedNativeLocalProfile;
+    if (variant == null
+        ? localProfile == null
+        : variant.integrityManifest == null) {
+      throw StateError(
+        'No pinned integrity manifest is available for $engineId.',
+      );
     }
     if (modelPath.isNotEmpty) {
       throw StateError(
-        'Choose a verified Fish 4-bit snapshot in Settings to import it.',
+        localProfile != null
+            ? '${_engineDisplayName(engineId)} requires the documented pinned local model in this native build. Clear the custom model folder to use it.'
+            : 'Choose a verified snapshot for $engineId in Settings to import it.',
       );
     }
     bool current() =>
@@ -715,13 +729,15 @@ class MlxSpeechWorkerChunkProcessor
       final message =
           update.message ??
           switch (stage) {
-            'modelCache' => 'Checking the shared Fish model cache…',
-            'modelVerification' => 'Verifying the shared Fish model files…',
+            'modelCache' => 'Checking the selected model cache…',
+            'modelVerification' => 'Verifying the selected model files…',
             'modelImport' => 'Importing the verified Fish model files…',
             'modelDownload' => 'Downloading missing Fish model files…',
+            'modelContention' =>
+              'Waiting for the other readers to finish with their selected model…',
             'memoryAdmissionWait' =>
-              'Waiting for memory for the shared Fish model…',
-            _ => 'Preparing the shared Fish model…',
+              'Waiting for memory for the shared speech model…',
+            _ => 'Preparing the shared speech model…',
           };
       onResourceProgress?.call(
         TtsResourceProgress(
@@ -741,36 +757,41 @@ class MlxSpeechWorkerChunkProcessor
       );
     }
 
-    await _fishService.requireNativeCapability();
+    final modelId = localProfile?.modelId ?? engineId;
+    await _fishService.requireNativeCapability(modelId: modelId);
     requireCurrent();
-    final snapshot = _fishSnapshot = FishSnapshotRequest(
-      channel: _mlxLifecycleChannel,
-      variant: variant,
-      offline: Platform.environment['HF_HUB_OFFLINE'] == '1',
-      requestId: operationId,
-      revision: epoch.toString(),
-      onProgress: progress,
-      onDownloadChoice: (choice) async {
-        if (!current()) return false;
-        _downloadChoice = choice;
-        progress(FishServiceProgress(stage: 'modelCache', message: '$choice'));
-        try {
-          return await choice.ask();
-        } finally {
-          _downloadChoice = null;
-        }
-      },
-    );
+    final snapshot = _fishSnapshot = variant == null
+        ? null
+        : FishSnapshotRequest(
+            channel: _mlxLifecycleChannel,
+            variant: variant,
+            offline: Platform.environment['HF_HUB_OFFLINE'] == '1',
+            requestId: operationId,
+            revision: epoch.toString(),
+            onProgress: progress,
+            onDownloadChoice: (choice) async {
+              if (!current()) return false;
+              _downloadChoice = choice;
+              progress(
+                FishServiceProgress(stage: 'modelCache', message: '$choice'),
+              );
+              try {
+                return await choice.ask();
+              } finally {
+                _downloadChoice = null;
+              }
+            },
+          );
     FishServiceLease? lease;
     try {
-      await snapshot.resolve();
+      await snapshot?.resolve();
       if (identical(_fishSnapshot, snapshot)) _fishSnapshot = null;
       requireCurrent();
       progress(const FishServiceProgress(stage: 'modelLoad'));
       final opening = _fishOpening = _fishService.open(
         backend: FishServiceBackend.native,
-        modelId: variant.engineId,
-        checkpoint: variant.revision,
+        modelId: modelId,
+        checkpoint: variant?.revision ?? localProfile!.revision,
       );
       try {
         lease = await opening;
@@ -784,7 +805,7 @@ class MlxSpeechWorkerChunkProcessor
       if (_modelIdentity case final previous?
           when previous != lease.modelIdentity) {
         throw StateError(
-          'The Fish model identity changed. Reselect it to rebind voices.',
+          'The selected model identity changed. Reselect it to rebind voices.',
         );
       }
       _modelIdentity = lease.modelIdentity;
@@ -1030,7 +1051,8 @@ class MlxSpeechWorkerChunkProcessor
           nextWord = turn.endWord;
         }
       }
-      final referenceIds = _usesSharedNativeFish
+      final referenceIds =
+          _usesSharedNative && usesReferenceVoiceLibrary(engineId)
           ? [request.voiceId]
           : request.sceneTurns.isNotEmpty
           ? (request.sceneTurns.map((t) => t.voiceId).toSet().toList()..sort())
@@ -1117,7 +1139,7 @@ class MlxSpeechWorkerChunkProcessor
       });
       final temporaryAudio = attempt.audio;
       String? publishedAudioPath;
-      final worker = _usesSharedNativeFish
+      final worker = _usesSharedNative
           ? null
           : _process ??= MlxTtsPythonProcess(
               runtimeMemorySampler: runtimeMemorySampler,
@@ -1149,8 +1171,8 @@ class MlxSpeechWorkerChunkProcessor
                 message:
                     progress.message ??
                     switch (progress.stage) {
-                      'synthesis' => 'Generating speech with Fish…',
-                      _ => 'Waiting for the shared Fish renderer…',
+                      'synthesis' => 'Generating speech…',
+                      _ => 'Waiting for the shared speech renderer…',
                     },
                 elapsedMillis: stopwatch.elapsedMilliseconds,
               );
@@ -1318,11 +1340,18 @@ class MlxSpeechWorkerChunkProcessor
     }
     requireCurrent();
     final lease = _fishLease!;
-    final reference = File(_referencePaths[request.voiceId]!);
-    if (await reference.length() > fishServiceMaxReferenceBytes) {
-      throw StateError('The Fish reference recording exceeds 2 MiB.');
+    Uint8List? audio;
+    String? transcript;
+    if (usesReferenceVoiceLibrary(engineId)) {
+      final reference = File(_referencePaths[request.voiceId]!);
+      if (await reference.length() > fishServiceMaxReferenceBytes) {
+        throw StateError('The reference recording exceeds 2 MiB.');
+      }
+      audio = await reference.readAsBytes();
+      transcript =
+          MlxVoiceLibrary.voice(request.voiceId).rawValue['referenceText']
+              as String;
     }
-    final audio = await reference.readAsBytes();
     requireCurrent();
     final render = _fishRender = lease.render(
       priority: request.forExport
@@ -1331,9 +1360,8 @@ class MlxSpeechWorkerChunkProcessor
       text: request.speakText,
       voiceId: request.voiceId,
       referenceAudio: audio,
-      referenceText:
-          MlxVoiceLibrary.voice(request.voiceId).rawValue['referenceText']
-              as String,
+      language: request.languageTag,
+      referenceText: transcript,
     );
     try {
       return await _writeFishAudio(
@@ -1418,7 +1446,9 @@ class MlxSpeechWorkerChunkProcessor
           waitingStage = null;
           if (writtenFrames + block.frames >
               block.sampleRate * SpeechAudioPacket.maxSceneSeconds) {
-            throw StateError('The Fish render exceeded its audio bound.');
+            throw StateError(
+              'The native speech render exceeded its audio bound.',
+            );
           }
           await output.writeFrom(block.pcm);
           writtenFrames += block.frames;
