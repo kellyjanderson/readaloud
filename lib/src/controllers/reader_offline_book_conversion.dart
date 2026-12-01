@@ -99,16 +99,19 @@ extension ReaderOfflineBookConversion on ReaderController {
         report('New provider analysis is disabled for this conversion.');
       }
 
-      final scenes = <StoredRenderedScene>[];
+      final scenes = <RenderedSceneEvidence>[];
       renderStage = await workDirectory.createTemp('render-');
       requireCurrent();
-      final result = await exportAudioToPath(
+      void acceptScene(RenderedSceneEvidence scene) {
+        scenes.add(scene);
+        report('Verified rendered scenes ${scenes.length}. Total unknown.');
+      }
+
+      final result = await _exportAudioToPath(
         p.join(renderStage.path, 'staged.wav'),
         cancelled: cancelled,
-        onCommittedScene: (scene) {
-          scenes.add(scene);
-          report('Verified rendered scenes ${scenes.length}. Total unknown.');
-        },
+        onCommittedScene: acceptScene,
+        transientScenes: (directory: renderStage, accept: acceptScene),
       );
       requireCurrent();
       _requireRevision(revision);

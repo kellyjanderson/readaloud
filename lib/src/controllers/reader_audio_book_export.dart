@@ -450,7 +450,7 @@ extension ReaderAudioBookPersistence on ReaderController {
     int revision, {
     bool force = false,
     void Function(ReadingStageTicket)? onOperation,
-    List<StoredRenderedScene>? completedRendering,
+    List<RenderedSceneEvidence>? completedRendering,
     bool Function()? conversionIsCurrent,
     void Function(RadocPackageProgress)? onConversionProgress,
     void Function(int)? onAnalysisMembers,
@@ -639,6 +639,16 @@ extension ReaderAudioBookPersistence on ReaderController {
               sourceBookIntent: importedHandle?.manifest.intent,
             ),
           );
+        }
+        for (final s
+            in completedRendering?.whereType<TransientRenderedScene>() ??
+                const <TransientRenderedScene>[]) {
+          final scene = _publishedScene(s);
+          members[scene.audioMember] = File(s.audioPath);
+          if (s.rawAudioPath case final raw?) {
+            members[scene.rawAudioMember!] = File(raw);
+          }
+          scenes.add(_bookSceneForPublication(scene, intent));
         }
         scenes.sort((a, b) => a.startWord.compareTo(b.startWord));
         final analysis = <String>[];

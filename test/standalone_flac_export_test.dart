@@ -328,7 +328,7 @@ Future<Uint8List> _decodeFlac(File file, int frames) async {
     expect(result.exitCode, 0, reason: '${result.stderr}');
     return Uint8List.fromList(result.stdout as List<int>);
   }
-  final bytes = BytesBuilder(copy: false);
+  final bytes = BytesBuilder();
   final reader = RadocFlacDecoder(file, sampleRate: 24000, frameCount: frames);
   try {
     while (true) {

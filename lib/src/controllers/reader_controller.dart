@@ -3582,6 +3582,20 @@ class ReaderController extends ChangeNotifier {
     AudioExportFormat format = AudioExportFormat.wav,
     Future<void>? cancelled,
     void Function(StoredRenderedScene)? onCommittedScene,
+  }) => _exportAudioToPath(
+    outputPath,
+    format: format,
+    cancelled: cancelled,
+    onCommittedScene: onCommittedScene,
+  );
+
+  Future<TtsExportResult?> _exportAudioToPath(
+    String outputPath, {
+    AudioExportFormat format = AudioExportFormat.wav,
+    Future<void>? cancelled,
+    void Function(StoredRenderedScene)? onCommittedScene,
+    ({Directory directory, void Function(TransientRenderedScene) accept})?
+    transientScenes,
   }) async {
     if (!hasCompleteDocumentSnapshot) {
       _statusMessage =
@@ -3822,6 +3836,7 @@ class ReaderController extends ChangeNotifier {
         document: document,
         sourceWordOffset: 0,
         isCurrent: ownsPublicationIntent,
+        fallback: transientScenes,
         onPersisted: (scene) {
           onCommittedScene?.call(scene);
           ++completedScenes;

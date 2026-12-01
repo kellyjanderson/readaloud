@@ -261,6 +261,19 @@ void main() {
       expect(result.path, destination.path);
       expect(engine.requests, hasLength(1));
       expect(updates, contains('Verified rendered scenes 1. Total unknown.'));
+      expect(
+        await work
+            .list()
+            .where(
+              (entry) => entry.path
+                  .split(Platform.pathSeparator)
+                  .last
+                  .startsWith('render-'),
+            )
+            .toList(),
+        isEmpty,
+        reason: 'The sub-minimum PCM stage retires after book publication.',
+      );
       expect(await source.readAsBytes(), sourceBytes);
       expect(engine.playback, isEmpty);
 
