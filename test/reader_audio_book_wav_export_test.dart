@@ -1,16 +1,20 @@
 import 'dart:async';
 import 'dart:io';
+import 'dart:typed_data';
 
 import 'package:flutter_test/flutter_test.dart';
 import 'package:read_aloud/src/controllers/reader_controller.dart';
 import 'package:read_aloud/src/models/document_preparation.dart';
 import 'package:read_aloud/src/models/radoc_audio_manifest.dart';
 import 'package:read_aloud/src/models/voice_profile.dart';
+import 'package:read_aloud/src/services/audio_artifact_store.dart';
 import 'package:read_aloud/src/services/document_import_service.dart';
+import 'package:read_aloud/src/services/pcm_wav.dart';
 import 'package:read_aloud/src/services/playback_instrumentation_service.dart';
 import 'package:read_aloud/src/services/radoc_audio_package.dart';
 import 'package:read_aloud/src/services/reader_document_serialization_service.dart';
 import 'package:read_aloud/src/services/rendered_scene_repository.dart';
+import 'package:read_aloud/src/services/synthesis_boundary_policy.dart';
 import 'package:read_aloud/src/services/tts_engine.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
@@ -125,6 +129,81 @@ void main() {
     },
   );
 
+  test(
+    'complete saved book exports the same PCM members as offline reopen',
+    () async {
+      final book = await _writeBook(temp, rendered: true);
+      await controller.importFilePaths([book.path]);
+      await controller.startPlayback();
+      // Read the production controller's admitted package payloads in replay
+      // order, using a consumer that never initializes synthesis or an audio sink.
+      final replay = <int>[];
+      final cancelled = Completer<void>();
+      TtsRenderedAudioRequest? request = engine.playback.single;
+      while (request != null) {
+        replay.addAll(await _pcm(File(request.audioPath)));
+        request = await request.continuation!.next(
+          request.rangeSequence,
+          cancelled.future,
+        );
+      }
+      final result = await controller.exportAudioToPath(output.path);
+      expect(result?.outputPath, output.path, reason: controller.statusMessage);
+      expect(result?.chunkCount, _texts.length);
+      expect(result?.engineId, 'kokoro');
+      expect(await _pcm(output), replay);
+      expect(replay, [
+        for (var i = 0; i < _texts.length; i++) ..._sceneSamples(i),
+      ]);
+      expect(engine.requests, isEmpty);
+      expect(engine.initializations, 0);
+    },
+  );
+
+  test(
+    'saved export falls back when a boundary derivative has stale provenance',
+    () async {
+      final book = await _writeBook(
+        temp,
+        rendered: true,
+        stalePredecessor: true,
+      );
+      await controller.importFilePaths([book.path]);
+      expect(await controller.exportAudioToPath(output.path), isNotNull);
+      expect(engine.requests, hasLength(1));
+      expect(await output.exists(), isFalse);
+    },
+  );
+
+  test(
+    'document replacement during placed assembly preserves existing files',
+    () async {
+      final book = await _writeBook(temp, rendered: true);
+      await controller.importFilePaths([book.path]);
+      await output.writeAsString('previous WAV');
+      final sidecar = await File(
+        '${temp.path}/export.json',
+      ).writeAsString('previous metadata');
+      Future<void>? replacement;
+      controller.addListener(() {
+        final progress =
+            controller.preparationProgress[PreparationStage.persistence];
+        if (replacement == null &&
+            progress?.waitingReason == 'Copying placed audio') {
+          replacement = controller.loadDocument(
+            DocumentImportService().importPastedText('Replacement document.'),
+          );
+        }
+      });
+      expect(await controller.exportAudioToPath(output.path), isNull);
+      expect(replacement, isNotNull);
+      await replacement;
+      expect(engine.requests, isEmpty);
+      expect(await output.readAsString(), 'previous WAV');
+      expect(await sidecar.readAsString(), 'previous metadata');
+    },
+  );
+
   for (final incomplete in [false, true]) {
     test(
       '${incomplete ? 'Incomplete' : 'Corrupt'} book preserves existing WAV',
@@ -195,11 +274,14 @@ Future<File> _writeBook(
   Directory temp, {
   bool incomplete = false,
   bool corrupt = false,
+  bool rendered = false,
+  bool stalePredecessor = false,
 }) async {
   final package = RadocAudioPackage();
   try {
     final ranges = <RadocPreparedRange>[];
     final members = <String, File>{};
+    final scenes = <RadocAudioScene>[];
     var start = 0;
     for (var i = 0; i < _texts.length; i++) {
       final text = _texts[i];
@@ -230,6 +312,55 @@ Future<File> _writeBook(
           endWord: start + fragment.wordCount,
         ),
       );
+      if (rendered) {
+        final audioMember = 'audio/$i.wav';
+        final pcm = Int16List.fromList(_sceneSamples(i));
+        final wav = BytesBuilder()
+          ..add(
+            encodePcmWavHeader(
+              PcmFormat(sampleRate: 24000, channelCount: 1, bitsPerSample: 16),
+              pcm.lengthInBytes,
+            ),
+          )
+          ..add(pcm.buffer.asUint8List());
+        members[audioMember] = await File(
+          '${temp.path}/scene-$i.wav',
+        ).writeAsBytes(wav.takeBytes());
+        final predecessor = i == 0
+            ? null
+            : stalePredecessor && i == 1
+            ? 'stale'
+            : 'raw-${i - 1}';
+        final dependencies = <String, dynamic>{
+          'raw': {
+            'engineId': 'kokoro',
+            'engineVersion': 'v1',
+            'normalizationVersion': 'v1',
+            'synthesisRate': 0.9,
+          },
+          'predecessorRawArtifactIdentity': predecessor,
+          'boundaryPolicyVersion': SynthesisBoundaryPolicy.version,
+        };
+        scenes.add(
+          RadocAudioScene(
+            sceneId: 'scene-$i',
+            startWord: start,
+            endWord: ranges.last.endWord,
+            audioMember: audioMember,
+            dependencyDigest: artifactIdentity(dependencies),
+            dependencies: dependencies,
+            provenance: {
+              'text': text,
+              'rawArtifactIdentity': 'raw-$i',
+              'predecessorRawArtifactIdentity': predecessor,
+              'boundaryPolicyVersion': SynthesisBoundaryPolicy.version,
+            },
+            sampleRate: 24000,
+            channels: 1,
+            frameCount: pcm.length,
+          ),
+        );
+      }
       start = ranges.last.endWord;
     }
     final book = File('${temp.path}/book.radoc');
@@ -242,7 +373,7 @@ Future<File> _writeBook(
         totalWords: start + (incomplete ? 1 : 0),
         preparedRanges: ranges,
         analysisMembers: const [],
-        scenes: const [],
+        scenes: scenes,
         intent: {
           'defaultVoiceId': 'narrator',
           'multiVoice': true,
@@ -260,10 +391,26 @@ Future<File> _writeBook(
   }
 }
 
+List<int> _sceneSamples(int i) => [100 + i, -100 - i, 0, 0, 200 + i];
+
+Future<List<int>> _pcm(File file) async {
+  final wav = await file.readAsBytes();
+  final layout = decodePcmWav(wav);
+  return Int16List.sublistView(
+    Uint8List.sublistView(
+      wav,
+      layout.dataOffset,
+      layout.dataOffset + layout.dataLength,
+    ),
+  );
+}
+
 /// Records the request at the existing engine boundary. This suite exercises
 /// document admission, while the exporter and native tests cover emitted PCM.
-class _RecordingEngine implements TtsEngine, AudioExportCapable {
+class _RecordingEngine
+    implements TtsEngine, AudioExportCapable, RenderedAudioPlaybackCapable {
   final requests = <TtsExportRequest>[];
+  final playback = <TtsRenderedAudioRequest>[];
   var initializations = 0;
 
   @override
@@ -282,6 +429,19 @@ class _RecordingEngine implements TtsEngine, AudioExportCapable {
   @override
   Future<void> speak(TtsSpeakRequest request) async =>
       fail('Playback was not requested');
+  @override
+  Future<void> playRendered(TtsRenderedAudioRequest request) async {
+    playback.add(request);
+    request.onPlaybackReady?.call(
+      RenderedAudioPlaybackAcknowledgment(
+        documentId: request.documentId,
+        manifestIdentity: request.manifestIdentity,
+        intentRevision: request.intentRevision,
+        generationId: 'book-test-replay',
+      ),
+    );
+  }
+
   @override
   Future<void> pause() async {}
   @override

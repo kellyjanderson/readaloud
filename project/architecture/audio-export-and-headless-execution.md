@@ -129,6 +129,26 @@ dispatch. The book owner joins assembly and temporary package cleanup before
 releasing source access. The existing speech engine and atomic WAV/JSON
 publication consume the completed request. [Issue #223](https://github.com/kellyjanderson/readaloud/issues/223)
 
+For a fully rendered portable book, Save Audio checks the scene choices used
+by offline replay before model preparation. It admits complete verified WAV
+members with compatible realization and PCM, the current boundary policy,
+and a matching predecessor chain. The per-scene members already contain
+resolved boundary audio. Local replacements, gaps and mismatches send export
+through the existing rendition route. A separate export reader owns the
+verified package members through WAV staging and publication. A stale document
+or realization suppresses commit admission, and the stage drains before the
+reader frees those input files. [Issue #194](https://github.com/kellyjanderson/readaloud/issues/194)
+
+The WAV assembler accepts explicit half-open `AudioPlacement` spans. Source
+offsets carry a caller's resolved overlap decisions. An optional semantic
+pause occurrence may span asset and explicit-silence fragments on one output
+interval. Assembly checks contiguous output, source bounds, matching rates
+and complete pause ownership, copies bounded PCM blocks, and records output
+and source frame coordinates in the sidecar. Portable v5 scenes enter as
+whole finalized spans. Live packet placement and device conversion belong
+to playback. Mixed-rate assets require a caller-owned conversion before
+assembly.
+
 A new controller export is refused while voice choices are pending, with an apply-first message. Accepted export work snapshots document, planning context, exact realization/resource identity and assignment revision before planning, and guards document/assignment ownership at preparation and dispatch. Already dispatched work uses its captured references rather than borrowing later requested choices. Export owns a separate resident planner/tokenizer/runtime, shares the single native synthesis admission owner with playback, and yields inference admission below playback's low-water lead. It does not stop playback or create a second native model session. Native resource replacement cancels and drains the export owner from initialization onward; direct headless callers prepare their own revision-zero context, while controller requests validate supplied resident bindings. Accepted corrected artifacts remain pinned through assembly and runtime/planner drain, including cancellation/failure. Assembly receives ordered per-chunk metadata after bounded synthesis windows; metadata grows with document length, but whole PCM is never accumulated on the UI isolate.
 
 RC2 #90 also accepts a complete committed multi-range checkpoint. The controller reads all its ranges, validates their contiguous coverage/totals and merges existing derived data on a worker before planning export from the beginning. Global word offsets and source ordering cover the full book, even when playback currently displays its last fragment. Required cast resources are prepared against the complete graph while retaining the resident playback document identity. Partial, cancelled or corrupt checkpoints cannot dispatch an audio export. Whole-document graph metadata is materialized for explicit export; ordinary opening/replay remains incremental. Source tests with a recording engine establish request coverage and failure boundaries, not synthesized or live audio. Current-candidate native export/playback/resource competition remains an acceptance requirement.
