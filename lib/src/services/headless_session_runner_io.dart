@@ -9,12 +9,14 @@ import 'app_launch_options.dart';
 import 'document_import_service.dart';
 import 'headless_session_result.dart';
 import 'headless_reader_session.dart';
+import 'offline_book_conversion_runner.dart';
 import 'pronunciation_probe_runner_io.dart';
 import 'sentence_probe_runner_io.dart';
 
 Future<HeadlessSessionResult> runHeadlessSessionInternal(
   AppLaunchOptions options,
 ) async {
+  if (options.convertBook) return runOfflineBookConversion(options);
   if (options.probeFile != null || options.probeTexts.isNotEmpty) {
     return runPronunciationProbeSession(options);
   }

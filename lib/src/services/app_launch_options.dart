@@ -3,6 +3,7 @@ import 'package:args/args.dart';
 class AppLaunchOptions {
   const AppLaunchOptions({
     this.headless = false,
+    this.convertBook = false,
     this.showHelp = false,
     this.inputPaths = const <String>[],
     this.probeTexts = const <String>[],
@@ -17,6 +18,7 @@ class AppLaunchOptions {
   });
 
   final bool headless;
+  final bool convertBook;
   final bool showHelp;
   final List<String> inputPaths;
   final List<String> probeTexts;
@@ -48,6 +50,7 @@ class AppLaunchOptions {
   }) {
     return AppLaunchOptions(
       headless: headless ?? this.headless,
+      convertBook: convertBook,
       showHelp: showHelp ?? this.showHelp,
       inputPaths: inputPaths ?? this.inputPaths,
       probeTexts: probeTexts ?? this.probeTexts,
@@ -64,10 +67,7 @@ class AppLaunchOptions {
 }
 
 class AppLaunchParseResult {
-  const AppLaunchParseResult({
-    required this.options,
-    required this.usage,
-  });
+  const AppLaunchParseResult({required this.options, required this.usage});
 
   final AppLaunchOptions options;
   final String usage;
@@ -81,6 +81,12 @@ AppLaunchParseResult parseAppLaunchOptions(List<String> args) {
       negatable: false,
       help: 'Run export without launching the normal UI.',
     )
+    ..addFlag(
+      'convert-book',
+      negatable: false,
+      help:
+          'Prepare, render and publish a complete audio book without opening the reader.',
+    )
     ..addOption(
       'voice',
       help: 'Voice id to use for playback or headless export.',
@@ -91,7 +97,7 @@ AppLaunchParseResult parseAppLaunchOptions(List<String> args) {
     )
     ..addOption(
       'output',
-      help: 'Output WAV path for single-file headless export.',
+      help: 'Output path for one file (WAV export or .radoc conversion).',
     )
     ..addOption(
       'output-dir',
@@ -137,6 +143,7 @@ AppLaunchParseResult parseAppLaunchOptions(List<String> args) {
     '  read_aloud notes.txt',
     '  read_aloud --headless --voice af_bella report.pdf',
     '  read_aloud --headless --output-dir exports article.html notes.txt',
+    '  read_aloud --convert-book --output Story.radoc Story.epub',
     '  read_aloud --probe-file probes.txt --output-dir pronunciation-runs/baseline',
     '  read_aloud --probe-text "for the road." --output-dir pronunciation-runs/try-1',
     '  read_aloud --probe-file probes.txt --output-dir pronunciation-runs/try-2 --compare-dir pronunciation-runs/baseline',
@@ -168,9 +175,11 @@ AppLaunchParseResult parseAppLaunchOptions(List<String> args) {
     var options = AppLaunchOptions(
       headless:
           (results['headless'] as bool) ||
+          (results['convert-book'] as bool) ||
           probeFile != null ||
           probeTexts.isNotEmpty ||
           sentenceProbeFile != null,
+      convertBook: results['convert-book'] as bool,
       showHelp: results['help'] as bool,
       inputPaths: results.rest,
       probeTexts: probeTexts,
@@ -222,6 +231,14 @@ String? _validateLaunchOptions(AppLaunchOptions options, String? speedText) {
 
   if (options.outputPath != null && options.outputDirectory != null) {
     return 'Use either --output or --output-dir, not both.';
+  }
+
+  if (options.convertBook &&
+      (options.probeFile != null ||
+          options.probeTexts.isNotEmpty ||
+          options.sentenceProbeFile != null ||
+          options.compareDirectory != null)) {
+    return 'Use --convert-book without probe options.';
   }
 
   if (options.probeFile != null && options.probeTexts.isNotEmpty) {

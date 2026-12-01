@@ -83,6 +83,7 @@ import '../models/speech_annotation.dart';
 part 'reader_audio_book.dart';
 part 'reader_audio_book_export.dart';
 part 'reader_chapter_analysis.dart';
+part 'reader_offline_book_conversion.dart';
 
 class _PreparedOpening {
   _PreparedOpening.range(CanonicalPreparationPublication publication)
@@ -3571,7 +3572,11 @@ class ReaderController extends ChangeNotifier {
     }
   }
 
-  Future<TtsExportResult?> exportAudioToPath(String outputPath) async {
+  Future<TtsExportResult?> exportAudioToPath(
+    String outputPath, {
+    Future<void>? cancelled,
+    void Function(StoredRenderedScene)? onCommittedScene,
+  }) async {
     if (!hasCompleteDocumentSnapshot) {
       _statusMessage =
           'A complete document snapshot is required before saving whole-document audio.';
@@ -3619,6 +3624,13 @@ class ReaderController extends ChangeNotifier {
     final exportBook = _audioBook;
     var exportActive = true;
     var exportCancelled = false;
+    if (cancelled != null) {
+      unawaited(
+        cancelled.then((_) {
+          if (exportActive) exportCancelled = true;
+        }),
+      );
+    }
     bool ownsContext() =>
         _ownsEngine(exportEngine, exportEpoch) &&
         exportRevision == _documentRevision;
@@ -3704,6 +3716,7 @@ class ReaderController extends ChangeNotifier {
       await _awaitChapterAnalysis(
         document,
         current: () => current() && ownsPublicationIntent(),
+        cancelled: cancelled,
         completeBook: true,
       );
       if (!isResourcesReady ||
@@ -3734,7 +3747,8 @@ class ReaderController extends ChangeNotifier {
         document: document,
         sourceWordOffset: 0,
         isCurrent: ownsPublicationIntent,
-        onPersisted: () {
+        onPersisted: (scene) {
+          onCommittedScene?.call(scene);
           ++completedScenes;
           reportExport(PreparationWorkState.working);
         },
@@ -3746,6 +3760,7 @@ class ReaderController extends ChangeNotifier {
         assignmentRevision: exportAssignmentRevision,
         isCurrent: current,
         isPreparationCurrent: ownsPublicationIntent,
+        cancelled: cancelled,
         onRenderedScene: (scene) async {
           requireCurrent();
           if (!observingCancellation) {
@@ -5468,6 +5483,7 @@ class ReaderController extends ChangeNotifier {
     required bool Function() isCurrent,
     required bool Function() isPreparationCurrent,
     required Future<void> Function(TtsFinalizedAudioScene) onRenderedScene,
+    Future<void>? cancelled,
   }) async {
     final revision = _documentRevision;
     final intent = _resourceBindingIntent;
@@ -5498,6 +5514,7 @@ class ReaderController extends ChangeNotifier {
         onRenderedScene: onRenderedScene,
         assignmentRevision: assignmentRevision,
         isCurrent: isCurrent,
+        cancelled: cancelled,
         preparedResources: _ttsEngine is ResourcePreparationCapable
             ? bindings
             : null,

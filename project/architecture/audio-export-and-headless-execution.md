@@ -17,6 +17,26 @@ shutdown claim. `headless_reader_session_test.dart` covers option ordering,
 missing-voice refusal and failure cleanup. Native process exit remains separate
 acceptance under #151/#114.
 
+`--convert-book` is an explicit headless operation with its own controller,
+ephemeral reader preferences and exclusive per-destination work-directory lock.
+It accepts the same file intake as normal Open and consumes range credit through
+verified EOF. It requires the existing `HF_HUB_OFFLINE=1` engine setting and
+installed speech assets. That setting suppresses supported Hugging Face fetches
+and model catalogue refresh through the existing adapters. The command reports
+text completion, analysis member count, verified rendered scenes and archive
+publication separately. New optional provider analysis uses the default-disabled
+setting. Saved analysis members are preserved by package publication.
+
+Conversion uses the existing full-source exporter and exact artifact cache
+lookups. It stages a scratch WAV and validates current-attempt scenes through the
+durable scene reader. It requires continuous coverage of all prepared words
+before the v5 package worker can stage and atomically replace the user output.
+An interrupted or failed conversion can reuse verified prepared ranges. A retry
+still invokes export planning and assembly. Real model cache reuse across process
+restart and emitted playback of a converted book require native evidence.
+SIGINT/SIGTERM revoke active work before publication admission. The command drains
+preparation, package and speech owners before releasing the destination lock.
+
 Offline model probes use `tools/mlx_protocol_client.py` to own one production
 JSON-lines child and one request at a time through standard `subprocess` and
 `selectors`. Metadata is a data-only worker command derived from adapter lists
