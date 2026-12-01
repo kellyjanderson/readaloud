@@ -2,6 +2,7 @@ import '../widgets/modernbooknlp_settings.dart';
 import '../widgets/model_disk_capacity.dart';
 import '../models/engine_session.dart';
 import '../models/speech_engine_catalog.dart';
+import '../models/speech_rate_capability.dart';
 import 'dart:async';
 import 'dart:math' as math;
 
@@ -588,7 +589,13 @@ class _ReadAloudScreenState extends State<ReadAloudScreen> {
         return SafeArea(
           child: Padding(
             padding: const EdgeInsets.fromLTRB(16, 0, 16, 16),
-            child: SizedBox(height: maxHeight, child: _buildControls(context)),
+            child: SizedBox(
+              height: maxHeight,
+              child: ListenableBuilder(
+                listenable: _controller,
+                builder: (context, _) => _buildControls(context),
+              ),
+            ),
           ),
         );
       },
@@ -936,7 +943,13 @@ class _ReadAloudScreenState extends State<ReadAloudScreen> {
     final theme = Theme.of(context);
     final tokens = readAloudThemeTokens(context);
     final remaining = _controller.sleepTimerRemaining;
-    final speedLabel = '${_controller.currentSpeed.toStringAsFixed(2)}x';
+    final rateCapability = SpeechRateCapability.forEngine(
+      _controller.runningTtsEngineId,
+    );
+    final rateLabel = rateCapability == null
+        ? 'Voice Speed'
+        : 'Model Speech Rate';
+    final speedLabel = '${_controller.currentSpeed.toStringAsFixed(2)}×';
     final voiceSelectorLabel = _controller.isMultiVoiceEnabled
         ? 'Narrator Voice'
         : 'Voice';
@@ -1034,15 +1047,30 @@ class _ReadAloudScreenState extends State<ReadAloudScreen> {
                 ],
                 const SizedBox(height: 16),
                 _LabeledSlider(
-                  label: 'Voice Speed',
+                  key: const Key('reader-model-speech-rate'),
+                  label: rateLabel,
                   valueLabel: speedLabel,
                   value: _controller.currentSpeed,
-                  min: 0.7,
-                  max: 1.4,
+                  min: rateCapability?.minimumModelRate ?? 0.7,
+                  max: rateCapability?.maximumModelRate ?? 1.4,
                   onChanged: _controller.voices.isEmpty
                       ? null
                       : _controller.setVoiceSpeed,
                 ),
+                if (rateCapability != null)
+                  Align(
+                    alignment: Alignment.centerLeft,
+                    child: Text(
+                      [
+                        'Changes how Kokoro generates speech.',
+                        if (rateCapability.bakesModelRateIntoExport)
+                          'New exports include this rate.',
+                        if (!rateCapability.hasPitchPreservingListeningSpeed)
+                          'Pitch-preserving listening speed is unavailable.',
+                      ].join(' '),
+                      style: theme.textTheme.bodySmall,
+                    ),
+                  ),
                 const SizedBox(height: 16),
                 DropdownButtonFormField<String>(
                   key: ValueKey(_controller.fontFamily),
@@ -1446,6 +1474,7 @@ class _DropOverlay extends StatelessWidget {
 
 class _LabeledSlider extends StatelessWidget {
   const _LabeledSlider({
+    super.key,
     required this.label,
     required this.valueLabel,
     required this.value,
@@ -1472,11 +1501,16 @@ class _LabeledSlider extends StatelessWidget {
             Text(valueLabel),
           ],
         ),
-        Slider(
-          value: value.clamp(min, max),
-          min: min,
-          max: max,
-          onChanged: onChanged,
+        Semantics(
+          label: label,
+          child: Slider(
+            value: value.clamp(min, max),
+            min: min,
+            max: max,
+            onChanged: onChanged,
+            semanticFormatterCallback: (value) =>
+                '${value.toStringAsFixed(2)} times',
+          ),
         ),
       ],
     );

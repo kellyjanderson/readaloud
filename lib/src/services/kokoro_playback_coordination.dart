@@ -1,3 +1,4 @@
+import '../models/speech_rate_capability.dart';
 import 'tts_engine.dart';
 import 'audio_artifact_store.dart';
 
@@ -287,7 +288,10 @@ double kokoroNormalizeSpeechRate(double requested) {
   if (!requested.isFinite || requested <= 0) {
     throw ArgumentError.value(requested, 'speechRate');
   }
-  return requested.clamp(0.7, 1.4).toDouble();
+  const capability = SpeechRateCapability.kokoro;
+  return requested
+      .clamp(capability.minimumModelRate, capability.maximumModelRate)
+      .toDouble();
 }
 
 /// PCM duration already incorporates synthesis rate. Only transport speed

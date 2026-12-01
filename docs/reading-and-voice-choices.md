@@ -45,6 +45,11 @@ If playback is paused, the next **Play** applies pending choices from the retain
 
 Voice preview is a separate action and pauses reader playback when needed. Installing an optional voice downloads it for local use; it does not establish correct speaker attribution or perceptual quality.
 
+For Kokoro, **Reader Options → Model Speech Rate** controls how the selected voice
+generates speech. Changing it can change duration and pitch. New **Save Audio**
+exports include the synthesized rate in the WAV. Pitch-preserving listening
+speed is unavailable.
+
 ## Saving audio and feedback
 
 **Save Audio** prepares the selected voices automatically, including while paused; you do not need to start playback first. An export already dispatched uses its captured document/voice context; it does not silently incorporate later requested choices. Resource replacement cancels and drains incompatible export work.
