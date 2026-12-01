@@ -161,6 +161,60 @@ void main() {
   );
 
   test(
+    'complete saved book can also publish with current conversion receipts',
+    () async {
+      final source = await _writeBook(temp, rendered: true);
+      final sourceBytes = await source.readAsBytes();
+      await controller.importFilePaths([source.path]);
+      expect(await controller.exportAudioToPath(output.path), isNotNull);
+      expect(
+        engine.requests,
+        isEmpty,
+        reason: 'Ordinary WAV uses saved placements.',
+      );
+      expect(await _pcm(output), [
+        for (var i = 0; i < _texts.length; i++) ..._sceneSamples(i),
+      ]);
+
+      engine.finalizeRendering = true;
+      final work = await temp.createTemp('conversion-');
+      final destination = File('${temp.path}/converted.radoc');
+      final cancellation = Completer<void>();
+      final updates = <String>[];
+      final result = await controller.convertOfflineBook(
+        input: source,
+        output: destination,
+        workDirectory: work,
+        cancelled: cancellation.future,
+        report: updates.add,
+      );
+      cancellation.complete();
+      expect(result.path, destination.path);
+      expect(engine.requests, hasLength(1));
+      expect(updates, contains('Verified rendered scenes 1. Total unknown.'));
+      expect(await source.readAsBytes(), sourceBytes);
+      expect(engine.playback, isEmpty);
+
+      final package = RadocAudioPackage();
+      try {
+        final book = await package.open(result);
+        expect(book.manifest.preparationComplete, isTrue);
+        expect(book.manifest.renderingComplete, isTrue);
+        expect(book.manifest.preparedRanges, hasLength(_texts.length));
+        final scene = book.manifest.scenes.single;
+        expect(scene.startWord, 0);
+        expect(scene.endWord, book.manifest.totalWords);
+        expect(
+          await _pcm(await package.materializeMember(book, scene.audioMember)),
+          _sceneSamples(100),
+        );
+      } finally {
+        await package.dispose();
+      }
+    },
+  );
+
+  test(
     'saved export falls back when a boundary derivative has stale provenance',
     () async {
       final book = await _writeBook(
@@ -412,6 +466,7 @@ class _RecordingEngine
   final requests = <TtsExportRequest>[];
   final playback = <TtsRenderedAudioRequest>[];
   var initializations = 0;
+  var finalizeRendering = false;
 
   @override
   Future<void> initialize() async {
@@ -467,6 +522,52 @@ class _RecordingEngine
   Future<TtsExportResult> exportAudio(TtsExportRequest request) async {
     requests.add(request);
     expect(request.isCurrent!(), isTrue);
+    if (finalizeRendering) {
+      const sampleRate = 24000;
+      final pcm = Int16List.fromList(_sceneSamples(100));
+      final wav = BytesBuilder(copy: false)
+        ..add(
+          encodePcmWavHeader(
+            PcmFormat(
+              sampleRate: sampleRate,
+              channelCount: 1,
+              bitsPerSample: 16,
+            ),
+            pcm.lengthInBytes,
+          ),
+        )
+        ..add(pcm.buffer.asUint8List());
+      final file = await File(request.outputPath).writeAsBytes(wav.takeBytes());
+      final realization = request.planningContext!.realization;
+      await request.onRenderedScene!(
+        TtsFinalizedAudioScene(
+          documentId: request.documentId!,
+          generationId: request.sessionId!,
+          sceneId: 'conversion-scene',
+          text: request.text,
+          engineSpeakText: request.text,
+          startWordIndex: 0,
+          endWordIndex: request.speechDocument!.totalWordCount,
+          startOffset: 0,
+          sceneTurns: const [],
+          preparedBindings: const [],
+          audioPath: file.path,
+          duration: Duration(
+            microseconds: (pcm.length * 1000000 / sampleRate).round(),
+          ),
+          engineId: 'kokoro',
+          engineVersion: 'test',
+          normalizationVersion: request.normalizationVersion!,
+          capabilityProfileId: 'test',
+          synthesisIdentity: 'test',
+          translationSignature: 'test',
+          synthesisRate: realization.rate,
+          assignmentRevision: request.assignmentRevision,
+          cancelled: request.cancelled!,
+          isCurrent: request.isCurrent!,
+        ),
+      );
+    }
     return TtsExportResult(
       outputPath: request.outputPath,
       sidecarPath: '${request.outputPath}.json',
