@@ -33,7 +33,7 @@ identity="${EXPANDED_CODE_SIGN_IDENTITY:--}"
 # The Qwen and Fish SDKs require different Metal libraries. Give the Qwen
 # helper its own signed bundle so executable-relative lookup stays unambiguous.
 qwen_app="$helpers/QwenNative.app"
-if ruby -rbase64 -e 'exit(ENV.fetch("DART_DEFINES", "").split(",").any? { |x| Base64.decode64(x) == "READALOUD_NATIVE_QWEN_BASE=true" } ? 0 : 1)'; then
+if ruby -rbase64 -e 'profiles = %w[READALOUD_NATIVE_QWEN_BASE=true READALOUD_NATIVE_QWEN_CUSTOMVOICE=true]; exit(ENV.fetch("DART_DEFINES", "").split(",").any? { |x| profiles.include?(Base64.decode64(x)) } ? 0 : 1)'; then
   qwen_products="${READALOUD_QWEN_NATIVE_PRODUCTS:-}"
   if [[ -z "$qwen_products" ]]; then
     "$root/tools/qwen_native/build_worker.sh"

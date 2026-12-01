@@ -13,6 +13,7 @@ private struct Command: Decodable, Sendable {
     let memoryLimitBytes: Int?
     let reportProgress: Bool?
     let renderToken: String?
+    let voiceId: String?
     let referenceAudioPath: String?
     let referenceText: String?
     let language: String?
@@ -28,7 +29,7 @@ private final class ResidentWorker: @unchecked Sendable {
     private let output = NSLock()
     private let idle = DispatchGroup()
     private var current: (String?, Task<Void, Never>)?
-    private var model: Qwen3TTSModel?
+    private var loadedModel: (profile: QwenNativeProfile, model: Qwen3TTSModel)?
 
     init(protocolOutput: FileHandle) {
         self.protocolOutput = protocolOutput
@@ -95,12 +96,12 @@ private final class ResidentWorker: @unchecked Sendable {
     }
 
     private func load(_ command: Command) async throws {
-        guard model == nil, command.modelId == QwenBaseNativeProfile.modelID,
-              command.checkpoint == QwenBaseNativeProfile.checkpoint ||
-                command.checkpoint == QwenBaseNativeProfile.revision,
+        guard loadedModel == nil,
+              let profile = command.modelId.flatMap(QwenNativeProfile.init(rawValue:)),
+              command.checkpoint == profile.checkpoint || command.checkpoint == profile.revision,
               let path = command.modelDirectory, path.hasPrefix("/"),
               let limit = command.memoryLimitBytes, limit > 0, limit <= 100_000_000_000 else {
-            throw QwenWorkerError("Expected the verified Qwen Base bf16 pin and an admitted memory limit.")
+            throw QwenWorkerError("Expected a verified Qwen bf16 profile pin and an admitted memory limit.")
         }
         Memory.memoryLimit = limit
         let scratch = URL(fileURLWithPath: FileManager.default.currentDirectoryPath, isDirectory: true)
@@ -108,8 +109,9 @@ private final class ResidentWorker: @unchecked Sendable {
             self.send(["type": "progress", "stage": "modelVerification",
                        "completedUnits": completed, "totalUnits": total])
         } : nil
-        let loaded = try await QwenBaseSnapshot.withVerifiedCopy(
-            of: URL(fileURLWithPath: path, isDirectory: true), in: scratch, onProgress: progress
+        let loaded = try await QwenSnapshot.withVerifiedCopy(
+            of: URL(fileURLWithPath: path, isDirectory: true), profile: profile,
+            in: scratch, onProgress: progress
         ) { directory in
             try Task.checkCancellation()
             if command.reportProgress == true {
@@ -118,33 +120,22 @@ private final class ResidentWorker: @unchecked Sendable {
             return try await Qwen3TTSModel.fromModelDirectory(directory)
         }
         try Task.checkCancellation()
-        guard loaded.sampleRate == 24_000 else { throw QwenWorkerError("Unexpected Qwen Base sample rate.") }
-        model = loaded
+        guard loaded.sampleRate == 24_000 else { throw QwenWorkerError("Unexpected \(profile.name) sample rate.") }
+        loadedModel = (profile, loaded)
     }
 
     private func render(_ command: Command) throws {
-        guard let model, let token = command.renderToken, !token.isEmpty, token.utf8.count <= 256,
+        guard let (profile, model) = loadedModel,
+              let token = command.renderToken, !token.isEmpty, token.utf8.count <= 256,
               let text = command.text, !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
-              text.utf8.count <= 16 * 1024, let path = command.referenceAudioPath, path.hasPrefix("/"),
-              let transcript = command.referenceText, !transcript.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
-              transcript.utf8.count <= 16 * 1024 else {
-            throw QwenWorkerError("Qwen Base requires bounded text and a selected voice's audio and transcript.")
+              text.utf8.count <= 16 * 1024 else {
+            throw QwenWorkerError("Qwen requires bounded text and a render token.")
         }
         let language = try Self.languageName(command.language)
-        let referenceURL = URL(fileURLWithPath: path)
-        let referenceFile = try AVAudioFile(forReading: referenceURL)
-        let duration = Double(referenceFile.length) / referenceFile.fileFormat.sampleRate
-        guard duration.isFinite, (0.15...30).contains(duration) else {
-            throw QwenWorkerError("Qwen Base reference must contain 0.15 to 30 seconds of audio.")
-        }
-        try Task.checkCancellation()
-        let (_, audio) = try loadAudioArray(from: referenceURL, sampleRate: model.sampleRate)
         let maxTokens = 2048
         var frames = 0
         var pcmError: Error?
-        let generated = try model.renderReadAloudReference(
-            text: text, audio: audio, transcript: transcript, language: language, maxTokens: maxTokens
-        ) { chunk in
+        let onAudio: (MaterializedArray) -> Void = { [self] chunk in
             guard pcmError == nil, !Task.isCancelled else { return }
             do {
                 let samples = chunk.asArray(Float.self)
@@ -161,9 +152,40 @@ private final class ResidentWorker: @unchecked Sendable {
                 }
             } catch { pcmError = error }
         }
+        let ended: Bool
+        switch profile {
+        case .base:
+            guard let path = command.referenceAudioPath, path.hasPrefix("/"),
+                  let transcript = command.referenceText,
+                  !transcript.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+                  transcript.utf8.count <= 16 * 1024 else {
+                throw QwenWorkerError("Qwen Base requires the selected voice's audio and transcript.")
+            }
+            let referenceURL = URL(fileURLWithPath: path)
+            let referenceFile = try AVAudioFile(forReading: referenceURL)
+            let duration = Double(referenceFile.length) / referenceFile.fileFormat.sampleRate
+            guard duration.isFinite, (0.15...30).contains(duration) else {
+                throw QwenWorkerError("Qwen Base reference must contain 0.15 to 30 seconds of audio.")
+            }
+            try Task.checkCancellation()
+            let (_, audio) = try loadAudioArray(from: referenceURL, sampleRate: model.sampleRate)
+            let generated = try model.renderReadAloudReference(
+                text: text, audio: audio, transcript: transcript, language: language,
+                maxTokens: maxTokens, onAudio: onAudio
+            )
+            ended = generated > 0 && generated < maxTokens
+        case .customVoice:
+            guard let voice = command.voiceId, QwenNativeProfile.customSpeakers.contains(voice),
+                  command.referenceAudioPath == nil, command.referenceText == nil else {
+                throw QwenWorkerError("Qwen CustomVoice requires a known preset with no reference audio or transcript.")
+            }
+            ended = try model.renderReadAloudPreset(
+                text: text, voice: voice, language: language, maxTokens: maxTokens, onAudio: onAudio
+            )
+        }
         if let pcmError { throw pcmError }
-        guard frames > 0, generated > 0, generated < maxTokens else {
-            throw QwenWorkerError("Qwen Base returned empty audio or reached the token limit before speech ended.")
+        guard frames > 0, ended else {
+            throw QwenWorkerError("\(profile.name) returned empty audio or reached the token limit before speech ended.")
         }
     }
 
@@ -176,7 +198,7 @@ private final class ResidentWorker: @unchecked Sendable {
             "pt": "portuguese", "ru": "russian",
         ]
         guard let code, let language = languages[code] else {
-            throw QwenWorkerError("Unsupported Qwen Base render language.")
+            throw QwenWorkerError("Unsupported Qwen render language.")
         }
         return language
     }

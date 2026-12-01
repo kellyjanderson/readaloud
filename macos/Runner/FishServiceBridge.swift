@@ -46,6 +46,7 @@ final class FishServiceBridge {
                 if installed && FileManager.default.isExecutableFile(atPath: helpers
                     .appendingPathComponent("QwenNative.app/Contents/MacOS/QwenNativeWorker").path) {
                     models.append("qwen3_tts_base_1_7b")
+                    models.append("qwen3_tts_1_7b")
                 }
                 result(["protocolVersion": 1, "nativeModels": models, "native4Bit": installed,
                         "message": installed ? "" : "Install a reader build containing the native Fish helpers."])

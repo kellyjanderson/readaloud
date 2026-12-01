@@ -9,12 +9,16 @@ enum FishProfile: String, Hashable {
     case eightBit = "fish_drama3_8bit"
     case bf16 = "fish_drama3"
     case qwenBase = "qwen3_tts_base_1_7b"
+    case qwenCustomVoice = "qwen3_tts_1_7b"
+
+    var qwen: QwenNativeProfile? { QwenNativeProfile(rawValue: rawValue) }
 
     var revision: String {
         switch self {
         case .fourBit: "2b0c8028998533972e77359cce56b8bf1c5d6d4a"
         case .eightBit: "fedc7cc92bab5a180709cbaae6208d10b390bb97"
-        case .qwenBase: QwenBaseNativeProfile.revision
+        case .qwenBase: QwenNativeProfile.base.revision
+        case .qwenCustomVoice: QwenNativeProfile.customVoice.revision
         case .bf16: "8c5496f9af370bb9342ab98130b27b5389d1b1cb"
         }
     }
@@ -23,7 +27,8 @@ enum FishProfile: String, Hashable {
         switch self {
         case .fourBit: "mlx-community/fish-audio-drama-3-4bit"
         case .eightBit: "mlx-community/fish-audio-drama-3-8bit"
-        case .qwenBase: QwenBaseNativeProfile.repository
+        case .qwenBase: QwenNativeProfile.base.repository
+        case .qwenCustomVoice: QwenNativeProfile.customVoice.repository
         case .bf16: "mlx-community/fish-audio-drama-3-bf16"
         }
     }
@@ -36,7 +41,7 @@ enum FishProfile: String, Hashable {
         case .fourBit: 33_000_000_000
         case .eightBit: 57_000_000_000
         case .bf16: 95_000_000_000
-        case .qwenBase: 14_000_000_000
+        case .qwenBase, .qwenCustomVoice: 14_000_000_000
         }
     }
 }
@@ -136,9 +141,7 @@ private final class FishRender {
     let token = UUID().uuidString
     let text: String
     let voice: String
-    let referenceAudio: Data
-    let referenceText: String
-    let referenceExtension: String
+    let reference: (audio: Data, transcript: String, fileExtension: String)?
     let language: String
     var packets: [FishPCM] = []
     var offset = 0
@@ -152,30 +155,38 @@ private final class FishRender {
     var cancelled = false
     var failure: FishServiceFailure?
 
-    init(fields: [String: Any], id: String, revision: Int, leaseID: UUID) throws {
+    init(fields: [String: Any], id: String, revision: Int, leaseID: UUID, profile: FishProfile) throws {
         guard let text = FishServiceWire.boundedString(fields["text"], bytes: 8192),
               !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
               let voice = FishServiceWire.boundedString(fields["voiceId"], bytes: 256),
-              let transcript = FishServiceWire.boundedString(fields["referenceText"], bytes: 8192),
-              let audio = fields["referenceAudio"] as? Data, (4...2_097_152).contains(audio.count),
               let priority = fields["priority"] as? String, ["playback", "export"].contains(priority) else {
-            throw FishServiceFailure("invalid_request", "Fish needs bounded text and a compatible reference recording and transcript.")
+            throw FishServiceFailure("invalid_request", "Speech rendering needs bounded text, a voice and a valid priority.")
         }
-        let magic = Array(audio.prefix(12))
-        if magic.starts(with: [82, 73, 70, 70]), magic.suffix(4).elementsEqual([87, 65, 86, 69]) {
-            referenceExtension = "wav"
-        } else if magic.starts(with: [73, 68, 51]) || (magic[0] == 0xff && magic[1] & 0xe0 == 0xe0) {
-            referenceExtension = "mp3"
+        if profile == .qwenCustomVoice {
+            guard QwenNativeProfile.customSpeakers.contains(voice),
+                  fields["referenceAudio"] == nil, fields["referenceText"] == nil else {
+                throw FishServiceFailure("invalid_request", "Qwen CustomVoice requires a known preset with no reference recording or transcript.")
+            }
+            reference = nil
         } else {
-            throw FishServiceFailure("invalid_request", "The Fish reference recording must be WAV or MP3.")
+            guard let transcript = FishServiceWire.boundedString(fields["referenceText"], bytes: 8192),
+                  let audio = fields["referenceAudio"] as? Data, (4...2_097_152).contains(audio.count) else {
+                throw FishServiceFailure("invalid_request", "The selected voice needs a compatible reference recording and transcript.")
+            }
+            let magic = Array(audio.prefix(12))
+            if magic.starts(with: [82, 73, 70, 70]), magic.suffix(4).elementsEqual([87, 65, 86, 69]) {
+                reference = (audio, transcript, "wav")
+            } else if magic.starts(with: [73, 68, 51]) || (magic[0] == 0xff && magic[1] & 0xe0 == 0xe0) {
+                reference = (audio, transcript, "mp3")
+            } else {
+                throw FishServiceFailure("invalid_request", "The reference recording must be WAV or MP3.")
+            }
         }
         self.id = id
         self.revision = revision
         self.leaseID = leaseID
         self.text = text
         self.voice = voice
-        self.referenceAudio = audio
-        self.referenceText = transcript
         guard let language = FishServiceWire.boundedString(fields["language"] ?? "en", bytes: 64) else {
             throw FishServiceFailure("invalid_request", "The reference voice language tag is invalid.")
         }
@@ -346,7 +357,8 @@ final class FishService: NSObject, NSXPCListenerDelegate {
             guard lease.requests.count < 2 else {
                 throw FishServiceFailure("queue_full", "This reader already has two pending Fish renders.")
             }
-            let render = try FishRender(fields: fields, id: id, revision: revision, leaseID: peer.id)
+            let render = try FishRender(fields: fields, id: id, revision: revision, leaseID: peer.id,
+                                        profile: lease.model.profile)
             lease.requests[id] = render
             lease.remember(id, revision: revision)
             lease.queue.append(render)
@@ -517,11 +529,11 @@ final class FishService: NSObject, NSXPCListenerDelegate {
                 }
                 var previous = 0
                 var verificationTotal: Int?
-                let verifiesInWorker = requested.profile == .qwenBase
+                let qwen = requested.profile.qwen
                 try worker.exchange(["op": "load", "modelId": requested.profile.rawValue,
-                    "checkpoint": requested.profile.checkpoint, "reportProgress": verifiesInWorker,
+                    "checkpoint": requested.profile.checkpoint, "reportProgress": qwen != nil,
                     "modelDirectory": directory.path, "memoryLimitBytes": limit], receive: { frame in
-                    guard verifiesInWorker, frame["type"] as? String == "progress",
+                    guard let qwen, frame["type"] as? String == "progress",
                           let stage = frame["stage"] as? String else { throw self.invalid }
                     var detail: [String: Any] = ["stage": stage]
                     switch stage {
@@ -535,7 +547,7 @@ final class FishService: NSObject, NSXPCListenerDelegate {
                         detail["completedUnits"] = completed
                         detail["totalUnits"] = total
                     case "modelLoading":
-                        detail["message"] = "Loading the verified Qwen Base model…"
+                        detail["message"] = "Loading the verified \(qwen.name) model…"
                     default:
                         throw self.invalid
                     }
@@ -580,14 +592,18 @@ final class FishService: NSObject, NSXPCListenerDelegate {
         io.async {
             let result = Result<Void, Error> {
                 let directory = self.configuration.scratch.appendingPathComponent(render.token, isDirectory: true)
-                try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: false,
-                                                        attributes: [.posixPermissions: 0o700])
                 defer { try? FileManager.default.removeItem(at: directory) }
-                let reference = directory.appendingPathComponent("reference.\(render.referenceExtension)")
-                try render.referenceAudio.write(to: reference, options: .withoutOverwriting)
-                try worker.exchange(["op": "synthesize", "renderToken": render.token,
-                    "text": render.text, "voiceId": render.voice, "referenceAudioPath": reference.path,
-                    "referenceText": render.referenceText, "language": render.language], sent: {
+                var request = ["op": "synthesize", "renderToken": render.token,
+                               "text": render.text, "voiceId": render.voice, "language": render.language]
+                if let reference = render.reference {
+                    try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: false,
+                                                            attributes: [.posixPermissions: 0o700])
+                    let file = directory.appendingPathComponent("reference.\(reference.fileExtension)")
+                    try reference.audio.write(to: file, options: .withoutOverwriting)
+                    request["referenceAudioPath"] = file.path
+                    request["referenceText"] = reference.transcript
+                }
+                try worker.exchange(request, sent: {
                     self.state.sync {
                         guard self.workerID == workerID, self.active === render else { return }
                         render.sent = true

@@ -6,9 +6,12 @@ private struct ServiceLocation {
     let requirement: String
     let catalog: URL
     let store: URL
+    let qwenHub: URL
     let workers: [FishModel: FishWorkerCommand]
 
     init(arguments: [String]) throws {
+        let defaultHub = FileManager.default.homeDirectoryForCurrentUser
+            .appendingPathComponent(".cache/huggingface/hub", isDirectory: true)
         if arguments == ["--bundled"] {
             guard let executable = Self.executableURL() else {
                 throw FishServiceFailure("installation_invalid", "Could not locate the bundled Fish service.")
@@ -23,6 +26,7 @@ private struct ServiceLocation {
             }
             self.name = name
             self.requirement = requirement
+            qwenHub = defaultHub
             catalog = contents.appendingPathComponent("Resources/fish-service", isDirectory: true)
             if let override = app.object(forInfoDictionaryKey: "ReadAloudFishServiceStore") as? String,
                override.hasPrefix("/") {
@@ -55,14 +59,16 @@ private struct ServiceLocation {
                         throw FishServiceFailure("installation_invalid", "The packaged Qwen worker signature is invalid.")
                     }
                 }
-                commands[FishModel(backend: .native, profile: .qwenBase)] = try Self.command(qwen.path)
+                let command = try Self.command(qwen.path)
+                commands[FishModel(backend: .native, profile: .qwenBase)] = command
+                commands[FishModel(backend: .native, profile: .qwenCustomVoice)] = command
             }
             workers = commands
         } else {
             guard arguments.count.isMultiple(of: 2) else { throw Self.invalidArguments }
             var options: [String: String] = [:]
             let keys = ["--mach-service", "--client-requirement", "--catalog", "--store",
-                        "--native-worker", "--native-bf16", "--qwen-worker", "--python-executable", "--python-script",
+                        "--native-worker", "--native-bf16", "--qwen-worker", "--qwen-hub", "--python-executable", "--python-script",
                         "--mlx-worker-directory"]
             for index in stride(from: 0, to: arguments.count, by: 2) {
                 let key = arguments[index]
@@ -81,6 +87,12 @@ private struct ServiceLocation {
             self.requirement = requirement
             self.catalog = Self.directory(catalog)
             self.store = Self.directory(store)
+            if let hub = options["--qwen-hub"] {
+                guard options["--qwen-worker"] != nil, hub.hasPrefix("/") else { throw Self.invalidArguments }
+                qwenHub = Self.directory(hub)
+            } else {
+                qwenHub = defaultHub
+            }
             var workers: [FishModel: FishWorkerCommand] = [:]
             guard options["--native-bf16"] == nil ||
                     options["--native-bf16"] == "yes" && options["--native-worker"] != nil else {
@@ -95,7 +107,9 @@ private struct ServiceLocation {
                 }
             }
             if let qwen = options["--qwen-worker"] {
-                workers[FishModel(backend: .native, profile: .qwenBase)] = try Self.command(qwen)
+                let command = try Self.command(qwen)
+                workers[FishModel(backend: .native, profile: .qwenBase)] = command
+                workers[FishModel(backend: .native, profile: .qwenCustomVoice)] = command
             }
             if let python = options["--python-executable"], let script = options["--python-script"],
                let directory = options["--mlx-worker-directory"], script.hasPrefix("/"), directory.hasPrefix("/") {
@@ -171,7 +185,7 @@ private struct ServiceLocation {
             let catalog = try Data(contentsOf: location.catalog.appendingPathComponent("fish_drama_models.json"))
             let checksums = try Data(contentsOf: location.catalog.appendingPathComponent("fish_drama_model_checksums.json"))
             var manifests: [FishProfile: FishStoreManifest] = [:]
-            for profile in Set(location.workers.keys.map(\.profile)) where profile != .qwenBase {
+            for profile in Set(location.workers.keys.map(\.profile)) where profile.qwen == nil {
                 let manifest = try FishStoreManifest(modelID: profile.rawValue, models: catalog, checksums: checksums)
                 guard manifest.repo == profile.repository, manifest.revision == profile.revision else {
                     throw FishServiceFailure("installation_invalid", "Fish service and packaged checkpoint catalog identities differ.")
@@ -182,13 +196,12 @@ private struct ServiceLocation {
                 workers: location.workers, scratch: scratch,
                 reservePerLease: 32_000_000,
                 measure: FishMemorySample.measure(roots:), resolveModel: { [manifests] model, cancellation, report in
-                    if model.profile == .qwenBase {
-                        let hub = FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent(".cache/huggingface/hub")
-                        let snapshot = QwenBaseNativeProfile.snapshot(inHub: hub)
+                    if let qwen = model.profile.qwen {
+                        let snapshot = qwen.snapshot(inHub: location.qwenHub)
                         guard FileManager.default.isReadableFile(atPath: snapshot.path) else {
-                            throw FishServiceFailure("model_missing", "Install the pinned Qwen Base snapshot in your local Hugging Face hub and retry.")
+                            throw FishServiceFailure("model_missing", "Install the pinned \(qwen.name) snapshot in your local Hugging Face hub and retry.")
                         }
-                        report(["stage": "modelVerification", "message": "Verifying the pinned Qwen Base files before loading."])
+                        report(["stage": "modelVerification", "message": "Verifying the pinned \(qwen.name) files before loading."])
                         return snapshot
                     }
                     guard let manifest = manifests[model.profile] else {

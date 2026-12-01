@@ -19,6 +19,19 @@ const nativeQwenBaseSelected = bool.fromEnvironment(
 );
 const nativeQwenBaseEngineId = 'qwen3_tts_base_1_7b';
 const nativeQwenBaseRevision = 'a6eb4f68e4b056f1215157bb696209bc82a6db48';
+const nativeQwenCustomVoiceSelected = bool.fromEnvironment(
+  'READALOUD_NATIVE_QWEN_CUSTOMVOICE',
+);
+const nativeQwenCustomVoiceEngineId = 'qwen3_tts_1_7b';
+const nativeQwenCustomVoiceRevision =
+    '52f4770fd9726457eae3d3b6aa92047a25a10776';
+
+String? nativeQwenRevisionFor(String id) => switch (id) {
+  nativeQwenBaseEngineId when nativeQwenBaseSelected => nativeQwenBaseRevision,
+  nativeQwenCustomVoiceEngineId when nativeQwenCustomVoiceSelected =>
+    nativeQwenCustomVoiceRevision,
+  _ => null,
+};
 
 String? sharedNativeRuntimeFor(String? id) => switch (id) {
   'fish_drama3_4bit' => sharedNativeFishRuntime,
@@ -26,6 +39,8 @@ String? sharedNativeRuntimeFor(String? id) => switch (id) {
   'fish_drama3' when nativeFishBf16Selected => sharedNativeBf16Runtime,
   nativeQwenBaseEngineId when nativeQwenBaseSelected =>
     'qwen3-tts-base-bf16-shared-native-v1',
+  nativeQwenCustomVoiceEngineId when nativeQwenCustomVoiceSelected =>
+    'qwen3-tts-customvoice-bf16-shared-native-v1',
   _ => null,
 };
 
@@ -248,8 +263,8 @@ class FishServiceLease {
     required FishServicePriority priority,
     required String text,
     required String voiceId,
-    required Uint8List referenceAudio,
-    required String referenceText,
+    Uint8List? referenceAudio,
+    String? referenceText,
     String? language,
   }) {
     if (_closed.cancelled) throw const FishServiceCancelled();
@@ -265,8 +280,8 @@ class FishServiceLease {
         'priority': priority.name,
         'text': text,
         'voiceId': voiceId,
-        'referenceAudio': referenceAudio,
-        'referenceText': referenceText,
+        'referenceAudio': ?referenceAudio,
+        'referenceText': ?referenceText,
         if (language != null && language.isNotEmpty) 'language': language,
       },
     );

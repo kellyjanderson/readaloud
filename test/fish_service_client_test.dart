@@ -353,10 +353,18 @@ void main() {
         'mlx-community/Qwen3-TTS-12Hz-1.7B-Base-bf16',
         nativeQwenBaseRevision,
       ),
+    if (nativeQwenCustomVoiceSelected)
+      (
+        nativeQwenCustomVoiceEngineId,
+        'mlx-community/Qwen3-TTS-12Hz-1.7B-CustomVoice-bf16',
+        nativeQwenCustomVoiceRevision,
+      ),
   ]) {
     test(
       'ordinary $engine resource and raw PCM publication use only the shared service',
       () async {
+        final preset = engine == nativeQwenCustomVoiceEngineId;
+        final voiceId = preset ? 'Vivian' : 'library_ava';
         final identity = {
           ...leaseIdentity,
           'modelIdentity': 'fish-service-v1/native/$engine@$pin',
@@ -377,7 +385,7 @@ void main() {
               call.method == 'endSpeechWork') {
             return null;
           }
-          expect(engine, isNot(nativeQwenBaseEngineId));
+          expect(nativeQwenRevisionFor(engine), isNull);
           expect(call.method, 'resolveFishSnapshot');
           final args = arguments(call);
           return {
@@ -404,12 +412,17 @@ void main() {
             case 'submit':
               final args = arguments(call);
               priorities.add(args['priority']! as String);
-              expect(args['voiceId'], 'library_ava');
-              expect(args['referenceText'], contains('garden gate'));
-              expect(
-                (args['referenceAudio'] as Uint8List).length,
-                greaterThan(44),
-              );
+              expect(args['voiceId'], voiceId);
+              if (preset) {
+                expect(args.containsKey('referenceText'), isFalse);
+                expect(args.containsKey('referenceAudio'), isFalse);
+              } else {
+                expect(args['referenceText'], contains('garden gate'));
+                expect(
+                  (args['referenceAudio'] as Uint8List).length,
+                  greaterThan(44),
+                );
+              }
               expect(args['language'], 'en-us');
               return {...requestReply(call, 'queued'), ...identity};
             case 'pull':
@@ -448,7 +461,7 @@ void main() {
         final binding = (await processor.prepareResources(
           documentId: 'doc',
           revision: 7,
-          voiceIds: const ['library_ava'],
+          voiceIds: [voiceId],
         )).single;
         for (final exporting in [false, true]) {
           final events = <SpeechWorkerEvent>[];
@@ -465,7 +478,7 @@ void main() {
             speakText: exporting ? 'Export words.' : 'Playback words.',
             tokens: const [],
             languageTag: 'en-us',
-            voiceId: 'library_ava',
+            voiceId: voiceId,
             rate: 1,
             forExport: exporting,
             expectedBindingFingerprint: binding.fingerprint,
