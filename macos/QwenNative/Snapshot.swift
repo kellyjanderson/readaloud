@@ -8,6 +8,8 @@ struct QwenWorkerError: LocalizedError {
 }
 
 enum QwenBaseSnapshot {
+    private static let reportingInterval = 64 * 1024 * 1024
+
     private struct Entry {
         let path: String
         let size: Int
@@ -40,6 +42,7 @@ enum QwenBaseSnapshot {
     static func withVerifiedCopy<T>(
         of snapshot: URL,
         in scratch: URL,
+        onProgress: ((Int, Int) -> Void)? = nil,
         _ load: (URL) async throws -> T
     ) async throws -> T {
         let original = snapshot.standardizedFileURL
@@ -65,6 +68,9 @@ enum QwenBaseSnapshot {
         try fm.createDirectory(at: privateCopy.appendingPathComponent("speech_tokenizer", isDirectory: true),
                                withIntermediateDirectories: false,
                                attributes: [.posixPermissions: 0o700])
+        let total = entries.reduce(0) { $0 + $1.size }
+        var completed = 0
+        onProgress?(completed, total)
         for entry in entries {
             try Task.checkCancellation()
             let file = expected.appendingPathComponent(entry.path)
@@ -77,12 +83,18 @@ enum QwenBaseSnapshot {
                 throw QwenWorkerError("Qwen Base snapshot contains an unapproved link for \(entry.path).")
             }
             let target = privateCopy.appendingPathComponent(entry.path)
-            try cloneAndVerify(source, to: target, entry: entry)
+            try cloneAndVerify(source, to: target, entry: entry) { hashedBytes in
+                onProgress?(completed + hashedBytes, total)
+            }
+            completed += entry.size
+            onProgress?(completed, total)
         }
         return try await load(privateCopy)
     }
 
-    private static func cloneAndVerify(_ source: URL, to target: URL, entry: Entry) throws {
+    private static func cloneAndVerify(
+        _ source: URL, to target: URL, entry: Entry, onHashedBytes: (Int) -> Void
+    ) throws {
         // Clone the open regular file on APFS. Copying by descriptor preserves the
         // private-copy boundary when the authorized hub is on another volume.
         let sourceFD = open(source.path, O_RDONLY | O_NOFOLLOW | O_NONBLOCK)
@@ -117,11 +129,16 @@ enum QwenBaseSnapshot {
         let isLFS = entry.digest.count == 64
         if !isLFS { git.update(data: Data("blob \(entry.size)\u{0}".utf8)) }
         var size = 0
+        var lastReport = 0
         while let bytes = try handle.read(upToCount: 4 * 1024 * 1024), !bytes.isEmpty {
             size += bytes.count
             guard size <= entry.size else { break }
             try Task.checkCancellation()
             if isLFS { sha256.update(data: bytes) } else { git.update(data: bytes) }
+            if size < entry.size, size - lastReport >= reportingInterval {
+                onHashedBytes(size)
+                lastReport = size
+            }
         }
         let digest = isLFS ? Array(sha256.finalize()) : Array(git.finalize())
         let hex = digest.map { String(format: "%02x", $0) }.joined()

@@ -34,6 +34,12 @@ that stage. Large files use APFS clones where available. The host's scratch
 volume needs capacity for a full 4,544,210,194-byte copy when cloning is
 unavailable.
 
+Send `reportProgress: true` in `load` to receive `modelVerification` progress.
+`completedUnits` and `totalUnits` count checksum bytes. Updates arrive at file
+boundaries and after each 64 MiB of hashing. A `modelLoading` event follows
+successful staging before the SDK loads the model. The terminal reply signals
+that loading completed.
+
 One task owns the model and emits bounded signed PCM16 mono frames at 24 kHz. It
 passes audio to the service synchronously as the SDK produces it. Each render
 requires one voice reference and a matching transcript. The service retains

@@ -11,6 +11,7 @@ private struct Command: Decodable, Sendable {
     let checkpoint: String?
     let modelDirectory: String?
     let memoryLimitBytes: Int?
+    let reportProgress: Bool?
     let renderToken: String?
     let referenceAudioPath: String?
     let referenceText: String?
@@ -103,10 +104,18 @@ private final class ResidentWorker: @unchecked Sendable {
         }
         Memory.memoryLimit = limit
         let scratch = URL(fileURLWithPath: FileManager.default.currentDirectoryPath, isDirectory: true)
+        let progress: ((Int, Int) -> Void)? = command.reportProgress == true ? { completed, total in
+            self.send(["type": "progress", "stage": "modelVerification",
+                       "completedUnits": completed, "totalUnits": total])
+        } : nil
         let loaded = try await QwenBaseSnapshot.withVerifiedCopy(
-            of: URL(fileURLWithPath: path, isDirectory: true), in: scratch
+            of: URL(fileURLWithPath: path, isDirectory: true), in: scratch, onProgress: progress
         ) { directory in
-            try await Qwen3TTSModel.fromModelDirectory(directory)
+            try Task.checkCancellation()
+            if command.reportProgress == true {
+                self.send(["type": "progress", "stage": "modelLoading"])
+            }
+            return try await Qwen3TTSModel.fromModelDirectory(directory)
         }
         try Task.checkCancellation()
         guard loaded.sampleRate == 24_000 else { throw QwenWorkerError("Unexpected Qwen Base sample rate.") }

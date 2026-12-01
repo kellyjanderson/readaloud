@@ -26,7 +26,7 @@ class QwenNativeWorkerTest < Minitest::Test
   end
 
   def test_rejects_an_imprecise_checkpoint
-    assert_match(/verified Qwen Base bf16 pin/, refusal(checkpoint: 'main'))
+    assert_match(/verified Qwen Base bf16 pin/, refusal(checkpoint: 'main', reportProgress: true))
   end
 
   def test_rejects_a_missing_file
@@ -36,6 +36,14 @@ class QwenNativeWorkerTest < Minitest::Test
   def test_rejects_same_size_corruption
     File.binwrite("#{@snapshot}/config.json", 'x' * 5317)
     assert_match(/integrity check failed for config.json/, refusal)
+  end
+
+  def test_progress_stops_before_completing_a_corrupt_file
+    File.binwrite("#{@snapshot}/config.json", 'x' * 5317)
+    expected = [{ 'type' => 'progress', 'stage' => 'modelVerification',
+                  'completedUnits' => 0, 'totalUnits' => 4_544_210_194 }]
+    assert_match(/integrity check failed for config.json/,
+                 refusal(reportProgress: true, expected_progress: expected))
   end
 
   def test_rejects_escape_from_authorized_hub
@@ -56,14 +64,22 @@ class QwenNativeWorkerTest < Minitest::Test
 
   private
 
-  def refusal(**overrides)
+  def refusal(expected_progress: [], **overrides)
     result = nil
+    progress = []
     Open3.popen3(WORKER, chdir: @scratch) do |input, output, _, child|
       begin
         request = { op: 'load', modelId: 'qwen3_tts_base_1_7b', checkpoint: REVISION,
                     modelDirectory: @snapshot, memoryLimitBytes: 12_000_000_000 }.merge(overrides)
         input.puts(JSON.generate(request))
-        result = Timeout.timeout(10) { JSON.parse(output.gets) }
+        result = Timeout.timeout(10) do
+          loop do
+            frame = JSON.parse(output.gets)
+            break frame if frame.key?('ok')
+
+            progress << frame
+          end
+        end
         input.puts('{"op":"shutdown"}')
         assert_equal({ 'ok' => true }, Timeout.timeout(10) { JSON.parse(output.gets) })
         assert child.join(10), 'Worker failed to exit normally'
@@ -73,6 +89,7 @@ class QwenNativeWorkerTest < Minitest::Test
       end
     end
     assert_equal false, result.fetch('ok')
+    assert_equal expected_progress, progress
     assert_empty Dir.children(@scratch)
     result.fetch('message')
   end
