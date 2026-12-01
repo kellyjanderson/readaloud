@@ -1,0 +1,184 @@
+{
+  "schema": "readaloud-qwen-signed-reader-progress-v1",
+  "serviceCommit": "5e3cd898b2d563d74757156f07187713cd19e02d",
+  "workerCommit": "fb99e8fcb57992b20ef154f498c36012beed064f",
+  "checkpoint": "mlx-community/Qwen3-TTS-12Hz-1.7B-Base-bf16@a6eb4f68e4b056f1215157bb696209bc82a6db48",
+  "build": {
+    "readerCDHash": "82abf550c15f591f447e6e3c3ec1b237ca62388e",
+    "serviceCDHash": "9ee23704dfec791cbf9210c3a3227567fd7f2d74",
+    "workerCDHash": "73372c1af2aa708b2afc392e1ffe888eb4de15d5",
+    "workerSHA256": "417e7f146052c814ca096ff42ec4e98b47538b8950e46ef81411432cc93b5a24",
+    "metalSHA256": "1802f1eba2f0997d4eb0e538b64b261dd21e7fd7f3847b955361f272f4bbf69f",
+    "serviceSHA256": "43efa6f7a3b236ab6a437a8896e98901bcb1d4c17d0d38bde5b0efc1f952b250"
+  },
+  "method": "Signed arm64 opt-in QA reader, background LaunchServices intake, isolated launchd/XPC owner, network and installed hub write denial, production controller resource progress observer and exact-PID CoreAudio tap.",
+  "verification": {
+    "observerSampleCount": 21,
+    "unit": "bytes",
+    "total": 4544210194,
+    "samples": [
+      {
+        "completed": 68786265,
+        "elapsedMillis": 352
+      },
+      {
+        "completed": 270112857,
+        "elapsedMillis": 434
+      },
+      {
+        "completed": 471439449,
+        "elapsedMillis": 517
+      },
+      {
+        "completed": 672766041,
+        "elapsedMillis": 599
+      },
+      {
+        "completed": 941201497,
+        "elapsedMillis": 683
+      },
+      {
+        "completed": 1142528089,
+        "elapsedMillis": 764
+      },
+      {
+        "completed": 1343854681,
+        "elapsedMillis": 847
+      },
+      {
+        "completed": 1612290137,
+        "elapsedMillis": 930
+      },
+      {
+        "completed": 1813616729,
+        "elapsedMillis": 1013
+      },
+      {
+        "completed": 2014943321,
+        "elapsedMillis": 1095
+      },
+      {
+        "completed": 2283378777,
+        "elapsedMillis": 1177
+      },
+      {
+        "completed": 2484705369,
+        "elapsedMillis": 1259
+      },
+      {
+        "completed": 2686031961,
+        "elapsedMillis": 1343
+      },
+      {
+        "completed": 2954467417,
+        "elapsedMillis": 1425
+      },
+      {
+        "completed": 3155794009,
+        "elapsedMillis": 1509
+      },
+      {
+        "completed": 3357120601,
+        "elapsedMillis": 1591
+      },
+      {
+        "completed": 3625556057,
+        "elapsedMillis": 1675
+      },
+      {
+        "completed": 3859132691,
+        "elapsedMillis": 1758
+      },
+      {
+        "completed": 4060459283,
+        "elapsedMillis": 1841
+      },
+      {
+        "completed": 4261785875,
+        "elapsedMillis": 1923
+      },
+      {
+        "completed": 4463112467,
+        "elapsedMillis": 2005
+      }
+    ],
+    "elapsedClock": "QA Dart-entry stopwatch",
+    "message": "Verifying the selected model files…",
+    "progressSemantics": "Dart polls the latest service state. The direct worker separately emitted the final verified byte count, while the reader observed the ensuing load stage."
+  },
+  "loading": {
+    "stage": "modelLoading",
+    "state": "waiting",
+    "message": "Loading the verified Qwen Base model…",
+    "total": null,
+    "elapsedMillis": 2088
+  },
+  "isolation": {
+    "outputUID": "BlackHole16ch_UID",
+    "normalQuit": true,
+    "targetActivations": 0,
+    "survivingOwnedProcesses": 0,
+    "originalReaderRetained": true,
+    "defaultAudioUnchanged": true
+  },
+  "capture": {
+    "capturedSHA256": "5deaa7ed88204a9a3720566470ec5308cdc888edb05d8109b76a70224ca68e9c",
+    "captureMechanism": "CoreAudioProcessTap",
+    "sourceRate": 48000,
+    "frameCount": 667648,
+    "loss": {
+      "droppedBuffers": 0,
+      "poolOverflows": 0,
+      "deviceOverloads": 0,
+      "timestampDiscontinuities": 0,
+      "formatChanges": 0,
+      "callbackStalls": 0
+    },
+    "peakOutsideMatchedTurnsWith250msAllowance": 0.0,
+    "turns": [
+      {
+        "turn": 1,
+        "voice": "library_ava",
+        "ending": "oak tree",
+        "captureStartSeconds": 1.4476666666666667,
+        "framesComparedAt24K": 84144,
+        "fullWaveformCosine": 0.9999849180426557,
+        "lowestActive250msCosine": 0.9999342533885823,
+        "finalActive250msCosine": 0.9999847270081859,
+        "ordered": true,
+        "capturedTranscript": "The morning train had already left,\n wake by the oak tree.",
+        "finalWordsHeardByASR": true
+      },
+      {
+        "turn": 2,
+        "voice": "library_ben",
+        "ending": "silver key",
+        "captureStartSeconds": 5.906333333333333,
+        "framesComparedAt24K": 85368,
+        "fullWaveformCosine": 0.9999865560863709,
+        "lowestActive250msCosine": 0.9999205982747739,
+        "finalActive250msCosine": 0.9999909098240548,
+        "ordered": true,
+        "capturedTranscript": "The morning train had already left.\n Bring the silver key.",
+        "finalWordsHeardByASR": true
+      },
+      {
+        "turn": 3,
+        "voice": "library_ava",
+        "ending": "bronze bell",
+        "captureStartSeconds": 10.322333333333333,
+        "framesComparedAt24K": 83376,
+        "fullWaveformCosine": 0.9999750826091781,
+        "lowestActive250msCosine": 0.999681562341651,
+        "finalActive250msCosine": 0.9999756814000624,
+        "ordered": true,
+        "capturedTranscript": "The morning train had already left, ring the bronze bell.",
+        "finalWordsHeardByASR": true
+      }
+    ]
+  },
+  "limits": [
+    "The byte progress values and stages were observed at the production controller feeding the UI. Visual progress-bar verification remains open.",
+    "All three documents reached natural EOF and offline ASR recovered the final phrases. In the first line ASR wrote wake where the source reads wait. Human listening is needed to identify the cause."
+  ]
+}
