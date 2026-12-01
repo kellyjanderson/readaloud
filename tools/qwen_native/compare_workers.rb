@@ -1,5 +1,5 @@
 #!/usr/bin/env ruby
-# Render the same short voice-clone fixture with each resident worker. This
+# Render the same short voice fixture with each resident worker. This
 # writes WAVs only. It does not open the app or use an audio output device.
 require 'base64'
 require 'digest'
@@ -9,14 +9,26 @@ require 'open3'
 require 'timeout'
 
 ROOT = File.expand_path('../..', __dir__)
-MODEL_ID = 'qwen3_tts_base_1_7b'
-REPOSITORY = 'mlx-community/Qwen3-TTS-12Hz-1.7B-Base-bf16'
-REVISION = 'a6eb4f68e4b056f1215157bb696209bc82a6db48'
-FIXTURE = [
+CUSTOM_VOICE = ENV.key?('READALOUD_QWEN_CUSTOMVOICE_N01_FIXTURE')
+MODEL_ID = CUSTOM_VOICE ? 'qwen3_tts_1_7b' : 'qwen3_tts_base_1_7b'
+REPOSITORY = "mlx-community/Qwen3-TTS-12Hz-1.7B-#{CUSTOM_VOICE ? 'CustomVoice' : 'Base'}-bf16"
+REVISION = CUSTOM_VOICE ? '52f4770fd9726457eae3d3b6aa92047a25a10776' : 'a6eb4f68e4b056f1215157bb696209bc82a6db48'
+BASE_FIXTURE = [
   ['library_ava', 'The morning train had already left. Wait by the oak tree.'],
   ['library_ben', 'The morning train had already left. Bring the silver key.'],
   ['library_ava', 'The morning train had already left. Ring the bronze bell.']
 ].freeze
+PRESETS = %w[Ryan Aiden Vivian Serena Dylan Eric Uncle_Fu Ono_Anna Sohee].freeze
+FIXTURE = if CUSTOM_VOICE
+            source = JSON.parse(File.read(ENV.fetch('READALOUD_QWEN_CUSTOMVOICE_N01_FIXTURE')))
+            mapping = { 'audrey' => 'Vivian', 'ben' => 'Ryan' }
+            raise 'Expected the original Audrey/Ben/Audrey N01 sequence' unless source.map(&:first) == %w[audrey ben audrey]
+
+            source.map { |voice, text| [mapping.fetch(voice), text] } +
+              PRESETS.map { |voice| [voice, 'The autumn market opens early, beside the station.'] }
+          else
+            BASE_FIXTURE
+          end.freeze
 PROFILE = '(version 1) (allow default) (deny network*) (deny file-write* (subpath (param "MODEL_HUB")))'
 LIMIT = 12_000_000_000
 
@@ -67,7 +79,9 @@ def exchange(input, response, command)
 
         return [frame, observed.merge('completeSeconds' => now - started)]
       end
-      if frame['type'] == 'pcm' || frame['type'] == 'audioPacket'
+      if frame['type'] == 'progress'
+        (observed['progress'] ||= []) << frame
+      elsif frame['type'] == 'pcm' || frame['type'] == 'audioPacket'
         observed['firstPCMSeconds'] ||= now - started
         yield(frame)
       end
@@ -89,28 +103,30 @@ def render(hub, snapshot, output, provider, command, references)
     start = now
     load = if native
              { op: 'load', modelId: MODEL_ID, checkpoint: "#{REPOSITORY}@#{REVISION}",
-               modelDirectory: snapshot, memoryLimitBytes: LIMIT }
+               modelDirectory: snapshot, memoryLimitBytes: LIMIT, reportProgress: CUSTOM_VOICE }
            else
              { command: 'load', id: 'load', modelId: MODEL_ID, modelPath: snapshot,
                privateCachePath: output, runtimeMemoryLimitBytes: LIMIT }
            end
-    load_reply, = exchange(input, response, load)
+    load_reply, load_timing = exchange(input, response, load)
     load_seconds = now - start
     renders = FIXTURE.each_with_index.map do |(voice, text), index|
-      reference = references.fetch(voice)
       render_dir = "#{output}/#{provider}-#{index + 1}"
       Dir.mkdir(render_dir)
       path = "#{render_dir}/speech.wav"
       token = "#{provider}-#{index + 1}"
-      params = { text: text, language: 'en', referenceAudioPath: reference['path'],
-                 referenceText: reference['referenceText'] }
+      params = { text: text, language: 'en' }
+      reference = references[voice]
+      if reference
+        params.merge!(referenceAudioPath: reference.fetch('path'), referenceText: reference.fetch('referenceText'))
+      end
       request = if native
-                  params.merge(op: 'synthesize', renderToken: token)
+                  params.merge(op: 'synthesize', renderToken: token, voiceId: voice)
                 else
                   params.merge(command: 'synthesize', id: token, voice: voice, modelId: MODEL_ID,
                                outputPath: path, enableAudioPackets: true, sessionId: 'comparison',
                                generationId: 'comparison', chunkId: token, synthesisIdentity: token,
-                               bindingFingerprint: reference['sha256'], bindingRevision: 1)
+                               bindingFingerprint: reference&.fetch('sha256') || Digest::SHA256.hexdigest(voice), bindingRevision: 1)
                 end
       pcm = ''.b
       reply, timings = exchange(input, response, request) do |frame|
@@ -124,7 +140,8 @@ def render(hub, snapshot, output, provider, command, references)
                     'mlxPeakBytes' => reply['peakMemoryBytes'])
     end
     exchange(input, response, native ? { op: 'shutdown' } : { command: 'shutdown', id: 'shutdown' })
-    { 'loadSeconds' => load_seconds, 'loadMLXPeakBytes' => load_reply['peakMemoryBytes'], 'renders' => renders }
+    { 'loadSeconds' => load_seconds, 'loadMLXPeakBytes' => load_reply['peakMemoryBytes'],
+      'loadProgress' => load_timing['progress'], 'renders' => renders }
   end
 end
 
@@ -146,6 +163,9 @@ references.each_value do |ref|
 end
 report_path = "#{output}/comparison.json"
 report = { 'checkpoint' => "#{REPOSITORY}@#{REVISION}", 'references' => references }
+if CUSTOM_VOICE
+  report['n01FixtureSHA256'] = Digest::SHA256.file(ENV.fetch('READALOUD_QWEN_CUSTOMVOICE_N01_FIXTURE')).hexdigest
+end
 [['native', [worker]], ['python', [python, "#{ROOT}/assets/mlx_tts_worker.py"]]].each do |provider, command|
   report[provider] = render(hub, snapshot, output, provider, command, references)
   File.write(report_path, JSON.pretty_generate(report) + "\n")

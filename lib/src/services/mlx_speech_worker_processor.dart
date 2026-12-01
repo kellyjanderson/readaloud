@@ -34,7 +34,7 @@ String mlxTtsVersionFor(
   String? engineId,
   bool nativeScenes = true,
 }) =>
-    sharedNativeRuntimeFor(engineId) ??
+    sharedNativeRuntimeFor(engineId, quantizationBits: bits) ??
     '$mlxTtsModelVersion-q$bits${isDramaEngine(engineId ?? '') ? (engineId == 'fish_drama3' && bits == 0 && nativeScenes ? '-native-scene-v2' : '-native-cast-v1') : ''}';
 const MethodChannel _mlxLifecycleChannel = MethodChannel(
   'read_aloud/mlx_tts_lifecycle',
@@ -278,7 +278,13 @@ class MlxSpeechWorkerChunkProcessor
   final void Function(String? message)? onStatus;
   final void Function(TtsResourceProgress? progress)? onResourceProgress;
   final Future<RuntimeMemorySnapshot> Function()? runtimeMemorySampler;
-  bool get _usesSharedNative => sharedNativeRuntimeFor(engineId) != null;
+  bool get _usesSharedNative =>
+      sharedNativeRuntimeFor(engineId, quantizationBits: quantizationBits) !=
+      null;
+
+  ({String modelId, String runtime, String revision})?
+  get _sharedNativeLocalProfile =>
+      sharedNativeLocalProfileFor(engineId, quantizationBits: quantizationBits);
   final FishServiceClient _fishService;
   FishSnapshotRequest? _fishSnapshot;
   FishServiceLease? _fishLease;
@@ -512,7 +518,7 @@ class MlxSpeechWorkerChunkProcessor
         ? snapshot.catalog.variants[engineId]!
         : null;
     if (!_catalogRefreshStarted &&
-        !(nativeQwenBaseSelected && engineId == nativeQwenBaseEngineId) &&
+        _sharedNativeLocalProfile == null &&
         Platform.environment['HF_HUB_OFFLINE'] != '1' &&
         Platform.environment['FLUTTER_TEST'] != 'true') {
       _catalogRefreshStarted = true;
@@ -687,8 +693,9 @@ class MlxSpeechWorkerChunkProcessor
     String operationId,
     int epoch,
   ) async {
+    final localProfile = _sharedNativeLocalProfile;
     if (variant == null
-        ? engineId != nativeQwenBaseEngineId
+        ? localProfile == null
         : variant.integrityManifest == null) {
       throw StateError(
         'No pinned integrity manifest is available for $engineId.',
@@ -696,8 +703,8 @@ class MlxSpeechWorkerChunkProcessor
     }
     if (modelPath.isNotEmpty) {
       throw StateError(
-        engineId == nativeQwenBaseEngineId
-            ? 'Native Qwen Base requires the pinned snapshot in your local Hugging Face hub. Clear the custom model folder to use it.'
+        localProfile != null
+            ? '${_engineDisplayName(engineId)} requires the documented pinned local model in this native build. Clear the custom model folder to use it.'
             : 'Choose a verified snapshot for $engineId in Settings to import it.',
       );
     }
@@ -750,7 +757,8 @@ class MlxSpeechWorkerChunkProcessor
       );
     }
 
-    await _fishService.requireNativeCapability(modelId: engineId);
+    final modelId = localProfile?.modelId ?? engineId;
+    await _fishService.requireNativeCapability(modelId: modelId);
     requireCurrent();
     final snapshot = _fishSnapshot = variant == null
         ? null
@@ -782,8 +790,8 @@ class MlxSpeechWorkerChunkProcessor
       progress(const FishServiceProgress(stage: 'modelLoad'));
       final opening = _fishOpening = _fishService.open(
         backend: FishServiceBackend.native,
-        modelId: engineId,
-        checkpoint: variant?.revision ?? nativeQwenBaseRevision,
+        modelId: modelId,
+        checkpoint: variant?.revision ?? localProfile!.revision,
       );
       try {
         lease = await opening;
@@ -1043,7 +1051,8 @@ class MlxSpeechWorkerChunkProcessor
           nextWord = turn.endWord;
         }
       }
-      final referenceIds = _usesSharedNative
+      final referenceIds =
+          _usesSharedNative && usesReferenceVoiceLibrary(engineId)
           ? [request.voiceId]
           : request.sceneTurns.isNotEmpty
           ? (request.sceneTurns.map((t) => t.voiceId).toSet().toList()..sort())
@@ -1331,11 +1340,18 @@ class MlxSpeechWorkerChunkProcessor
     }
     requireCurrent();
     final lease = _fishLease!;
-    final reference = File(_referencePaths[request.voiceId]!);
-    if (await reference.length() > fishServiceMaxReferenceBytes) {
-      throw StateError('The Fish reference recording exceeds 2 MiB.');
+    Uint8List? audio;
+    String? transcript;
+    if (usesReferenceVoiceLibrary(engineId)) {
+      final reference = File(_referencePaths[request.voiceId]!);
+      if (await reference.length() > fishServiceMaxReferenceBytes) {
+        throw StateError('The reference recording exceeds 2 MiB.');
+      }
+      audio = await reference.readAsBytes();
+      transcript =
+          MlxVoiceLibrary.voice(request.voiceId).rawValue['referenceText']
+              as String;
     }
-    final audio = await reference.readAsBytes();
     requireCurrent();
     final render = _fishRender = lease.render(
       priority: request.forExport
@@ -1345,9 +1361,7 @@ class MlxSpeechWorkerChunkProcessor
       voiceId: request.voiceId,
       referenceAudio: audio,
       language: request.languageTag,
-      referenceText:
-          MlxVoiceLibrary.voice(request.voiceId).rawValue['referenceText']
-              as String,
+      referenceText: transcript,
     );
     try {
       return await _writeFishAudio(

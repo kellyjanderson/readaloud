@@ -29,8 +29,11 @@ import Foundation
                 let model = command["modelId"] as! String
                 let pins = [
                     "qwen3_tts_base_1_7b": "mlx-community/Qwen3-TTS-12Hz-1.7B-Base-bf16@a6eb4f68e4b056f1215157bb696209bc82a6db48",
+                    "qwen3_tts_1_7b": "mlx-community/Qwen3-TTS-12Hz-1.7B-CustomVoice-bf16@52f4770fd9726457eae3d3b6aa92047a25a10776",
                     "fish_drama3_4bit": "mlx-community/fish-audio-drama-3-4bit@2b0c8028998533972e77359cce56b8bf1c5d6d4a",
                     "fish_drama3_8bit": "mlx-community/fish-audio-drama-3-8bit@fedc7cc92bab5a180709cbaae6208d10b390bb97",
+                    "voxtral_4b": "mlx-community/Voxtral-4B-TTS-2603-mlx-bf16@dd85c02adbae551f5bb29ded35ee60ccdfb90927",
+                    "voxtral_4b_fast": "mlx-community/Voxtral-4B-TTS-2603-mlx-bf16@dd85c02adbae551f5bb29ded35ee60ccdfb90927",
                 ]
                 guard resident == nil, let pin = pins[model], command["checkpoint"] as? String == pin else {
                     try emit(["ok": false, "message": "Wrong fixture identity."])
@@ -44,8 +47,29 @@ import Foundation
                     try emit(["type": "progress", "stage": "modelLoading"])
                 }
                 Thread.sleep(forTimeInterval: 0.15)
-                try emit(["ok": true])
+                if model == "voxtral_4b_fast" {
+                    try emit(["type": "progress", "stage": "modelQuantization", "completedUnits": 16, "totalUnits": 208])
+                    Thread.sleep(forTimeInterval: 0.15)
+                    try emit(["type": "progress", "stage": "modelQuantization", "completedUnits": 208, "totalUnits": 208])
+                    let wrong = (command["modelDirectory"] as? String)?.hasSuffix("_invalid") == true
+                    try emit(["ok": true, "quantizationBits": wrong ? 0 : 4,
+                              "quantizationGroupSize": 64, "quantizationMode": "affine"])
+                } else {
+                    try emit(["ok": true])
+                }
             case "synthesize":
+                if resident == "qwen3_tts_1_7b" {
+                    guard command["voiceId"] as? String == "Vivian", command["referenceText"] == nil,
+                          command["referenceAudioPath"] == nil else {
+                        try emit(["ok": false, "message": "Wrong fixture preset."])
+                        continue
+                    }
+                }
+                if resident == "voxtral_4b" || resident == "voxtral_4b_fast",
+                   command["referenceAudioPath"] != nil || command["referenceText"] != nil {
+                    try emit(["ok": false, "message": "Voxtral can only receive a preset."])
+                    continue
+                }
                 let requestToken = command["renderToken"] as! String
                 let text = command["text"] as! String
                 lock.withLock { token = requestToken; cancelled = false }

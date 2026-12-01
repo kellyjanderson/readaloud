@@ -1,0 +1,164 @@
+{
+  "checkpoint": "mlx-community/Voxtral-4B-TTS-2603-mlx-bf16@dd85c02adbae551f5bb29ded35ee60ccdfb90927",
+  "fixtureSHA256": "fb607a8922998e2686611c5afb49b87e17f567b5a638e688f6dc5cbbbd1ebaa7",
+  "memoryLimitBytes": 24000000000,
+  "presets": {
+    "audrey": "casual_female",
+    "ben": "casual_male"
+  },
+  "native": {
+    "loadSeconds": 3.569075999999768,
+    "mlxLoadPeakBytes": 8048552954,
+    "renders": [
+      {
+        "completeSeconds": 1.0092149999982212,
+        "firstPCMSeconds": 0.19565500000317115,
+        "voice": "casual_female",
+        "text": "The lantern burned beside the gate.",
+        "wav": "native-1/speech.wav",
+        "wavBytes": 126764,
+        "sha256": "540e17725acd135cc5424eee9deb2615c5644ac5af7e1998a5ed3981771aa4ad",
+        "packets": 17,
+        "mlxPeakBytes": 8729341826,
+        "durationSeconds": 2.64,
+        "transcript": "the lantern burned beside the gate.",
+        "transcriptMatches": true,
+        "finalTwoWordsMatch": true,
+        "intendedSpeakerCosine": 0.9779463728573876,
+        "alternateSpeakerCosine": 0.9530763212648787,
+        "speakerRankedFirst": true
+      },
+      {
+        "completeSeconds": 1.2088630000071134,
+        "firstPCMSeconds": 0.14242800000647549,
+        "voice": "casual_male",
+        "text": "Please bring the blue notebook.",
+        "wav": "native-2/speech.wav",
+        "wavBytes": 165164,
+        "sha256": "d3ec27bb96f8649e61949031b6444baea096987130379de9317578f9e8fcd4af",
+        "packets": 22,
+        "mlxPeakBytes": 8729341826,
+        "durationSeconds": 3.44,
+        "transcript": "Please bring the blue notebook.",
+        "transcriptMatches": true,
+        "finalTwoWordsMatch": true,
+        "intendedSpeakerCosine": 0.986708689182903,
+        "alternateSpeakerCosine": 0.9631090129902937,
+        "speakerRankedFirst": true
+      },
+      {
+        "completeSeconds": 1.3360309999989113,
+        "firstPCMSeconds": 0.15091700000630226,
+        "voice": "casual_female",
+        "text": "She closed the garden gate.",
+        "wav": "native-3/speech.wav",
+        "wavBytes": 180524,
+        "sha256": "e141a5ba2d7cc8d713dde94d567b8d70c263f958a52202cc15ce1efc2d6b9ecc",
+        "packets": 24,
+        "mlxPeakBytes": 8748221778,
+        "durationSeconds": 3.76,
+        "transcript": "She closed the garden gate.",
+        "transcriptMatches": true,
+        "finalTwoWordsMatch": true,
+        "intendedSpeakerCosine": 0.9802392526769584,
+        "alternateSpeakerCosine": 0.9552891757758561,
+        "speakerRankedFirst": true
+      }
+    ],
+    "peakFootprintBytes": 16423956648
+  },
+  "python": {
+    "loadSeconds": 0.7789359999878798,
+    "renders": [
+      {
+        "completeSeconds": 2.218648000009125,
+        "firstPCMSeconds": 2.21811400000297,
+        "voice": "casual_female",
+        "text": "The lantern burned beside the gate.",
+        "wav": "python-1/speech.wav",
+        "wavBytes": 115244,
+        "sha256": "0601ab75d0783cca69521829178ddcde5159387d12bd164ec893faa7ddea3515",
+        "packets": 1,
+        "durationSeconds": 2.4,
+        "transcript": "the lantern burned beside the gate.",
+        "transcriptMatches": true,
+        "finalTwoWordsMatch": true,
+        "intendedSpeakerCosine": 0.9802392526769584,
+        "alternateSpeakerCosine": 0.9596627578714572,
+        "speakerRankedFirst": true
+      },
+      {
+        "completeSeconds": 2.4420160000008764,
+        "firstPCMSeconds": 2.439879000012297,
+        "voice": "casual_male",
+        "text": "Please bring the blue notebook.",
+        "wav": "python-2/speech.wav",
+        "wavBytes": 122924,
+        "sha256": "073826446c8e3b34fbcff0bd303c12c8d45dc3ad00cbf0043c44ca4cb3d78393",
+        "packets": 1,
+        "durationSeconds": 2.56,
+        "transcript": "Please bring the blue notebook.",
+        "transcriptMatches": true,
+        "finalTwoWordsMatch": true,
+        "intendedSpeakerCosine": 0.986708689182903,
+        "alternateSpeakerCosine": 0.9552891757758561,
+        "speakerRankedFirst": true
+      },
+      {
+        "completeSeconds": 3.184918999992078,
+        "firstPCMSeconds": 3.1838839999982156,
+        "voice": "casual_female",
+        "text": "She closed the garden gate.",
+        "wav": "python-3/speech.wav",
+        "wavBytes": 165164,
+        "sha256": "a8acebccb08186afc2be2a0e11fd507b758dceee593b44ac70e4e6a35e5354c1",
+        "packets": 1,
+        "durationSeconds": 3.44,
+        "transcript": "Um, she closed the garden gate.",
+        "transcriptMatches": false,
+        "finalTwoWordsMatch": true,
+        "intendedSpeakerCosine": 0.9779463728573876,
+        "alternateSpeakerCosine": 0.9631090129902937,
+        "speakerRankedFirst": true
+      }
+    ],
+    "peakFootprintBytes": 10053016224
+  },
+  "transcription": "Local whisper.cpp Whisper base on CPU. Compare normalized words and final words.",
+  "speakerMethod": "Pinned Qwen Base CPU speaker encoder (a6eb4f68e4b056f1215157bb696209bc82a6db48), uncalibrated cosine comparison to opposite-runtime expected and alternate Voxtral presets. Narrator comparisons use different text.",
+  "platform": {
+    "chip": "Apple M5 Max",
+    "memoryGiB": 128,
+    "macOS": "27.0.1 (26A434)",
+    "deploymentMinimum": "macOS 15.0, arm64 (Mach-O)"
+  },
+  "runtime": {
+    "swiftSourceRevision": "c7755e2504181a771941bb6f9f26ea79b3cdfce3",
+    "mlxSwift": "0.33.0",
+    "python": "3.12.13",
+    "pythonMLX": "0.32.4",
+    "mlxAudio": "0.6.3",
+    "mistralCommon": "1.13.0"
+  },
+  "assetVerification": {
+    "files": 25,
+    "bytes": 8037603763,
+    "presets": 20,
+    "sampleRateHz": 24000,
+    "channels": 1
+  },
+  "nativeScout": {
+    "loadSeconds": 4.808487999995123,
+    "peakFootprintBytes": 16423661712,
+    "firstPCMSeconds": [
+      6.30178400001023,
+      0.15066299999307375,
+      0.15778700000373647
+    ]
+  },
+  "conditions": [
+    "Two serial process-cold workers in the matched run. Filesystem and Metal caches could be warm after the scout.",
+    "Network and writes to the checkpoint denied by the worker sandbox. No playback device opened.",
+    "The first attempt reached all native renders, then reused a Python packet output directory. The matched rerun used distinct attempt directories."
+  ]
+}

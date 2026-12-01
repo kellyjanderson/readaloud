@@ -158,10 +158,14 @@ private final class Client {
         let lock = NSLock()
         var available: UInt64 = 128_000_000_000
         var resolved: [FishProfile] = []
+        var wrongFastPrecision = false
         let owner = FishService(configuration: .init(
             workers: [FishModel(backend: .native, profile: .fourBit): fixture,
                       FishModel(backend: .native, profile: .eightBit): fixture,
-                      FishModel(backend: .native, profile: .qwenBase): fixture],
+                      FishModel(backend: .native, profile: .qwenBase): fixture,
+                      FishModel(backend: .native, profile: .qwenCustomVoice): fixture,
+                      FishModel(backend: .native, profile: .voxtralFull): fixture,
+                      FishModel(backend: .native, profile: .voxtralFast): fixture],
             scratch: scratch, reservePerLease: 32_000_000, idleSeconds: 0.1,
             contentionSeconds: 3, loadSeconds: 3, renderSeconds: 8, measure: { roots in
                 let actual = try FishMemorySample.measure(roots: roots)
@@ -169,8 +173,12 @@ private final class Client {
                     physical: 128_000_000_000, pressure: 1, processFootprints: actual.processFootprints,
                     sampledAt: actual.sampledAt)
             }, resolveModel: { requested, _, _ in
-                lock.withLock { resolved.append(requested.profile) }
-                return scratch.appendingPathComponent(requested.profile.rawValue, isDirectory: true)
+                let path = lock.withLock {
+                    resolved.append(requested.profile)
+                    return wrongFastPrecision && requested.profile == .voxtralFast
+                        ? "voxtral_4b_fast_invalid" : requested.profile.rawValue
+                }
+                return scratch.appendingPathComponent(path, isDirectory: true)
             }))
         let listener = NSXPCListener.anonymous()
         listener.delegate = owner
@@ -278,7 +286,58 @@ private final class Client {
         let qwen = try ready(c)
         _ = try c.call("close")
         _ = try wait { ["exited": exited(qwen["workerPID"] as! Int)] } where: { $0["exited"] as? Bool == true }
-        print("Fish profile fixtures: exact pins, 8-bit warm join, FIFO switching, wait cancellation, refusal, timeout and recovery passed.")
+        _ = try c.open(profile: .qwenCustomVoice)
+        let customVoice = try ready(c)
+        check(customVoice["modelIdentity"] as? String != qwen["modelIdentity"] as? String,
+              "Qwen Base and CustomVoice have distinct lease identities")
+        let preset = ["requestId": "preset", "revision": 1, "text": "voices", "priority": "playback",
+                      "voiceId": "Vivian"] as [String: Any]
+        let unsupported = preset.merging(["voiceId": "library_ava"]) { _, new in new }
+        check(try c.call("submit", unsupported)["errorCode"] as? String == "invalid_request",
+              "CustomVoice rejects a reference-library ID")
+        let withReference = preset.merging(["referenceText": "unexpected"]) { _, new in new }
+        check(try c.call("submit", withReference)["errorCode"] as? String == "invalid_request",
+              "CustomVoice rejects reference input")
+        check(try c.call("submit", preset)["status"] as? String == "queued", "accept a known preset without reference input")
+        try drain(c, id: "preset", marker: Character("v").asciiValue!)
+        _ = try c.call("close")
+        _ = try wait { ["exited": exited(customVoice["workerPID"] as! Int)] } where: { $0["exited"] as? Bool == true }
+
+        let voxtralLease = try c.open(profile: .voxtralFull)
+        check(voxtralLease["modelIdentity"] as? String ==
+              "fish-service-v1/native/voxtral_4b@\(VoxtralFullNativeProfile.revision)",
+              "Voxtral full lease pins the exact preset profile")
+        let voxtral = try ready(c)
+        let voxtralPreset: [String: Any] = ["requestId": "preset", "revision": 1, "text": "Voxtral full",
+                                           "voiceId": "casual_male", "priority": "playback"]
+        check(try c.call("submit", voxtralPreset.merging(["voiceId": "unknown"]) { _, new in new })["errorCode"] as? String ==
+              "invalid_request", "Voxtral full rejects unknown presets")
+        check(try c.call("submit", voxtralPreset.merging(["referenceText": "reference"]) { _, new in new })["errorCode"] as? String ==
+              "invalid_request", "Voxtral full rejects reference conditioning")
+        check(try c.call("submit", voxtralPreset)["status"] as? String == "queued", "Voxtral full accepts preset-only render")
+        try drain(c, id: "preset", marker: Character("V").asciiValue!)
+        let fastLease = try d.open(profile: .voxtralFast)
+        check(fastLease["modelIdentity"] as? String ==
+              "fish-service-v1/native/voxtral_4b_fast@\(VoxtralFullNativeProfile.revision)",
+              "Voxtral Fast has a distinct lease for the same checkpoint")
+        _ = try wait { try d.status() } where: { $0["stage"] as? String == "modelContention" }
+        _ = try c.call("close")
+        _ = try wait { ["exited": exited(voxtral["workerPID"] as! Int)] } where: { $0["exited"] as? Bool == true }
+        let converting = try wait { try d.status() } where: { $0["stage"] as? String == "modelQuantization" }
+        check(converting["completedUnits"] as? Int == 16 && converting["totalUnits"] as? Int == 208 &&
+              converting["unit"] as? String == "layers", "Voxtral Fast reports evaluated 4-bit layers")
+        let fast = try ready(d)
+        let fastPreset = voxtralPreset.merging(["text": "Fast preset route"]) { _, new in new }
+        check(try d.call("submit", fastPreset)["status"] as? String == "queued", "Voxtral Fast accepts preset-only render")
+        try drain(d, id: "preset", marker: Character("F").asciiValue!)
+        _ = try d.call("close")
+        _ = try wait { ["exited": exited(fast["workerPID"] as! Int)] } where: { $0["exited"] as? Bool == true }
+        lock.withLock { wrongFastPrecision = true }
+        _ = try d.open(profile: .voxtralFast)
+        let wrongPrecision = try wait { try d.status() } where: { $0["errorCode"] as? String == "model_unavailable" }
+        check((wrongPrecision["message"] as? String)?.contains("Voxtral Fast quantization") == true,
+              "Voxtral Fast refuses a worker that successfully reports full precision")
+        print("Fish profile fixtures: exact pins, warm join, FIFO switching, wait cancellation, refusal, recovery, Qwen and Voxtral preset routing passed.")
     }
 
     private static func ready(_ client: Client) throws -> [String: Any] {

@@ -22,4 +22,22 @@ extension Qwen3TTSModel {
         )
         return generated
     }
+
+    public func renderReadAloudPreset(
+        text: String, voice: String, language: String, maxTokens: Int,
+        onAudio: @escaping (MaterializedArray) -> Void
+    ) throws -> Bool {
+        guard let eos = config.talkerConfig?.codecEosTokenId else { return false }
+        let settings = defaultGenerationParameters
+        var ended = false
+        _ = try generateVoiceDesign(
+            text: text, instruct: voice, language: language,
+            refAudio: nil, refText: nil,
+            temperature: settings.temperature, topK: settings.topK, topP: settings.topP,
+            repetitionPenalty: settings.repetitionPenalty ?? 1.05, minP: settings.minP,
+            maxTokens: maxTokens, streamingInterval: 0.5,
+            onToken: { if $0 == eos { ended = true } }, onAudioChunk: onAudio
+        )
+        return ended
+    }
 }

@@ -1,0 +1,74 @@
+--- a/Sources/MLXAudioTTS/Models/VoxtralTTS/VoxtralTTSModel.swift
++++ b/Sources/MLXAudioTTS/Models/VoxtralTTS/VoxtralTTSModel.swift
+@@ -89,7 +89,7 @@
+     }
+     private func synthesize(text: String, voice: String, parameters: GenerateParameters,
+                             options: VoxtralTTSGenerationOptions, interval: Double? = nil,
+-                            emit: ((MLXArray) -> Void)? = nil) throws -> MaterializedArray {
++                            emit: ((MaterializedArray) throws -> Void)? = nil, requireEOS: Bool = false) throws -> MaterializedArray {
+         try Task.checkCancellation()
+         try validate(parameters, options: options, refAudio: nil, refText: nil, interval: interval)
+         if let seed = parameters.seed { MLXRandom.seed(seed) }
+@@ -116,10 +116,13 @@
+             if interval != nil && frames.count - yielded >= framesPerChunk {
+                 let audio = decodeChunk(frames, from: yielded)
+                 yielded = frames.count
+-                emit?(audio)
++                try emit?(audio)
+             }
+         }
+         guard !frames.isEmpty else { throw AudioGenerationError.generationFailed("Voxtral generated no audio frames") }
++        if requireEOS && frames.count == maximum {
++            throw AudioGenerationError.generationFailed("Voxtral reached its frame limit before speech ended")
++        }
+         if yielded == frames.count { return MLXArray.zeros([0]).materialized() }
+         return decodeChunk(frames, from: yielded)
+     }
+@@ -164,3 +167,26 @@
+         }
+     }
+ }
++
++extension VoxtralTTSModel {
++    /// Materialize exact presets before the caller releases its verified stage.
++    public func prepareReadAloudPresets() throws {
++        for voice in availableVoices {
++            try Task.checkCancellation()
++            _ = try voiceEmbedding(voice)
++        }
++    }
++
++    /// The caller serializes generation and consumes each chunk synchronously.
++    /// Pipe backpressure and cancellation stay with the same render task.
++    public func renderReadAloudPreset(
++        text: String, voice: String, onAudio: (MaterializedArray) throws -> Void
++    ) throws {
++        let audio = try withoutActuallyEscaping(onAudio) { emit in
++            try synthesize(text: text, voice: voice,
++                parameters: .init(maxTokens: 1024, temperature: 0),
++                options: generationOptions, interval: 0.32, emit: emit, requireEOS: true)
++        }
++        if audio.size > 0 { try onAudio(audio) }
++    }
++}
+--- a/Sources/MLXAudioTTS/Models/VoxtralTTS/VoxtralTTSLoading.swift
++++ b/Sources/MLXAudioTTS/Models/VoxtralTTS/VoxtralTTSLoading.swift
+@@ -1,5 +1,4 @@
+ import Foundation
+-import HuggingFace
+ import MLX
+ import MLXNN
+ import MLXAudioCore
+@@ -61,12 +60,6 @@
+         }
+         return result
+     }
+-    public static func fromPretrained(_ modelRepo: String, cache: HubCache = .default) async throws -> VoxtralTTSModel {
+-        guard let repo = Repo.ID(rawValue: modelRepo) else { throw TTSModelError.invalidRepositoryID(modelRepo) }
+-        let directory = try await ModelUtils.resolveOrDownloadModel(repoID: repo, requiredExtension: "safetensors",
+-            additionalMatchingPatterns: ["voice_embedding/*.safetensors"], cache: cache)
+-        return try await fromModelDirectory(directory)
+-    }
+     public static func fromModelDirectory(_ directory: URL) async throws -> VoxtralTTSModel {
+         let c = try JSONDecoder().decode(VoxtralTTSConfiguration.self,
+             from: Data(contentsOf: directory.appendingPathComponent("config.json")))

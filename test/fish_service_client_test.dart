@@ -334,32 +334,113 @@ void main() {
     },
   );
 
-  for (final (engine, repo, pin) in [
-    (sharedNativeFishEngineId, repository, checkpoint),
+  test(
+    'Voxtral precision opt-ins have separate cache and service identities',
+    () {
+      expect(
+        sharedNativeRuntimeFor(nativeVoxtralEngineId),
+        nativeVoxtralFullSelected ? nativeVoxtralFullRuntime : null,
+      );
+      expect(
+        sharedNativeLocalProfileFor(
+          nativeVoxtralEngineId,
+          quantizationBits: 4,
+        )?.modelId,
+        nativeVoxtralFastSelected ? nativeVoxtralFastModelId : null,
+      );
+      expect(
+        mlxTtsVersionFor(4, engineId: nativeVoxtralEngineId),
+        nativeVoxtralFastSelected
+            ? nativeVoxtralFastRuntime
+            : '$mlxTtsModelVersion-q4',
+      );
+      expect(
+        mlxTtsVersionFor(4, engineId: nativeVoxtralEngineId),
+        isNot(mlxTtsVersionFor(0, engineId: nativeVoxtralEngineId)),
+      );
+    },
+  );
+
+  test('MOSS native opt-in pins the codec in the artifact identity', () {
+    expect(
+      mlxTtsVersionFor(0, engineId: nativeMossEngineId),
+      nativeMossSelected ? nativeMossRuntime : '$mlxTtsModelVersion-q0',
+    );
+    expect(nativeMossRuntime, endsWith(nativeMossCodecRevision));
+    expect(
+      sharedNativeLocalProfileFor(nativeMossEngineId, quantizationBits: 4),
+      isNull,
+    );
+  });
+
+  for (final (engine, repo, pin, bits) in [
+    (sharedNativeFishEngineId, repository, checkpoint, 0),
     (
       'fish_drama3_8bit',
       'mlx-community/fish-audio-drama-3-8bit',
       'fedc7cc92bab5a180709cbaae6208d10b390bb97',
+      0,
     ),
     if (nativeFishBf16Selected)
       (
         'fish_drama3',
         'mlx-community/fish-audio-drama-3-bf16',
         '8c5496f9af370bb9342ab98130b27b5389d1b1cb',
+        0,
       ),
     if (nativeQwenBaseSelected)
       (
         nativeQwenBaseEngineId,
         'mlx-community/Qwen3-TTS-12Hz-1.7B-Base-bf16',
         nativeQwenBaseRevision,
+        0,
+      ),
+    if (nativeQwenCustomVoiceSelected)
+      (
+        nativeQwenCustomVoiceEngineId,
+        'mlx-community/Qwen3-TTS-12Hz-1.7B-CustomVoice-bf16',
+        nativeQwenCustomVoiceRevision,
+        0,
+      ),
+    if (nativeMossSelected)
+      (
+        nativeMossEngineId,
+        'OpenMOSS-Team/MOSS-TTS-v1.5',
+        nativeMossRevision,
+        0,
+      ),
+    if (nativeVoxtralFullSelected)
+      (
+        nativeVoxtralEngineId,
+        'mlx-community/Voxtral-4B-TTS-2603-mlx-bf16',
+        nativeVoxtralFullRevision,
+        0,
+      ),
+    if (nativeVoxtralFastSelected)
+      (
+        nativeVoxtralEngineId,
+        'mlx-community/Voxtral-4B-TTS-2603-mlx-bf16',
+        nativeVoxtralFullRevision,
+        4,
       ),
   ]) {
     test(
-      'ordinary $engine resource and raw PCM publication use only the shared service',
+      'ordinary $engine (bits $bits) resource and raw PCM publication use only the shared service',
       () async {
+        final profile = sharedNativeLocalProfileFor(
+          engine,
+          quantizationBits: bits,
+        );
+        final serviceModel = profile?.modelId ?? engine;
+        final voiceId = switch (engine) {
+          nativeQwenCustomVoiceEngineId => 'Vivian',
+          nativeVoxtralEngineId => 'casual_female',
+          _ => 'library_ava',
+        };
+        final preset = !usesReferenceVoiceLibrary(engine);
         final identity = {
           ...leaseIdentity,
-          'modelIdentity': 'fish-service-v1/native/$engine@$pin',
+          'modelIdentity': 'fish-service-v1/native/$serviceModel@$pin',
         };
         final fixture = Uint8List(fishServicePacketFrames * 2);
         for (var i = 0; i < fixture.length; i++) {
@@ -377,7 +458,7 @@ void main() {
               call.method == 'endSpeechWork') {
             return null;
           }
-          expect(engine, isNot(nativeQwenBaseEngineId));
+          expect(profile, isNull);
           expect(call.method, 'resolveFishSnapshot');
           final args = arguments(call);
           return {
@@ -392,24 +473,30 @@ void main() {
         messenger.setMockMethodCallHandler(serviceChannel, (call) async {
           switch (call.method) {
             case 'capabilities':
-              expect(arguments(call)['modelId'], engine);
+              expect(arguments(call)['modelId'], serviceModel);
               return {
                 'protocolVersion': 1,
-                'nativeModels': [engine],
+                'nativeModels': [serviceModel],
               };
             case 'open':
               expect(arguments(call)['backend'], 'native');
+              expect(arguments(call)['modelId'], serviceModel);
               expect(arguments(call)['checkpoint'], pin);
               return {...identity, 'status': 'ready'};
             case 'submit':
               final args = arguments(call);
               priorities.add(args['priority']! as String);
-              expect(args['voiceId'], 'library_ava');
-              expect(args['referenceText'], contains('garden gate'));
-              expect(
-                (args['referenceAudio'] as Uint8List).length,
-                greaterThan(44),
-              );
+              expect(args['voiceId'], voiceId);
+              if (preset) {
+                expect(args.containsKey('referenceText'), isFalse);
+                expect(args.containsKey('referenceAudio'), isFalse);
+              } else {
+                expect(args['referenceText'], contains('garden gate'));
+                expect(
+                  (args['referenceAudio'] as Uint8List).length,
+                  greaterThan(44),
+                );
+              }
               expect(args['language'], 'en-us');
               return {...requestReply(call, 'queued'), ...identity};
             case 'pull':
@@ -438,6 +525,7 @@ void main() {
         });
         final processor = MlxSpeechWorkerChunkProcessor(
           engineId: engine,
+          quantizationBits: bits,
           modelPath: '',
           pythonPath: '/never/launch/python',
           artifactStore: AudioArtifactStore(picture),
@@ -448,7 +536,7 @@ void main() {
         final binding = (await processor.prepareResources(
           documentId: 'doc',
           revision: 7,
-          voiceIds: const ['library_ava'],
+          voiceIds: [voiceId],
         )).single;
         for (final exporting in [false, true]) {
           final events = <SpeechWorkerEvent>[];
@@ -465,7 +553,7 @@ void main() {
             speakText: exporting ? 'Export words.' : 'Playback words.',
             tokens: const [],
             languageTag: 'en-us',
-            voiceId: 'library_ava',
+            voiceId: voiceId,
             rate: 1,
             forExport: exporting,
             expectedBindingFingerprint: binding.fingerprint,

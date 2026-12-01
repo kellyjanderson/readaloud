@@ -77,6 +77,22 @@ class MacosCandidateTest < Minitest::Test
     assert_raises(JSON::ParserError) { MacosCandidate.validate_assets(@root, ['assets/tokenizer_vocab.json']) }
   end
 
+  def test_shared_service_registration_is_isolated_from_production
+    client = @bundle.fetch('bundle_identifier')
+    name = client + '.fish'
+    info = { 'CFBundleIdentifier' => client, 'ReadAloudFishServiceMachName' => name,
+      'ReadAloudFishServiceAgentPlist' => name + '.plist' }
+    entitlements = { BundledFishService::MACH_LOOKUP => [name] }
+    agent = { 'Label' => name, 'MachServices' => { name => true },
+      'BundleProgram' => BundledFishService::SERVICE_PATH, 'ProgramArguments' => %w[FishService --bundled] }
+    assert_equal name, BundledFishService.registration(info, entitlements, agent)['mach_service']
+    production = MacosCandidate::PRODUCTION_BUNDLE_IDENTIFIER + '.fish'
+    assert_raises(RuntimeError) { BundledFishService.registration(info.merge('ReadAloudFishServiceMachName' => production), entitlements, agent) }
+    assert_raises(RuntimeError) { BundledFishService.registration(info, { BundledFishService::MACH_LOOKUP => [name, production] }, agent) }
+    assert_raises(RuntimeError) { BundledFishService.registration(info, entitlements, agent.merge('MachServices' => { production => true })) }
+    assert_raises(RuntimeError) { BundledFishService.registration(info.merge('ReadAloudFishServiceRequirement' => 'unsealed override'), entitlements, agent) }
+  end
+
   def test_truncated_nonfinite_and_zero_voice_rejected
     data = File.binread(@voice)
     File.binwrite(@voice, data.byteslice(0, data.bytesize - 4))
@@ -95,18 +111,20 @@ class MacosCandidateTest < Minitest::Test
     end
   end
 
-  def with_stubs(values)
-    originals = values.to_h { |name, _| [name, MacosCandidate.method(name)] }
+  def with_stubs(values, owner = MacosCandidate)
+    originals = values.to_h { |name, _| [name, owner.method(name)] }
     values.each do |name, value|
       if value.is_a?(Proc)
-        MacosCandidate.define_singleton_method(name) { |*args, **keywords| value.call(*args, **keywords) }
+        owner.define_singleton_method(name) do |*args, **keywords|
+          keywords.empty? ? value.call(*args) : value.call(*args, **keywords)
+        end
       else
-        MacosCandidate.define_singleton_method(name) { |*| value }
+        owner.define_singleton_method(name) { |*| value }
       end
     end
     yield
   ensure
-    originals.each { |name, implementation| MacosCandidate.define_singleton_method(name, implementation) }
+    originals.each { |name, implementation| owner.define_singleton_method(name, implementation) }
   end
 
   def test_matching_build_receipt_accepted
@@ -397,22 +415,26 @@ class MacosCandidateTest < Minitest::Test
       value['archive'] = MacosCandidate.file_identity(archive)
       File.write(File.join(runtimes, id + '.json'), JSON.generate(value))
     end
-    with_stubs(capture: inspector) do
-      original = MacosCandidate.bundle(@app, identities)
-      copy = File.join(@root, 'Copied.app')
-      FileUtils.cp_r(@app, copy)
-      reverse_signature_output = true
-      assert_equal original, MacosCandidate.bundle(copy, identities)
-      archs = 'arm64 x86_64'
-      assert_match(/arm64-only/, assert_raises(RuntimeError) { MacosCandidate.bundle(copy, identities) }.message)
-      archs = 'x86_64'
-      assert_match(/arm64-only/, assert_raises(RuntimeError) { MacosCandidate.bundle(copy, identities) }.message)
-      archs = 'arm64'
-      identifier = MacosCandidate::PRODUCTION_BUNDLE_IDENTIFIER
-      assert_match(/unique QA bundle identifier/, assert_raises(RuntimeError) { MacosCandidate.bundle(copy, identities) }.message)
-      identifier = @bundle['bundle_identifier']
-      File.write(File.join(copy, MacosCandidate::ASSET_ROOT, 'assets/tokenizer_vocab.json'), '{"changed":2}')
-      assert_match(/differ from preflight/, assert_raises(RuntimeError) { MacosCandidate.bundle(copy, identities) }.message)
+    fish_inventory = { 'client' => @bundle.fetch('bundle_identifier') }
+    with_stubs({ inspect_bundle: fish_inventory }, BundledFishService) do
+      with_stubs(capture: inspector) do
+        original = MacosCandidate.bundle(@app, identities)
+        assert_equal fish_inventory, original['bundled_fish_service']
+        copy = File.join(@root, 'Copied.app')
+        FileUtils.cp_r(@app, copy)
+        reverse_signature_output = true
+        assert_equal original, MacosCandidate.bundle(copy, identities)
+        archs = 'arm64 x86_64'
+        assert_match(/arm64-only/, assert_raises(RuntimeError) { MacosCandidate.bundle(copy, identities) }.message)
+        archs = 'x86_64'
+        assert_match(/arm64-only/, assert_raises(RuntimeError) { MacosCandidate.bundle(copy, identities) }.message)
+        archs = 'arm64'
+        identifier = MacosCandidate::PRODUCTION_BUNDLE_IDENTIFIER
+        assert_match(/unique QA bundle identifier/, assert_raises(RuntimeError) { MacosCandidate.bundle(copy, identities) }.message)
+        identifier = @bundle['bundle_identifier']
+        File.write(File.join(copy, MacosCandidate::ASSET_ROOT, 'assets/tokenizer_vocab.json'), '{"changed":2}')
+        assert_match(/differ from preflight/, assert_raises(RuntimeError) { MacosCandidate.bundle(copy, identities) }.message)
+      end
     end
   end
 
