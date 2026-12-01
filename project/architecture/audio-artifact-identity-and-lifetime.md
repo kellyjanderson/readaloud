@@ -100,11 +100,19 @@ Sources: [generated cache](../../lib/src/services/generated_audio_cache.dart), [
 
 `RenderedSceneRepository` registers finalized native scenes through an awaited
 engine callback while both raw and final artifact pins remain held. Its worker
-uses the existing immutable artifact store and commits metadata only for the
-current document/assignment owner. One active request is admitted; cancellation
-kills and joins pure worker work before reuse. Published versions are retained.
-A source/start-word index permits bounded opening lookup without enumerating the
-book. Explicit publishing enumerates committed metadata sequentially.
+stores final and raw rendered audio as verified, native-rate mono PCM16 FLAC.
+The generated scene index is versioned independently of portable books. Old
+schema-1 generated scenes miss and can be rendered on demand. Their files can
+remain referenced by older readers, so the current reader leaves them on disk.
+The owning isolate commits metadata only for the current document and assignment.
+One active request is admitted with no waiting queue. Cancellation sends a
+cooperative signal to the disposable worker, which closes its codec handles and
+cleans its private stage before releasing artifact pins. Published versions are
+immutable. A source/start-word index permits bounded opening lookup without
+enumerating the book. Explicit publishing enumerates metadata sequentially.
+Corrupt scene data fails validation. Playback can use a matching portable
+member or regenerate the passage, and a newer valid receipt can supersede
+damaged generated metadata.
 
 Scene dependencies retain ordered turns, used content bindings, canonical source
 directions, pronunciation/translation identity, exact rate and engine/capability
@@ -116,6 +124,15 @@ raw/boundary evidence fails actionably. Package replay verifies content hashes;
 matching IDs alone are not acoustic identity proof. No new eviction policy is
 introduced. [S6 #137](https://github.com/kellyjanderson/readaloud/issues/137) owns current
 native/offline/regeneration acceptance.
+
+The open book's package worker projects a requested generated FLAC asset into a
+private WAV and checks the exact source WAV digest, frames and native rate.
+Boundary correction only demands raw audio when its predecessor changed. The
+book owner retains playback and boundary projections until the player has
+stopped and the package worker has drained. A valid scene outside the cache
+encoder profile can play from the render's private staging for the current
+session. It adds no durable receipt, and the book owner removes its staging
+after playback drain.
 
 `RadocAudioPackage` uses the shared random-access scanner for scene WAV
 validation without loading PCM. Its separate canonical PCM16 policy retains

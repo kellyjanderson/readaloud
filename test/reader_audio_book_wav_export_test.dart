@@ -25,6 +25,7 @@ void main() {
   late Directory temp;
   late _RecordingEngine engine;
   late ReaderController controller;
+  late RenderedSceneRepository repository;
   late File output;
 
   setUp(() async {
@@ -32,13 +33,12 @@ void main() {
     temp = await Directory.systemTemp.createTemp('reader-book-wav-');
     output = File('${temp.path}/export.wav');
     engine = _RecordingEngine();
+    repository = RenderedSceneRepository(Directory('${temp.path}/scenes'));
     controller = ReaderController(
       ttsEngine: engine,
       deferInitialSynthesis: true,
       enablePlatformIntakeChannels: false,
-      renderedSceneRepository: RenderedSceneRepository(
-        Directory('${temp.path}/scenes'),
-      ),
+      renderedSceneRepository: repository,
     );
     await controller.initialize();
   });
@@ -161,6 +161,73 @@ void main() {
       expect(engine.initializations, 0);
     },
   );
+
+  test('saved WAV export projects a matching local FLAC replacement', () async {
+    final book = await _writeBook(temp, rendered: true);
+    final samples = List.generate(240, (i) => i - 120);
+    final pcm = Int16List.fromList(samples).buffer.asUint8List();
+    final wav = await File('${temp.path}/replacement.wav').writeAsBytes([
+      ...encodePcmWavHeader(
+        PcmFormat(sampleRate: 24000, channelCount: 1, bitsPerSample: 16),
+        pcm.length,
+      ),
+      ...pcm,
+    ]);
+    final saved = await repository.publish(
+      TtsFinalizedAudioScene(
+        documentId: 'fixture',
+        generationId: 'fixture',
+        sceneId: 'fixture',
+        text: _texts.first,
+        engineSpeakText: _texts.first,
+        startWordIndex: 0,
+        endWordIndex: 2,
+        startOffset: 0,
+        sceneTurns: const [],
+        preparedBindings: const [],
+        audioPath: wav.path,
+        duration: const Duration(milliseconds: 10),
+        engineId: 'kokoro',
+        engineVersion: 'v1',
+        normalizationVersion: 'v1',
+        capabilityProfileId: 'fixture',
+        synthesisIdentity: 'fixture',
+        translationSignature: 'fixture',
+        synthesisRate: 0.9,
+        assignmentRevision: 1,
+        cancelled: Completer<void>().future,
+        isCurrent: () => true,
+        rawArtifactIdentity: 'raw-0',
+        boundaryPolicyVersion: SynthesisBoundaryPolicy.version,
+      ),
+      sourceId: 'wav-fixture-source',
+      intent: {
+        'defaultVoiceId': 'narrator',
+        'multiVoice': true,
+        'rate': 0.9,
+        'canonicalDirections': const [],
+      },
+    );
+    expect(saved!.audioPath, endsWith('.flac'));
+    await wav.delete();
+    await controller.importFilePaths([book.path]);
+    final result = await controller.exportAudioToPath(output.path);
+    expect(result?.outputPath, output.path, reason: controller.statusMessage);
+    expect(engine.requests, isEmpty);
+    expect(engine.initializations, 0);
+    expect(await _pcm(output), [
+      ...samples,
+      for (var i = 1; i < _texts.length; i++) ..._sceneSamples(i),
+    ]);
+
+    await File(saved.audioPath).writeAsBytes([0, 1, 2]);
+    final fallback = await controller.exportAudioToPath(output.path);
+    expect(fallback?.outputPath, output.path, reason: controller.statusMessage);
+    expect(engine.requests, isEmpty);
+    expect(await _pcm(output), [
+      for (var i = 0; i < _texts.length; i++) ..._sceneSamples(i),
+    ]);
+  });
 
   test(
     'complete saved book can also publish with current conversion receipts',

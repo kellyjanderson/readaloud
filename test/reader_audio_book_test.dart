@@ -1258,13 +1258,38 @@ void main() {
       await controller.startPlayback();
       final first = engine.requests.single;
       final next = await first.continuation!.next(0, Completer<void>().future);
-      expect(next!.audioPath, saved.audioPath);
+      final projected = File(next!.audioPath);
+      expect(saved!.audioPath, endsWith('.flac'));
+      expect(projected.path, endsWith('.scene.wav'));
+      expect(projected.path, isNot(startsWith(repository.root.path)));
+      expect(await projected.readAsBytes(), _wav());
       expect(next.startWordIndex, 2);
       expect(
         await next.continuation!.next(1, Completer<void>().future),
         isNull,
       );
       expect(engine.modelCalls, 0);
+      final published = await controller.exportDocumentToPath(
+        '${temp.path}/with-repair.radoc',
+        audioBook: true,
+      );
+      expect(published, isNotNull, reason: controller.statusMessage);
+      final reader = RadocAudioPackage();
+      try {
+        final reopened = await reader.open(published!);
+        final repaired = reopened.manifest.scenes.last;
+        expect(repaired.audioMember, endsWith('.wav'));
+        final archived = await reader.materializeMember(
+          reopened,
+          repaired.audioMember,
+        );
+        expect(await archived.readAsBytes(), _wav());
+      } finally {
+        await reader.dispose();
+      }
+      await controller.shutdownPreparation();
+      expect(await projected.exists(), isFalse);
+      expect(await File(saved.audioPath).exists(), isTrue);
     },
   );
   test(
@@ -1299,6 +1324,31 @@ void main() {
     expect(saved.startWordIndex, 2);
     expect((await opening.sceneCompletion!).packetCount, 1);
   });
+  test(
+    'a short uncached repair plays exact temporary PCM and releases it on stop',
+    () async {
+      engine
+        ..renderAvailable = true
+        ..renderedFrames = 120;
+      await controller.importFilePaths([
+        (await fixture(secondAudio: false)).path,
+      ]);
+      await controller.startPlayback();
+      final first = engine.requests.single;
+      final repaired = await first.continuation!.next(
+        0,
+        Completer<void>().future,
+      );
+      final wav = File(repaired!.audioPath);
+      expect(await wav.readAsBytes(), _wav(frames: 120));
+      expect(repaired.startWordIndex, 2);
+      expect(repaired.endWordIndex, 4);
+      expect(repaired.duration, const Duration(milliseconds: 5));
+      expect(await repository.sceneStartingAt('source', 2), isNull);
+      await controller.shutdownPreparation();
+      expect(await wav.exists(), isFalse);
+    },
+  );
 
   test(
     'later prepared range streams with global source bounds and gated EOF',
@@ -2820,7 +2870,7 @@ void main() {
           );
         }
         expect(
-          Directory('${temp.path}/fish-scenes/scenes')
+          Directory('${temp.path}/fish-scenes/scenes-flac-v2')
               .listSync(recursive: true)
               .whereType<File>()
               .where((f) => f.path.endsWith('.json')),
@@ -3196,6 +3246,7 @@ class _OfflineEngine
   int modelCalls = 0;
   int modelPreparations = 0;
   bool renderAvailable = false;
+  int renderedFrames = 240;
   bool fishPublication = false;
   String fishEngineId = 'fish_drama3_8bit';
   Completer<void>? packetGate;
@@ -3301,7 +3352,9 @@ class _OfflineEngine
     );
     File? rawFile;
     String? rawIdentity;
-    Duration duration = const Duration(milliseconds: 10);
+    var duration = Duration(
+      microseconds: (renderedFrames * 1000000 / 24000).round(),
+    );
     if (fishPublication) {
       final bytes = _boundaryWav(sample: 777);
       rawFile = await File('${request.outputPath}.raw.wav').writeAsBytes(bytes);
@@ -3320,7 +3373,7 @@ class _OfflineEngine
         await File(correction.audioPath ?? rawFile.path).readAsBytes(),
       );
     } else {
-      await File(request.outputPath).writeAsBytes(_wav());
+      await File(request.outputPath).writeAsBytes(_wav(frames: renderedFrames));
     }
     Completer<TtsRenderedSceneCompletion>? packetCompletion;
     if (packetGate != null) {
@@ -3733,10 +3786,12 @@ class _HeldPublicationRepository extends RenderedSceneRepository {
   int activeCalls = 0;
   int peakCalls = 0;
   @override
-  Future<StoredRenderedScene> publish(
+  Future<StoredRenderedScene?> publish(
     TtsFinalizedAudioScene scene, {
     required String sourceId,
     required Map<String, dynamic> intent,
+    ({Directory directory, void Function(TransientRenderedScene) accept})?
+    fallback,
   }) async {
     ++calls;
     ++activeCalls;
@@ -3748,7 +3803,12 @@ class _HeldPublicationRepository extends RenderedSceneRepository {
         barrier.entered.complete();
         await barrier.release.future;
       }
-      return await super.publish(scene, sourceId: sourceId, intent: intent);
+      return await super.publish(
+        scene,
+        sourceId: sourceId,
+        intent: intent,
+        fallback: fallback,
+      );
     } finally {
       --activeCalls;
     }

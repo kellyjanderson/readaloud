@@ -33,30 +33,6 @@ extension ReaderAudioBookPersistence on ReaderController {
         normalizationVersion.isEmpty) {
       return null;
     }
-    String? previousRaw;
-    for (final scene in manifest.scenes) {
-      final source = scene.dependencies['raw'] as Map?;
-      final provenance = scene.provenance;
-      final identity = provenance['rawArtifactIdentity'];
-      if (scene.frameCount <= 0 ||
-          scene.sampleRate != first.sampleRate ||
-          scene.channels != first.channels ||
-          source?['engineId'] != engineId ||
-          source?['engineVersion'] != engineVersion ||
-          source?['normalizationVersion'] != normalizationVersion ||
-          source?['synthesisRate'] != rate ||
-          provenance['boundaryPolicyVersion'] !=
-              SynthesisBoundaryPolicy.version ||
-          scene.dependencies['boundaryPolicyVersion'] !=
-              SynthesisBoundaryPolicy.version ||
-          identity is! String ||
-          identity.isEmpty ||
-          provenance['predecessorRawArtifactIdentity'] != previousRaw ||
-          scene.dependencies['predecessorRawArtifactIdentity'] != previousRaw) {
-        return null;
-      }
-      previousRaw = identity;
-    }
     void requireCurrent() {
       if (!current()) throw const PlanningCancelled();
     }
@@ -106,22 +82,56 @@ extension ReaderAudioBookPersistence on ReaderController {
       }
       final chunks = <ExportedAudioChunk>[];
       var frame = 0;
-      for (final scene in manifest.scenes) {
-        final matched = await _findBookScene(session, scene.startWord, current);
+      String? previousRaw;
+      for (final archived in manifest.scenes) {
+        final matched = await _findBookScene(
+          session,
+          archived.startWord,
+          current,
+        );
         requireCurrent();
-        // Respect playback's preferred local replacements. Export admission
-        // exclusively owns package-extracted assets, so a local match takes
-        // the ordinary rendition path.
-        if (matched == null ||
-            matched.audioPath != null ||
-            !identical(matched.scene, scene)) {
+        if (matched == null) return null;
+        final scene = matched.scene;
+        final raw = scene.dependencies['raw'] as Map?;
+        final provenance = scene.provenance;
+        final identity = provenance['rawArtifactIdentity'];
+        // A local replacement can supply exact WAV frames only if its span,
+        // format and complete predecessor chain still match this rendition.
+        if (scene.startWord != archived.startWord ||
+            scene.endWord != archived.endWord ||
+            scene.frameCount <= 0 ||
+            scene.sampleRate != first.sampleRate ||
+            scene.channels != first.channels ||
+            raw?['engineId'] != engineId ||
+            raw?['engineVersion'] != engineVersion ||
+            raw?['normalizationVersion'] != normalizationVersion ||
+            raw?['synthesisRate'] != rate ||
+            provenance['boundaryPolicyVersion'] !=
+                SynthesisBoundaryPolicy.version ||
+            scene.dependencies['boundaryPolicyVersion'] !=
+                SynthesisBoundaryPolicy.version ||
+            identity is! String ||
+            identity.isEmpty ||
+            provenance['predecessorRawArtifactIdentity'] != previousRaw ||
+            scene.dependencies['predecessorRawArtifactIdentity'] !=
+                previousRaw) {
           return null;
         }
-        final file = await reader.materializeMember(
-          handle,
-          scene.audioMember,
-          isCurrent: current,
-        );
+        previousRaw = identity;
+        final file = switch (matched.audio) {
+          final GeneratedSceneAudio asset =>
+            await reader.materializeGeneratedSceneAudio(
+              handle,
+              asset,
+              isCurrent: current,
+              onProgress: onProgress,
+            ),
+          null => await reader.materializeMember(
+            handle,
+            scene.audioMember,
+            isCurrent: current,
+          ),
+        };
         requireCurrent();
         final turns = (scene.provenance['sceneTurns'] as List?) ?? const [];
         final end = frame + scene.frameCount;
@@ -310,6 +320,8 @@ extension ReaderAudioBookPersistence on ReaderController {
     Map<String, dynamic>? preservedIntent,
     bool Function()? isCurrent,
     void Function(StoredRenderedScene)? onPersisted,
+    ({Directory directory, void Function(TransientRenderedScene) accept})?
+    fallback,
   }) {
     final capturedDocument = document ?? _document;
     final capturedOffset =
@@ -364,11 +376,12 @@ extension ReaderAudioBookPersistence on ReaderController {
             ),
           );
           try {
-            final committed = await repository.publish(
+            final saved = await repository.publish(
               isCurrent == null
                   ? scene
                   : _sceneWithPublicationOwner(scene, current),
               sourceId: source,
+              fallback: fallback,
               intent: {
                 ...intent,
                 'canonicalDirections': _canonicalSceneDirections(
@@ -379,8 +392,22 @@ extension ReaderAudioBookPersistence on ReaderController {
                 ),
               },
             );
-            onPersisted?.call(committed);
+            if (saved != null) onPersisted?.call(saved);
             if (!current()) {
+              return;
+            }
+            if (saved == null) {
+              publishReadingStage(
+                ticket,
+                const PreparationProgress(
+                  stage: PreparationStage.persistence,
+                  state: PreparationWorkState.failed,
+                  completed: 0,
+                  total: 1,
+                  unit: 'scenes',
+                  error: 'This audio format cannot be cached as FLAC.',
+                ),
+              );
               return;
             }
             publishReadingStage(
@@ -505,6 +532,7 @@ extension ReaderAudioBookPersistence on ReaderController {
           }
         }
         final members = <String, File>{};
+        final generatedAudioMembers = <String, GeneratedSceneAudio>{};
         final ranges = <RadocPreparedRange>[];
         final count = _publicationSequence == 0 ? 1 : _publicationSequence;
         var totalWords = 0;
@@ -599,15 +627,14 @@ extension ReaderAudioBookPersistence on ReaderController {
           }
         }
         for (final s in stored) {
-          final audio = 'audio/${s.sceneId}-${s.dependencyDigest}.wav';
-          final raw = s.rawAudioPath == null
-              ? null
-              : 'raw/${s.rawDependencyDigest}.wav';
-          members[audio] = File(s.audioPath);
-          if (raw != null) members[raw] = File(s.rawAudioPath!);
+          final scene = _publishedScene(s);
+          generatedAudioMembers[scene.audioMember] = s.audio;
+          if (s.rawAudio case final raw?) {
+            generatedAudioMembers[scene.rawAudioMember!] = raw;
+          }
           scenes.add(
             _bookSceneForPublication(
-              _publishedScene(s),
+              scene,
               intent,
               sourceBookIntent: importedHandle?.manifest.intent,
             ),
@@ -661,6 +688,7 @@ extension ReaderAudioBookPersistence on ReaderController {
           destination: File(outputPath),
           manifest: manifest,
           members: members,
+          generatedAudioMembers: generatedAudioMembers,
           isCurrent: current,
         );
         // Once the worker admits its atomic rename, later cancellation cannot

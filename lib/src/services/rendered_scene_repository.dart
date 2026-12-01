@@ -8,6 +8,7 @@ import 'package:crypto/crypto.dart';
 
 import '../models/native_speech_turn.dart';
 import 'audio_artifact_store.dart';
+import 'generated_audio_cache.dart';
 import 'tts_engine.dart';
 
 class RenderedSceneCancelled implements Exception {
@@ -16,13 +17,39 @@ class RenderedSceneCancelled implements Exception {
   String toString() => 'Rendered scene operation cancelled.';
 }
 
-/// Validated durable scene evidence. Paths are resolved locally, never identity
-/// inputs. Source spans are global; startOffset remains local to prepared text.
-class StoredRenderedScene {
-  StoredRenderedScene._(this.metadata, this.audioPath, this.rawAudioPath);
+/// A validated FLAC asset originating in the generated scene repository.
+/// Portable package sources and caller-supplied file paths use separate APIs.
+class GeneratedSceneAudio {
+  const GeneratedSceneAudio._(
+    this.path,
+    this.wavSha256,
+    this.frameCount,
+    this.sampleRate,
+  );
+
+  final String path;
+  final String wavSha256;
+  final int frameCount;
+  final int sampleRate;
+
+  Future<void> materializeWav(
+    File destination, {
+    required Future<void> Function() checkpoint,
+    Future<void> Function(int completedFrames)? onProgress,
+  }) => materializeGeneratedAudioWav(
+    path,
+    destination,
+    checkpoint: checkpoint,
+    onProgress: onProgress,
+  );
+}
+
+/// Validated scene evidence. Paths are resolved locally, never identity inputs.
+/// Source spans are global; startOffset remains local to prepared text.
+sealed class RenderedSceneEvidence {
+  RenderedSceneEvidence._(this.metadata);
   final Map<String, dynamic> metadata;
-  final String audioPath;
-  final String? rawAudioPath;
+  bool get hasRawAudio => metadata['rawAudioArtifactIdentity'] != null;
   String get sourceId => metadata['sourceId'] as String;
   String get sceneId => metadata['sceneId'] as String;
   String get dependencyDigest => metadata['dependencyDigest'] as String;
@@ -49,13 +76,30 @@ class StoredRenderedScene {
   );
 }
 
+class StoredRenderedScene extends RenderedSceneEvidence {
+  StoredRenderedScene._(super.metadata, this.audio, this.rawAudio) : super._();
+  final GeneratedSceneAudio audio;
+  final GeneratedSceneAudio? rawAudio;
+  String get audioPath => audio.path;
+  String? get rawAudioPath => rawAudio?.path;
+}
+
+/// Synthesized playback can still proceed if the valid WAV falls outside the
+/// cache's encoder profile. Its staging owner drains and removes these files.
+class TransientRenderedScene extends RenderedSceneEvidence {
+  TransientRenderedScene._(super.metadata, this.audioPath, this.rawAudioPath)
+    : super._();
+  final String audioPath;
+  final String? rawAudioPath;
+}
+
 /// One active operation and no waiting queue. The owning isolate snapshots small
 /// scene evidence and owns admission; a disposable platform isolate owns JSON,
-/// WAV copying/checksums and validated reads. Cancellation kills and joins it
-/// before releasing artifact pins or permitting another operation. The sole
-/// owner-isolate filesystem operation is the final atomic metadata rename: its
-/// current check and rename form the admission linearization point. No committed
-/// output is deleted. Failed/cancelled attempts may leave unreferenced artifacts.
+/// FLAC encoding/checksums and validated reads. Cancellation cooperatively
+/// drains its staging and native codec before releasing artifact pins or
+/// permitting another operation. The owner isolate's current check and atomic
+/// metadata rename form the admission linearization point. Failed/cancelled
+/// attempts may leave unreferenced complete artifacts.
 class RenderedSceneRepository {
   RenderedSceneRepository(
     this.root, {
@@ -66,14 +110,19 @@ class RenderedSceneRepository {
   static const maxScenes = 10000;
   static const maxMetadataBytes = 2 * 1024 * 1024;
   static const maxAudioBytes = 64 * 1024 * 1024;
+  static const _sceneIndex = 'scenes-flac-v2';
   _SceneJob? _active;
   bool _disposed = false;
   int get activeCount => _active == null ? 0 : 1;
 
-  Future<StoredRenderedScene> publish(
+  /// A valid source outside the encoder profile remains available to the
+  /// current producer; it contributes no reusable scene.
+  Future<StoredRenderedScene?> publish(
     TtsFinalizedAudioScene scene, {
     required String sourceId,
     required Map<String, dynamic> intent,
+    ({Directory directory, void Function(TransientRenderedScene) accept})?
+    fallback,
   }) async {
     if (!scene.isCurrent()) throw const RenderedSceneCancelled();
     final pins = [
@@ -87,6 +136,7 @@ class RenderedSceneRepository {
           'operation': 'publish',
           'sourceId': sourceId,
           'intent': intent,
+          if (fallback != null) 'fallback': fallback.directory.absolute.path,
           'text': scene.text,
           'engineSpeakText': scene.engineSpeakText,
           'startWordIndex': scene.startWordIndex,
@@ -113,7 +163,11 @@ class RenderedSceneRepository {
         isCurrent: scene.isCurrent,
         cancelled: scene.cancelled,
       );
-      return result as StoredRenderedScene;
+      if (result is TransientRenderedScene) {
+        fallback!.accept(result);
+        return null;
+      }
+      return result as StoredRenderedScene?;
     } finally {
       for (final pin in pins) {
         pin.release();
@@ -161,20 +215,25 @@ class RenderedSceneRepository {
     String sourceId,
     int startWord, {
     bool Function()? isCurrent,
+    Future<void>? cancelled,
   }) async =>
-      (await _execute({
-            'operation': 'read',
-            'sourceId': sourceId,
-            'word': startWord,
-            'exactStart': true,
-            'limit': 1,
-          }, isCurrent: isCurrent))
+      (await _execute(
+            {
+              'operation': 'read',
+              'sourceId': sourceId,
+              'word': startWord,
+              'exactStart': true,
+              'limit': 1,
+            },
+            isCurrent: isCurrent,
+            cancelled: cancelled,
+          ))
           as StoredRenderedScene?;
 
   Future<void> cancelAndDrain() async {
     final job = _active;
     if (job == null) return;
-    if (!job.cancelled.isCompleted) job.cancelled.complete();
+    job.cancel();
     await job.drained.future;
   }
 
@@ -205,6 +264,9 @@ class RenderedSceneRepository {
             StateError('Scene worker exited without result.'),
           );
         }
+      } else if (message is SendPort) {
+        job.commands = message;
+        if (job.cancelled) message.send('cancel');
       } else if (message is List) {
         if (!response.isCompleted) {
           response.completeError(StateError('$message'));
@@ -215,38 +277,34 @@ class RenderedSceneRepository {
     });
     Isolate? worker;
     Timer? timer;
+    File? stage;
     try {
       final snapshot = _copyJson(request) as Map<String, dynamic>;
+      cancelled?.then((_) => job.cancel(), onError: (Object _) => job.cancel());
+      timer = Timer(timeout, job.cancel);
       worker = await Isolate.spawn(
         _sceneWorker,
         {...snapshot, 'root': root.path, 'reply': messages.sendPort},
         onExit: messages.sendPort,
         onError: messages.sendPort,
       );
-      void cancel() {
-        if (!job.cancelled.isCompleted) job.cancelled.complete();
-      }
-
-      cancelled?.then((_) => cancel(), onError: (Object _) => cancel());
-      timer = Timer(timeout, cancel);
-      final result = await Future.any([
-        response.future,
-        job.cancelled.future.then<Map<String, dynamic>>(
-          (_) => throw const RenderedSceneCancelled(),
-        ),
-      ]);
-      if (job.cancelled.isCompleted || !(isCurrent?.call() ?? true)) {
+      final result = await response.future;
+      if (result['stage'] case final String path) stage = File(path);
+      if (job.cancelled || !(isCurrent?.call() ?? true)) {
         throw const RenderedSceneCancelled();
       }
       if (result['error'] != null) {
         throw FormatException(result['error'] as String);
       }
       if (request['operation'] == 'publish') {
+        if (result['unsupported'] == true) return null;
+        if (result['transient'] case final TransientRenderedScene transient) {
+          return transient;
+        }
         // Tiny atomic commit only. All serialization, flush and parent creation
         // happened in the worker. No await may split current-check and rename.
-        File(
-          result['stage'] as String,
-        ).renameSync(result['destination'] as String);
+        stage!.renameSync(result['destination'] as String);
+        stage = null;
         return _stored(result['scene'] as Map<String, dynamic>);
       }
       final scenes = (result['scenes'] as List)
@@ -257,19 +315,29 @@ class RenderedSceneRepository {
           : scenes;
     } finally {
       timer?.cancel();
-      worker?.kill(priority: Isolate.immediate);
-      if (worker != null) await exited.future;
-      await subscription.cancel();
-      messages.close();
-      _active = null;
-      job.drained.complete();
+      try {
+        if (worker != null) await exited.future;
+        if (stage != null && await stage.exists()) await stage.delete();
+      } finally {
+        await subscription.cancel();
+        messages.close();
+        _active = null;
+        job.drained.complete();
+      }
     }
   }
 }
 
 class _SceneJob {
-  final cancelled = Completer<void>();
   final drained = Completer<void>();
+  SendPort? commands;
+  bool cancelled = false;
+
+  void cancel() {
+    if (cancelled || drained.isCompleted) return;
+    cancelled = true;
+    commands?.send('cancel');
+  }
 }
 
 Object? _copyJson(Object? value) {
@@ -300,23 +368,38 @@ Object? _freezeJson(Object? value) {
 StoredRenderedScene _stored(Map<String, dynamic> value) =>
     StoredRenderedScene._(
       _freezeJson(value['metadata']) as Map<String, dynamic>,
-      value['audioPath'] as String,
-      value['rawAudioPath'] as String?,
+      value['audio'] as GeneratedSceneAudio,
+      value['rawAudio'] as GeneratedSceneAudio?,
     );
 
 Future<void> _sceneWorker(Map<String, dynamic> request) async {
   final reply = request['reply'] as SendPort;
+  final commands = ReceivePort();
+  var cancelled = false;
+  final subscription = commands.listen((_) => cancelled = true);
+  reply.send(commands.sendPort);
+  Future<void> checkpoint() async {
+    await Future<void>.delayed(Duration.zero);
+    if (cancelled) throw const RenderedSceneCancelled();
+  }
+
   try {
     final result = request['operation'] == 'publish'
-        ? _stageScene(request)
-        : await _readScenes(request);
-    Isolate.exit(reply, result);
+        ? await _stageScene(request, checkpoint)
+        : await _readScenes(request, checkpoint);
+    reply.send(result);
   } catch (error) {
-    Isolate.exit(reply, {'error': 'Rendered scene persistence: $error'});
+    reply.send({'error': 'Rendered scene persistence: $error'});
+  } finally {
+    await subscription.cancel();
+    commands.close();
   }
 }
 
-Map<String, dynamic> _stageScene(Map<String, dynamic> r) {
+Future<Map<String, dynamic>> _stageScene(
+  Map<String, dynamic> r,
+  Future<void> Function() checkpoint,
+) async {
   final source = r['sourceId'] as String;
   final start = r['startWordIndex'] as int;
   final end = r['endWordIndex'] as int;
@@ -391,28 +474,48 @@ Map<String, dynamic> _stageScene(Map<String, dynamic> r) {
     'boundaryPolicyVersion': r['boundaryPolicyVersion'],
   };
   final digest = artifactIdentity(dependencies);
-  final store = AudioArtifactStore(Directory('${r['root']}/artifacts'));
-  AudioArtifact copy(String path, String kind) {
+  final store = GeneratedAudioCache(Directory('${r['root']}/artifacts'));
+  Future<({AudioArtifact? asset, String digest, WavFormat format})> storeAudio(
+    String path,
+    String kind,
+  ) async {
+    await checkpoint();
     final file = File(path);
-    if (file.lengthSync() > RenderedSceneRepository.maxAudioBytes) {
+    if (await file.length() > RenderedSceneRepository.maxAudioBytes) {
       throw const FormatException('Scene audio exceeds bounded size.');
     }
-    final bytes = file.readAsBytesSync();
+    final bytes = await readGeneratedAudioWav(
+      path,
+      maximumWavBytes: RenderedSceneRepository.maxAudioBytes,
+      checkpoint: checkpoint,
+    );
     // Local immutable storage uses content identity. Captured synthesis/raw keys
     // remain provenance and never let incorrect upstream reuse replace bytes.
-    return store.publish(
-      identity: sha256.convert(bytes).toString(),
+    final digest = sha256.convert(bytes).toString();
+    final format = AudioArtifactStore.validateWav(bytes);
+    final asset = await store.publish(
+      identity: digest,
       wav: bytes,
       metadata: {'kind': kind},
+      checkpoint: checkpoint,
     );
+    return (asset: asset, digest: digest, format: format);
   }
 
-  final finalAudio = copy(r['audioPath'] as String, 'final');
-  final raw = r['rawAudioPath'] == null
-      ? null
-      : copy(r['rawAudioPath'] as String, 'raw');
+  final finalPath = r['audioPath'] as String;
+  final finalAudio = await storeAudio(finalPath, 'final');
+  final fallback = r['fallback'] as String?;
+  if (finalAudio.asset == null && fallback == null) {
+    return {'unsupported': true};
+  }
+  final rawPath = r['rawAudioPath'] as String?;
+  final raw = switch (rawPath) {
+    null => null,
+    final path when path == finalPath => finalAudio,
+    final path => await storeAudio(path, 'raw'),
+  };
   final metadata = <String, dynamic>{
-    'schema': 1,
+    'schema': 2,
     'sourceId': source,
     'sceneId': sceneId,
     'dependencyDigest': digest,
@@ -436,11 +539,11 @@ Map<String, dynamic> _stageScene(Map<String, dynamic> r) {
       'turns',
     ])
       key: r[key],
-    'audioArtifactIdentity': finalAudio.identity,
-    'rawAudioArtifactIdentity': raw?.identity,
-    'sampleRate': finalAudio.sampleRate,
+    'audioArtifactIdentity': finalAudio.digest,
+    'rawAudioArtifactIdentity': raw?.digest,
+    'sampleRate': finalAudio.format.sampleRate,
     'channels': 1,
-    'frameCount': finalAudio.frames,
+    'frameCount': finalAudio.format.frames,
     'committedMicros': DateTime.now().microsecondsSinceEpoch,
   };
   final envelope = jsonEncode({
@@ -450,72 +553,151 @@ Map<String, dynamic> _stageScene(Map<String, dynamic> r) {
   if (utf8.encode(envelope).length > RenderedSceneRepository.maxMetadataBytes) {
     throw const FormatException('Scene metadata exceeds bounded size.');
   }
-  final directory = Directory(
-    '${r['root']}/scenes/${artifactIdentity(source)}/$start',
-  )..createSync(recursive: true);
+  if (finalAudio.asset == null || (raw != null && raw.asset == null)) {
+    if (fallback == null) return {'unsupported': true};
+    Future<String> stageWav(String path, String digest, String name) async {
+      final target = File('$fallback/$name.wav');
+      await materializeGeneratedAudioWav(path, target, checkpoint: checkpoint);
+      if ((await sha256.bind(target.openRead()).first).toString() != digest) {
+        throw const FormatException('Transient scene source changed.');
+      }
+      return target.path;
+    }
+
+    final finalWav = await stageWav(finalPath, finalAudio.digest, 'final');
+    final rawWav = raw == null
+        ? null
+        : await stageWav(rawPath!, raw.digest, 'raw');
+    return {
+      'transient': TransientRenderedScene._(
+        _freezeJson(metadata) as Map<String, dynamic>,
+        finalWav,
+        rawWav,
+      ),
+    };
+  }
+  await checkpoint();
+  final directory = await Directory(
+    '${r['root']}/${RenderedSceneRepository._sceneIndex}/${artifactIdentity(source)}/$start',
+  ).create(recursive: true);
   final nonce = List.generate(
     4,
     (_) => Random.secure().nextInt(1 << 32),
   ).join('-');
-  final file = File('${directory.path}/.stage-$nonce')
-    ..writeAsStringSync(envelope, flush: true);
-  // Version files retain all committed dependencies without overwriting history.
-  final destination =
-      '${directory.path}/$sceneId-$digest-${metadata['committedMicros']}.json';
-  return {
-    'stage': file.path,
-    'destination': destination,
-    'scene': {
-      'metadata': metadata,
-      'audioPath': finalAudio.audioPath,
-      'rawAudioPath': raw?.audioPath,
-    },
-  };
+  final file = File('${directory.path}/.stage-$nonce');
+  try {
+    await file.writeAsString(envelope, flush: true);
+    await checkpoint();
+    // Committed versions retain their dependencies. The nonce disambiguates
+    // independent writers with the same source and timestamp.
+    return {
+      'stage': file.path,
+      'destination':
+          '${directory.path}/$sceneId-$digest-${metadata['committedMicros']}-$nonce.json',
+      'scene': {
+        'metadata': metadata,
+        'audio': _generatedSceneAudio(finalAudio.asset!),
+        'rawAudio': raw == null ? null : _generatedSceneAudio(raw.asset!),
+      },
+    };
+  } catch (_) {
+    if (await file.exists()) await file.delete();
+    rethrow;
+  }
 }
 
-Future<Map<String, dynamic>> _readScenes(Map<String, dynamic> r) async {
+GeneratedSceneAudio _generatedSceneAudio(AudioArtifact asset) =>
+    GeneratedSceneAudio._(
+      asset.audioPath,
+      asset.identity,
+      asset.frames,
+      asset.sampleRate,
+    );
+
+bool _validSceneAudio(AudioArtifact? artifact) =>
+    artifact != null &&
+    artifact.metadata['generatedWavSha256'] == artifact.identity &&
+    artifact.frames <= (RenderedSceneRepository.maxAudioBytes - 44) ~/ 2;
+
+Future<Map<String, dynamic>> _readSceneMetadata(
+  File file,
+  String source,
+) async {
+  if (await file.length() > RenderedSceneRepository.maxMetadataBytes) {
+    throw const FormatException('Oversized scene metadata.');
+  }
+  final envelope = jsonDecode(await file.readAsString());
+  if (envelope is! Map<String, dynamic> ||
+      envelope['metadata'] is! Map<String, dynamic>) {
+    throw const FormatException('Invalid scene metadata envelope.');
+  }
+  final m = envelope['metadata'] as Map<String, dynamic>;
+  final start = m['startWordIndex'];
+  final end = m['endWordIndex'];
+  final dependencies = m['dependencies'];
+  if (envelope['checksum'] != artifactIdentity(m) ||
+      m['schema'] != 2 ||
+      m['sourceId'] != source ||
+      m['channels'] != 1 ||
+      start is! int ||
+      end is! int ||
+      start < 0 ||
+      end <= start ||
+      m['committedMicros'] is! int ||
+      m['sceneId'] !=
+          artifactIdentity(['rendered-source-span-v1', source, start, end]) ||
+      dependencies is! Map ||
+      m['dependencyDigest'] != artifactIdentity(dependencies) ||
+      m['rawDependencyDigest'] != artifactIdentity(dependencies['raw'])) {
+    throw const FormatException('Invalid scene metadata identity/checksum.');
+  }
+  return m;
+}
+
+Future<Map<String, dynamic>> _readScenes(
+  Map<String, dynamic> r,
+  Future<void> Function() checkpoint,
+) async {
   final source = r['sourceId'] as String;
   final directory = Directory(
-    '${r['root']}/scenes/${artifactIdentity(source)}${r['exactStart'] == true ? '/${r['word']}' : ''}',
+    '${r['root']}/${RenderedSceneRepository._sceneIndex}/${artifactIdentity(source)}${r['exactStart'] == true ? '/${r['word']}' : ''}',
   );
   if (!directory.existsSync()) return {'scenes': <Object>[]};
-  final store = AudioArtifactStore(Directory('${r['root']}/artifacts'));
+  final store = GeneratedAudioCache(Directory('${r['root']}/artifacts'));
   final selected = <String, Map<String, dynamic>>{};
+  final brokenReceipts = <int, int>{};
   var count = 0;
   await for (final entry in directory.list(
     followLinks: false,
     recursive: r['exactStart'] != true,
   )) {
+    await checkpoint();
     if (entry is! File || !entry.path.endsWith('.json')) continue;
     if (++count > RenderedSceneRepository.maxScenes * 4) {
       throw const FormatException(
         'Scene version count exceeds bounded enumeration.',
       );
     }
-    if (entry.lengthSync() > RenderedSceneRepository.maxMetadataBytes) {
-      throw const FormatException('Oversized scene metadata.');
-    }
-    final envelope = jsonDecode(entry.readAsStringSync()) as Map;
-    final m = Map<String, dynamic>.from(envelope['metadata'] as Map);
-    if (envelope['checksum'] != artifactIdentity(m) ||
-        m['schema'] != 1 ||
-        m['sourceId'] != source ||
-        m['channels'] != 1 ||
-        m['startWordIndex'] is! int ||
-        m['endWordIndex'] is! int ||
-        (m['startWordIndex'] as int) < 0 ||
-        (m['endWordIndex'] as int) <= (m['startWordIndex'] as int) ||
-        m['sceneId'] !=
-            artifactIdentity([
-              'rendered-source-span-v1',
-              source,
-              m['startWordIndex'],
-              m['endWordIndex'],
-            ]) ||
-        m['dependencyDigest'] != artifactIdentity(m['dependencies']) ||
-        m['rawDependencyDigest'] !=
-            artifactIdentity((m['dependencies'] as Map)['raw'])) {
-      throw const FormatException('Invalid scene metadata identity/checksum.');
+    final indexedStart = int.tryParse(
+      entry.parent.uri.pathSegments.where((segment) => segment.isNotEmpty).last,
+    );
+    final parts = entry.uri.pathSegments.last.split('-');
+    final indexedMicros = parts.length < 4 ? null : int.tryParse(parts[2]);
+    Map<String, dynamic> m;
+    try {
+      m = await _readSceneMetadata(entry, source);
+      if (m['startWordIndex'] != indexedStart ||
+          m['committedMicros'] != indexedMicros) {
+        throw const FormatException('Scene metadata index changed.');
+      }
+    } on FormatException {
+      if (indexedStart == null || indexedMicros == null) rethrow;
+      brokenReceipts.update(
+        indexedStart,
+        (previous) => max(previous, indexedMicros),
+        ifAbsent: () => indexedMicros,
+      );
+      continue;
     }
     if (r.containsKey('word') &&
         ((r['word'] as int) < (m['startWordIndex'] as int) ||
@@ -532,7 +714,7 @@ Future<Map<String, dynamic>> _readScenes(Map<String, dynamic> r) async {
         (m['committedMicros'] as int) > (previous['committedMicros'] as int)) {
       selected[id] = m;
     }
-    if (selected.length > (r['limit'] as int)) {
+    if (!r.containsKey('word') && selected.length > (r['limit'] as int)) {
       throw const FormatException('Scene count exceeds requested limit.');
     }
   }
@@ -541,6 +723,18 @@ Future<Map<String, dynamic>> _readScenes(Map<String, dynamic> r) async {
       (a, b) =>
           (a['startWordIndex'] as int).compareTo(b['startWordIndex'] as int),
     );
+  // Report corruption until a newer matching receipt supersedes it. A corrupt
+  // historical version must not poison the immutable replacement on every read.
+  for (final m in ordered) {
+    final start = m['startWordIndex'] as int;
+    final broken = brokenReceipts[start];
+    if (broken != null && (m['committedMicros'] as int) > broken) {
+      brokenReceipts.remove(start);
+    }
+  }
+  if (brokenReceipts.isNotEmpty) {
+    throw const FormatException('Invalid scene metadata identity/checksum.');
+  }
   if (r.containsKey('word') && ordered.length > 1) {
     // A changed scene partition may retain older overlapping history. Select the
     // newest admitted span for point lookup; export rejects ambiguous coverage.
@@ -557,12 +751,17 @@ Future<Map<String, dynamic>> _readScenes(Map<String, dynamic> r) async {
       throw const FormatException('Overlapping stored scene coverage.');
     }
     previousEnd = m['endWordIndex'] as int;
-    final audio = store.lookup(m['audioArtifactIdentity'] as String);
+    final audio = await store.lookup(
+      m['audioArtifactIdentity'] as String,
+      checkpoint: checkpoint,
+    );
     final rawId = m['rawAudioArtifactIdentity'] as String?;
-    final raw = rawId == null ? null : store.lookup(rawId);
-    if (audio == null ||
-        (rawId != null && raw == null) ||
-        audio.frames != m['frameCount'] ||
+    final raw = rawId == null
+        ? null
+        : await store.lookup(rawId, checkpoint: checkpoint);
+    if (!_validSceneAudio(audio) ||
+        (rawId != null && !_validSceneAudio(raw)) ||
+        audio!.frames != m['frameCount'] ||
         audio.sampleRate != m['sampleRate']) {
       throw const FormatException('Missing or corrupt stored scene audio.');
     }
@@ -572,8 +771,8 @@ Future<Map<String, dynamic>> _readScenes(Map<String, dynamic> r) async {
     }
     result.add({
       'metadata': m,
-      'audioPath': audio.audioPath,
-      'rawAudioPath': raw?.audioPath,
+      'audio': _generatedSceneAudio(audio),
+      'rawAudio': raw == null ? null : _generatedSceneAudio(raw),
     });
   }
   return {'scenes': result};

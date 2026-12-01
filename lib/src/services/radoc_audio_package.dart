@@ -14,6 +14,7 @@ import '../models/radoc_audio_manifest.dart';
 import 'pcm_wav.dart';
 import 'pcm_wav_io.dart';
 import 'radoc_flac_decoder.dart';
+import 'rendered_scene_repository.dart';
 
 /// Finite limits also bound one synchronous archive-encoder step. Larger books
 /// need an explicit policy change; ZIP64 and multi-volume archives are refused.
@@ -158,6 +159,8 @@ class RadocAudioPackage {
   }
 
   /// Member files contain the existing prepared/analysis codecs or native WAVs.
+  /// Generated scene assets may supply portable WAV members directly from
+  /// their verified cache, decoded into the package worker's private stage.
   /// A v6 scene marked FLAC takes finalized canonical PCM16 WAV input for
   /// encoding and byte-for-byte verification. Raw and unmarked members retain
   /// their original codec. Callers can republish a verified materialized WAV.
@@ -167,6 +170,7 @@ class RadocAudioPackage {
     required File destination,
     required RadocAudioManifest manifest,
     required Map<String, File> members,
+    Map<String, GeneratedSceneAudio> generatedAudioMembers = const {},
     bool Function()? isCurrent,
     void Function(RadocPackageProgress)? onProgress,
   }) => _run<RadocAudioManifest>(
@@ -176,6 +180,9 @@ class RadocAudioPackage {
       'manifest': manifest,
       'members': Map<String, String>.unmodifiable(
         members.map((name, file) => MapEntry(name, file.absolute.path)),
+      ),
+      'generatedAudioMembers': Map<String, GeneratedSceneAudio>.unmodifiable(
+        generatedAudioMembers,
       ),
     },
     isCurrent,
@@ -194,6 +201,26 @@ class RadocAudioPackage {
     final path = await _run<String>(
       'materialize',
       {'book': book, 'member': member},
+      isCurrent,
+      onProgress,
+    );
+    return File(path);
+  }
+
+  /// A typed cache asset can supply a WAV-only player or boundary-policy input.
+  /// This open book owns the projection through playback drain and disposal.
+  Future<File> materializeGeneratedSceneAudio(
+    RadocAudioBook book,
+    GeneratedSceneAudio asset, {
+    bool Function()? isCurrent,
+    void Function(RadocPackageProgress)? onProgress,
+  }) async {
+    if (!_caches.contains(book._cachePath)) {
+      throw const RadocPackageException('Unowned audio book.');
+    }
+    final path = await _run<String>(
+      'generated-scene',
+      {'book': book, 'asset': asset},
       isCurrent,
       onProgress,
     );
@@ -523,6 +550,8 @@ Future<void> _packageWorker(_Work work) async {
         result = await _export(owner);
       case 'materialize':
         result = await _materialize(owner);
+      case 'generated-scene':
+        result = await _projectGeneratedScene(owner);
       default:
         throw const RadocPackageException('Unknown package operation.');
     }
@@ -544,6 +573,8 @@ Future<RadocAudioManifest> _export(_Worker owner) async {
   final destination = File(payload['path'] as String);
   final draft = payload['manifest'] as RadocAudioManifest;
   final sources = payload['members'] as Map<String, String>;
+  final generated =
+      payload['generatedAudioMembers'] as Map<String, GeneratedSceneAudio>;
   draft.validate(requireMembers: false);
   final flacScenes = {
     for (final scene in draft.scenes)
@@ -553,13 +584,20 @@ Future<RadocAudioManifest> _export(_Worker owner) async {
     throw const RadocPackageException('FLAC writing requires macOS arm64.');
   }
   final refs = draft.referencedMembers;
-  if (sources.length != refs.length ||
-      !sources.keys.toSet().containsAll(refs)) {
+  final generatedWavNames = {
+    for (final scene in draft.scenes) ...[
+      if (!scene.isFlac) scene.audioMember,
+      if (scene.rawAudioMember case final String raw) raw,
+    ],
+  };
+  if (sources.length + generated.length != refs.length ||
+      !{...sources.keys, ...generated.keys}.containsAll(refs) ||
+      !generatedWavNames.containsAll(generated.keys)) {
     throw const RadocPackageException(
       'Export files differ from manifest references.',
     );
   }
-  _bound(sources.length + 1, limits.maxMembers, 'member count');
+  _bound(refs.length + 1, limits.maxMembers, 'member count');
   final suppliedStage = payload['exportStage'] as String?;
   final stage = suppliedStage == null
       ? await destination.parent.createTemp('.radoc-stage-')
@@ -571,20 +609,17 @@ Future<RadocAudioManifest> _export(_Worker owner) async {
     var totalOutputBytes = 0;
     for (final name in refs) {
       await owner.checkpoint();
-      final source = File(sources[name]!);
-      if (source.absolute.path == destination.absolute.path ||
-          await FileSystemEntity.type(source.path, followLinks: false) !=
-              FileSystemEntityType.file) {
-        throw const RadocPackageException(
-          'Export source must be a regular input file.',
-        );
-      }
-      final size = await source.length();
+      final asset = generated[name];
+      final source = File(asset?.path ?? sources[name]!);
+      await _requireExportInput(source, destination);
+      final size = asset == null ? await source.length() : _wavSize(asset);
       _bound(size, limits.maxMemberBytes, 'member size');
       totalInputBytes += size;
       _bound(totalInputBytes, limits.maxTotalMemberBytes, 'total member size');
       final copy = File('${stage.path}/member-${members.length}');
-      var digest = await _copyAndHash(source, copy, size, owner, name);
+      var digest = asset == null
+          ? await _copyAndHash(source, copy, size, owner, name)
+          : await _stageGeneratedWav(asset, copy, owner, name);
       var outputSize = size;
       var memberFile = copy;
       if (flacScenes[name] case final scene?) {
@@ -683,6 +718,81 @@ Future<RadocAudioManifest> _export(_Worker owner) async {
     await owner.admit();
     File(outputPath).renameSync(destination.path);
     return manifest;
+  } finally {
+    await stage.delete(recursive: true);
+  }
+}
+
+Future<void> _requireExportInput(File source, File destination) async {
+  if (source.absolute.path == destination.absolute.path ||
+      await FileSystemEntity.type(source.path, followLinks: false) !=
+          FileSystemEntityType.file) {
+    throw const RadocPackageException(
+      'Export source must be a regular input file.',
+    );
+  }
+}
+
+int _wavSize(GeneratedSceneAudio asset) => 44 + asset.frameCount * 2;
+
+Future<String> _stageGeneratedWav(
+  GeneratedSceneAudio asset,
+  File target,
+  _Worker owner, [
+  String? member,
+]) async {
+  await owner.progress(
+    'decode-render-cache',
+    0,
+    asset.frameCount,
+    unit: 'frames',
+    member: member,
+  );
+  await asset.materializeWav(
+    target,
+    checkpoint: owner.checkpoint,
+    onProgress: (frames) async {
+      if (frames < asset.frameCount) {
+        await owner.progress(
+          'decode-render-cache',
+          frames,
+          asset.frameCount,
+          unit: 'frames',
+          member: member,
+        );
+      }
+    },
+  );
+  final digest = await _hashFile(target, owner);
+  if (await target.length() != _wavSize(asset) || digest != asset.wavSha256) {
+    throw const RadocPackageException('Generated WAV projection changed.');
+  }
+  await owner.progress(
+    'decode-render-cache',
+    asset.frameCount,
+    asset.frameCount,
+    unit: 'frames',
+    member: member,
+  );
+  return digest;
+}
+
+Future<String> _projectGeneratedScene(_Worker owner) async {
+  final book = owner.work.payload['book'] as RadocAudioBook;
+  final asset = owner.work.payload['asset'] as GeneratedSceneAudio;
+  _bound(_wavSize(asset), owner.work.limits.maxMemberBytes, 'scene WAV size');
+  final destination = File('${book._cachePath}/${asset.wavSha256}.scene.wav');
+  if (await destination.exists()) {
+    await owner.admit();
+    return destination.path;
+  }
+  final stage = await Directory(book._cachePath).createTemp('pending-scene-');
+  try {
+    final wav = File('${stage.path}/decoded.wav');
+    await _stageGeneratedWav(asset, wav, owner);
+    await owner.admit();
+    wav.renameSync(destination.path);
+    return destination.path;
   } finally {
     await stage.delete(recursive: true);
   }
