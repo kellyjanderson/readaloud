@@ -6,7 +6,7 @@ private struct ServiceLocation {
     let requirement: String
     let catalog: URL
     let store: URL
-    let workers: [FishBackend: FishWorkerCommand]
+    let workers: [FishModel: FishWorkerCommand]
 
     init(arguments: [String]) throws {
         if arguments == ["--bundled"] {
@@ -40,12 +40,17 @@ private struct ServiceLocation {
                     throw FishServiceFailure("installation_invalid", "The packaged native Fish worker signature is invalid.")
                 }
             }
-            workers = [.native: try Self.command(worker.path)]
+            let command = try Self.command(worker.path)
+            workers = [
+                FishModel(backend: .native, profile: .fourBit): command,
+                FishModel(backend: .native, profile: .eightBit): command,
+            ]
         } else {
             guard arguments.count.isMultiple(of: 2) else { throw Self.invalidArguments }
             var options: [String: String] = [:]
             let keys = ["--mach-service", "--client-requirement", "--catalog", "--store",
-                        "--native-worker", "--python-executable", "--python-script", "--mlx-worker-directory"]
+                        "--native-worker", "--native-bf16", "--python-executable", "--python-script",
+                        "--mlx-worker-directory"]
             for index in stride(from: 0, to: arguments.count, by: 2) {
                 let key = arguments[index]
                 guard keys.contains(key), options[key] == nil else { throw Self.invalidArguments }
@@ -63,14 +68,25 @@ private struct ServiceLocation {
             self.requirement = requirement
             self.catalog = Self.directory(catalog)
             self.store = Self.directory(store)
-            var workers: [FishBackend: FishWorkerCommand] = [:]
+            var workers: [FishModel: FishWorkerCommand] = [:]
+            guard options["--native-bf16"] == nil ||
+                    options["--native-bf16"] == "yes" && options["--native-worker"] != nil else {
+                throw Self.invalidArguments
+            }
             if let native = options["--native-worker"] {
-                workers[.native] = try Self.command(native)
+                let command = try Self.command(native)
+                workers[FishModel(backend: .native, profile: .fourBit)] = command
+                workers[FishModel(backend: .native, profile: .eightBit)] = command
+                if options["--native-bf16"] == "yes" {
+                    workers[FishModel(backend: .native, profile: .bf16)] = command
+                }
             }
             if let python = options["--python-executable"], let script = options["--python-script"],
                let directory = options["--mlx-worker-directory"], script.hasPrefix("/"), directory.hasPrefix("/") {
                 guard FileManager.default.isReadableFile(atPath: script) else { throw Self.invalidArguments }
-                workers[.python] = try Self.command(python, arguments: ["-I", script, directory])
+                let command = try Self.command(python, arguments: ["-I", script, directory])
+                workers[FishModel(backend: .python, profile: .fourBit)] = command
+                workers[FishModel(backend: .python, profile: .eightBit)] = command
             }
             guard !workers.isEmpty else { throw Self.invalidArguments }
             self.workers = workers
@@ -137,16 +153,21 @@ private struct ServiceLocation {
             defer { try? FileManager.default.removeItem(at: scratch) }
             let catalog = try Data(contentsOf: location.catalog.appendingPathComponent("fish_drama_models.json"))
             let checksums = try Data(contentsOf: location.catalog.appendingPathComponent("fish_drama_model_checksums.json"))
-            let manifest = try FishStoreManifest(modelID: FishModel.id, models: catalog, checksums: checksums)
-            guard manifest.revision == FishModel.revision else {
-                throw FishServiceFailure("installation_invalid", "Fish service and packaged checkpoint catalog revisions differ.")
+            var manifests: [FishProfile: FishStoreManifest] = [:]
+            for profile in Set(location.workers.keys.map(\.profile)) {
+                let manifest = try FishStoreManifest(modelID: profile.rawValue, models: catalog, checksums: checksums)
+                guard manifest.repo == profile.repository, manifest.revision == profile.revision else {
+                    throw FishServiceFailure("installation_invalid", "Fish service and packaged checkpoint catalog identities differ.")
+                }
+                manifests[profile] = manifest
             }
             let owner = FishService(configuration: FishServiceConfiguration(
                 workers: location.workers, scratch: scratch,
-                // N01 observed <27 GB for the loaded process set. Keep a
-                // distinct cold reserve and count reader footprints separately.
-                coldBytes: 33_000_000_000, reservePerLease: 32_000_000,
-                measure: FishMemorySample.measure(roots:), resolveModel: { _, cancellation, report in
+                reservePerLease: 32_000_000,
+                measure: FishMemorySample.measure(roots:), resolveModel: { [manifests] model, cancellation, report in
+                    guard let manifest = manifests[model.profile] else {
+                        throw FishServiceFailure("installation_invalid", "The requested Fish checkpoint catalog is missing.")
+                    }
                     let storeCancellation = FishStoreCancellation()
                     cancellation.install { storeCancellation.cancel() }
                     return try FishStore.openVerified(manifest: manifest, store: location.store, receipts: receipts,

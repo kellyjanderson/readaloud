@@ -19,9 +19,10 @@ private final class Client {
 
     func close() { xpc.invalidate() }
 
-    func open(version: Int = 1) throws -> [String: Any] {
-        let reply = try call("open", ["protocolVersion": version, "backend": "native",
-            "modelId": FishModel.id, "checkpoint": FishModel.revision])
+    func open(version: Int = 1, backend: String = "native", profile: FishProfile = .fourBit,
+              checkpoint: String? = nil) throws -> [String: Any] {
+        let reply = try call("open", ["protocolVersion": version, "backend": backend,
+            "modelId": profile.rawValue, "checkpoint": checkpoint ?? profile.revision])
         if reply["sessionId"] != nil {
             lease = reply.filter { ["sessionId", "generation", "modelIdentity"].contains($0.key) }
         }
@@ -64,14 +65,15 @@ private final class Client {
         let scratch = URL(fileURLWithPath: CommandLine.arguments[2], isDirectory: true)
         let pressure = NSLock()
         var refused = false
+        let workerCommand = FishWorkerCommand(executable: workerURL, arguments: [])
         let owner = FishService(configuration: .init(
-            workers: [.native: FishWorkerCommand(executable: workerURL, arguments: [])],
-            scratch: scratch, coldBytes: 1024, reservePerLease: 1024,
+            workers: [FishModel(backend: .native, profile: .fourBit): workerCommand],
+            scratch: scratch, reservePerLease: 1024,
             idleSeconds: 0.2, loadSeconds: 3, renderSeconds: 8, measure: { roots in
                 let actual = try FishMemorySample.measure(roots: roots)
-                if !pressure.withLock({ refused }) { return actual }
-                return FishMemorySample(footprint: actual.footprint, available: actual.available,
-                    physical: actual.physical, pressure: 2, processFootprints: actual.processFootprints,
+                return FishMemorySample(footprint: actual.footprint, available: 100_000_000_000,
+                    physical: 128_000_000_000, pressure: pressure.withLock { refused ? 2 : 1 },
+                    processFootprints: actual.processFootprints,
                     sampledAt: actual.sampledAt)
             }, resolveModel: { _, _, report in
                 report(["stage": "modelVerification", "completedUnits": 1, "totalUnits": 2])
@@ -146,7 +148,137 @@ private final class Client {
             where: { $0["exited"] as? Bool == true }
         check(try FileManager.default.contentsOfDirectory(atPath: scratch.path).isEmpty,
               "worker and reference artifacts clean up")
+        try exerciseProfiles(workerURL: workerURL, scratch: scratch)
         print("Fish service owner: coalescing, admission, credit, fair progress, cancellation, crash/reconnect and cleanup passed.")
+    }
+
+    private static func exerciseProfiles(workerURL: URL, scratch: URL) throws {
+        let log = scratch.deletingLastPathComponent().appendingPathComponent("profiles.log")
+        let fixture = FishWorkerCommand(executable: workerURL, arguments: [log.path])
+        let lock = NSLock()
+        var available: UInt64 = 128_000_000_000
+        var resolved: [FishProfile] = []
+        let owner = FishService(configuration: .init(
+            workers: [FishModel(backend: .native, profile: .fourBit): fixture,
+                      FishModel(backend: .native, profile: .eightBit): fixture],
+            scratch: scratch, reservePerLease: 32_000_000, idleSeconds: 0.1,
+            contentionSeconds: 3, loadSeconds: 3, renderSeconds: 8, measure: { roots in
+                let actual = try FishMemorySample.measure(roots: roots)
+                return FishMemorySample(footprint: actual.footprint, available: lock.withLock { available },
+                    physical: 128_000_000_000, pressure: 1, processFootprints: actual.processFootprints,
+                    sampledAt: actual.sampledAt)
+            }, resolveModel: { requested, _, _ in
+                lock.withLock { resolved.append(requested.profile) }
+                return scratch.appendingPathComponent(requested.profile.rawValue, isDirectory: true)
+            }))
+        let listener = NSXPCListener.anonymous()
+        listener.delegate = owner
+        listener.resume()
+        defer { listener.invalidate() }
+        let a = Client(listener.endpoint)
+        let b = Client(listener.endpoint)
+        let c = Client(listener.endpoint)
+        let d = Client(listener.endpoint)
+        defer { a.close(); b.close(); c.close(); d.close() }
+
+        check(try a.open(profile: .eightBit, checkpoint: FishProfile.fourBit.revision)["errorCode"] as? String ==
+              "unsupported_model", "reject a mismatched profile and revision")
+        check(try a.open(backend: "python", profile: .eightBit)["errorCode"] as? String ==
+              "unsupported_backend", "reject an unavailable exact backend/profile pair")
+        check(try a.open(profile: .bf16)["errorCode"] as? String == "unsupported_backend", "bf16 is explicit")
+        let cold = try a.open(profile: .eightBit, checkpoint: FishProfile.eightBit.checkpoint)
+        let coldJoin = try b.open(profile: .eightBit)
+        check(cold["generation"] as? String == coldJoin["generation"] as? String &&
+              coldJoin["sessionId"] as? String != cold["sessionId"] as? String,
+              "concurrent 8-bit opens share a generation and have distinct leases")
+        let initial = try ready(a)
+        let oldWorker = initial["workerPID"] as! Int
+        check(try ready(b)["workerPID"] as? Int == oldWorker, "coalesced 8-bit load starts one worker")
+        _ = try b.call("close")
+        lock.withLock { available = 12_000_000_000 }
+        let joined = try b.open(profile: .eightBit)
+        check(joined["status"] as? String == "ready" && joined["workerPID"] as? Int == oldWorker &&
+              joined["loadCount"] as? Int == 1, "warm 8-bit join needs only incremental headroom")
+        check(try a.open(profile: .fourBit)["errorCode"] as? String == "lease_active",
+              "a same-connection switch cannot discard the old lease")
+
+        lock.withLock { available = 6_401_000_000 }
+        check(try c.open(profile: .fourBit)["errorCode"] as? String == "memory_refused",
+              "reject a waiter at low headroom without evicting another reader")
+        _ = try b.submit("blue", id: "stillReady")
+        try drain(b, id: "stillReady", marker: Character("b").asciiValue!)
+        check(try b.status()["workerPID"] as? Int == oldWorker, "old worker survived the admission refusal")
+
+        lock.withLock { available = 128_000_000_000 }
+        let contended = try c.open(profile: .fourBit)
+        check(contended["status"] as? String == "waiting" && contended["stage"] as? String == "modelContention" &&
+              contended["workerPID"] == nil, "show truthful waiting without the resident worker identity")
+        check(try c.submit("early", id: "blocked")["errorCode"] as? String == "model_waiting",
+              "a waiter cannot render through the resident profile")
+        check(try c.call("close")["status"] as? String == "closed", "waiting lease is cancellable")
+        check(try c.status()["errorCode"] as? String == "stale_session", "cancelled wait cannot be promoted")
+        let fourBit = try c.open(profile: .fourBit)
+        let backToEight = try d.open(profile: .eightBit)
+        check(backToEight["stage"] as? String == "modelContention", "new warm join respects earlier FIFO waiter")
+
+        _ = try a.submit("amber", id: "a")
+        _ = try b.submit("blue", id: "b")
+        try drain(a, id: "a", marker: Character("a").asciiValue!)
+        _ = try a.call("close")
+        check(try c.status()["stage"] as? String == "modelContention", "first reader's close keeps other active")
+        try drain(b, id: "b", marker: Character("b").asciiValue!)
+        _ = try b.call("close")
+        let switched = try ready(c)
+        check(switched["generation"] as? String == fourBit["generation"] as? String &&
+              switched["sessionId"] as? String == fourBit["sessionId"] as? String,
+              "promotion keeps the acknowledged pending lease")
+        check(switched["loadCount"] as? Int == 2 && exited(oldWorker), "old 8-bit worker exited before 4-bit started")
+        check(try d.status()["stage"] as? String == "modelContention", "later 8-bit waits for 4-bit")
+        _ = try c.submit("cyan", id: "c")
+        try drain(c, id: "c", marker: Character("c").asciiValue!)
+        _ = try c.call("close")
+        let returned = try ready(d)
+        check(returned["generation"] as? String == backToEight["generation"] as? String &&
+              returned["loadCount"] as? Int == 3 && exited(switched["workerPID"] as! Int),
+              "switch back starts one 8-bit worker after 4-bit unload")
+
+        lock.withLock { available = 30_000_000_000 }
+        _ = try c.open(profile: .fourBit)
+        let refusedLease = c.lease
+        check(try c.status()["stage"] as? String == "modelContention", "cold admission waits for previous worker")
+        _ = try d.call("close")
+        _ = try wait { try c.status() } where: { $0["errorCode"] as? String == "memory_refused" }
+        check(lock.withLock { resolved == [.eightBit, .fourBit, .eightBit] },
+              "refusal happens before a fourth resolver or worker starts")
+        lock.withLock { available = 128_000_000_000 }
+        _ = try c.open(profile: .fourBit)
+        let recovered = try ready(c)
+        let oldReply = try c.call("status", refusedLease)
+        check(recovered["loadCount"] as? Int == 4 && oldReply["errorCode"] as? String == "stale_session",
+              "recovery loads once and fences old failures")
+        _ = try d.open(profile: .eightBit)
+        _ = try wait { try d.status() } where: { $0["errorCode"] as? String == "contention_timeout" }
+        check(try c.status()["workerPID"] as? Int == recovered["workerPID"] as? Int,
+              "contention timeout preserves the resident owner")
+        _ = try c.call("close")
+        _ = try wait { ["exited": exited(recovered["workerPID"] as! Int)] } where: { $0["exited"] as? Bool == true }
+
+        let events = try String(contentsOf: log, encoding: .utf8).split(separator: "\n").map {
+            $0.split(separator: " ").prefix(2).joined(separator: " ")
+        }
+        let expected = [FishProfile.eightBit, .fourBit, .eightBit, .fourBit].flatMap {
+            ["load \($0.rawValue)", "unload \($0.rawValue)"]
+        }
+        check(events == expected, "each exact worker load has one ordered unload")
+        print("Fish profile fixtures: exact pins, 8-bit warm join, FIFO switching, wait cancellation, refusal, timeout and recovery passed.")
+    }
+
+    private static func ready(_ client: Client) throws -> [String: Any] {
+        try wait { try client.status() } where: { $0["status"] as? String == "ready" }
+    }
+
+    private static func exited(_ pid: Int) -> Bool {
+        kill(pid_t(pid), 0) == -1 && errno == ESRCH
     }
 
     static func wait(_ sample: () throws -> [String: Any], where ready: ([String: Any]) -> Bool) throws -> [String: Any] {

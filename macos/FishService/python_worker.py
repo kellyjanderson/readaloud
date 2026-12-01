@@ -10,8 +10,10 @@ import threading
 import wave
 
 
-MODEL = "fish_drama3_4bit"
-PIN = "2b0c8028998533972e77359cce56b8bf1c5d6d4a"
+PINS = {
+    "fish_drama3_4bit": ("mlx-community/fish-audio-drama-3-4bit", "2b0c8028998533972e77359cce56b8bf1c5d6d4a"),
+    "fish_drama3_8bit": ("mlx-community/fish-audio-drama-3-8bit", "fedc7cc92bab5a180709cbaae6208d10b390bb97"),
+}
 PROTOCOL_OUT = sys.stdout
 
 
@@ -25,7 +27,7 @@ def watch_owner(owner):
     os._exit(1)
 
 
-def synthesize(worker, request):
+def synthesize(worker, model_id, request):
     reference = Path(request["referenceAudioPath"])
     # The service supplied a unique 0700 directory and removes it after drain.
     output = reference.with_name("render.wav")
@@ -56,7 +58,7 @@ def synthesize(worker, request):
     worker._reply = stream
     try:
         worker._synthesize({
-            "modelId": MODEL, "voice": request["voiceId"],
+            "modelId": model_id, "voice": request["voiceId"],
             "text": request["text"], "referenceAudioPath": str(reference),
             "referenceText": request["referenceText"], "outputPath": str(output),
             "enableAudioPackets": True, "sessionId": token, "generationId": token,
@@ -76,22 +78,29 @@ def main():
     with contextlib.redirect_stdout(sys.stderr):
         import mlx_tts_worker as worker
 
+        model_id = None
         try:
             for line in sys.stdin:
                 try:
                     request = json.loads(line)
                     match request["op"]:
                         case "load":
-                            if request["modelId"] != MODEL or request["checkpoint"] != PIN:
+                            requested = request["modelId"]
+                            if model_id is not None or requested not in PINS:
+                                raise ValueError("Unsupported Python comparator model.")
+                            repo, pin = PINS[requested]
+                            if request["checkpoint"] not in (pin, f"{repo}@{pin}"):
                                 raise ValueError("Unsupported Python comparator checkpoint.")
                             # The service already verified the exact local revision.
                             # Supplying an explicit directory takes the worker's local-only path.
-                            worker._load(MODEL, request["modelDirectory"], str(Path.cwd()),
+                            worker._load(requested, request["modelDirectory"], str(Path.cwd()),
                                          runtime_memory_limit_bytes=request["memoryLimitBytes"])
+                            model_id = requested
                         case "synthesize":
-                            synthesize(worker, request)
+                            if model_id is None:
+                                raise ValueError("The Python comparator has no loaded model.")
+                            synthesize(worker, model_id, request)
                         case "shutdown":
-                            worker._unload()
                             emit(ok=True)
                             return 0
                         case _:

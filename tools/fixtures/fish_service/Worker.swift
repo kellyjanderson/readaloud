@@ -7,6 +7,14 @@ import Foundation
         let lock = NSLock()
         var token: String?
         var cancelled = false
+        var resident: String?
+
+        func record(_ event: String, _ model: String) throws {
+            guard CommandLine.arguments.count == 2 else { return }
+            let descriptor = open(CommandLine.arguments[1], O_WRONLY | O_CREAT | O_APPEND, S_IRUSR | S_IWUSR)
+            let file = FileHandle(fileDescriptor: descriptor, closeOnDealloc: true)
+            try file.write(contentsOf: Data("\(event) \(model) \(getpid())\n".utf8))
+        }
 
         nonisolated func emit(_ frame: [String: Any]) throws {
             var data = try JSONSerialization.data(withJSONObject: frame)
@@ -18,6 +26,17 @@ import Foundation
             let command = (try JSONSerialization.jsonObject(with: Data(line.utf8))) as! [String: Any]
             switch command["op"] as? String {
             case "load":
+                let model = command["modelId"] as! String
+                let pins = [
+                    "fish_drama3_4bit": "mlx-community/fish-audio-drama-3-4bit@2b0c8028998533972e77359cce56b8bf1c5d6d4a",
+                    "fish_drama3_8bit": "mlx-community/fish-audio-drama-3-8bit@fedc7cc92bab5a180709cbaae6208d10b390bb97",
+                ]
+                guard resident == nil, let pin = pins[model], command["checkpoint"] as? String == pin else {
+                    try emit(["ok": false, "message": "Wrong fixture identity."])
+                    continue
+                }
+                resident = model
+                try record("load", model)
                 Thread.sleep(forTimeInterval: 0.15)
                 try emit(["ok": true])
             case "synthesize":
@@ -45,6 +64,7 @@ import Foundation
                     if token == command["renderToken"] as? String { cancelled = true }
                 }
             case "shutdown":
+                if let resident { try record("unload", resident) }
                 try emit(["ok": true])
                 return
             default:
