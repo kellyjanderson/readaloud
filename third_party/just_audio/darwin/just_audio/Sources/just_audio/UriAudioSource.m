@@ -21,6 +21,7 @@
     _loadControl = loadControl;
     _headers = headers != (id)[NSNull null] ? [headers mutableCopy] : nil;
     _options = options;
+    _readAloudPcmDuration = kCMTimeInvalid;
     _playerItem = [self createPlayerItem:uri];
     _playerItem2 = nil;
     return self;
@@ -28,6 +29,12 @@
 
 - (NSString *)uri {
     return _uri;
+}
+
+- (void)setReadAloudPcmDuration:(CMTime)duration {
+    _readAloudPcmDuration = duration;
+    _playerItem.forwardPlaybackEndTime = duration;
+    if (_playerItem2) _playerItem2.forwardPlaybackEndTime = duration;
 }
 
 - (IndexedPlayerItem *)createPlayerItem:(NSString *)uri {
@@ -149,7 +156,11 @@
 }
 
 - (void)seek:(CMTime)position completionHandler:(void (^)(BOOL))completionHandler {
-    if (!completionHandler || (_playerItem.status == AVPlayerItemStatusReadyToPlay)) {
+    BOOL packet = CMTIME_IS_NUMERIC(_readAloudPcmDuration);
+    if (packet && CMTIME_IS_NUMERIC(position)) {
+        position = CMTimeConvertScale(position, _readAloudPcmDuration.timescale, kCMTimeRoundingMethod_RoundHalfAwayFromZero);
+    }
+    if (packet || !completionHandler || (_playerItem.status == AVPlayerItemStatusReadyToPlay)) {
         NSValue *seekableRange = _playerItem.seekableTimeRanges.lastObject;
         if (seekableRange) {
             CMTimeRange range = [seekableRange CMTimeRangeValue];
@@ -170,6 +181,9 @@
 - (void)preparePlayerItem2 {
     if (!_playerItem2) {
         _playerItem2 = [self createPlayerItem:_uri];
+        if (CMTIME_IS_NUMERIC(_readAloudPcmDuration)) {
+            _playerItem2.forwardPlaybackEndTime = _readAloudPcmDuration;
+        }
         _playerItem2.audioSource = _playerItem.audioSource;
     }
 }
