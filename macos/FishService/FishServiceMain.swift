@@ -21,8 +21,9 @@ private struct ServiceLocation {
             let contents = executable.deletingLastPathComponent().deletingLastPathComponent()
             guard let app = Bundle(url: contents.deletingLastPathComponent()),
                   let name = app.object(forInfoDictionaryKey: "ReadAloudFishServiceMachName") as? String,
-                  let client = Self.clientIdentifier(app),
-                  app.bundleIdentifier == client,
+                  let client = app.bundleIdentifier,
+                  FishServiceSigning.bundledName(for: client) == name,
+                  app.object(forInfoDictionaryKey: "ReadAloudFishServiceAgentPlist") as? String == name + ".plist",
                   let requirement = Self.clientRequirement(app: app, identifier: client) else {
                 throw FishServiceFailure("installation_invalid", "The signed Fish registration configuration is incomplete.")
             }
@@ -186,12 +187,6 @@ private struct ServiceLocation {
             return FishServiceSigning.requirement(identifier: identifier, team: team)
         }
         return FishServiceSigning.adHocRequirement(at: app.bundleURL, verifyNestedCode: true)
-    }
-
-    private static func clientIdentifier(_ app: Bundle) -> String? {
-        let identifier = app.object(forInfoDictionaryKey: "ReadAloudFishServiceClientIdentifier") as? String
-            ?? "com.kellyjanderson.readAloud"
-        return FishServiceSigning.validIdentifier(identifier) ? identifier : nil
     }
 
     private static func directory(_ path: String) -> URL {

@@ -47,6 +47,13 @@ enum FishServiceWire {
 }
 
 enum FishServiceSigning {
+    static let machLookupEntitlement = "com.apple.security.temporary-exception.mach-lookup.global-name"
+
+    static func bundledName(for client: String) -> String? {
+        let name = client + ".fish"
+        return validIdentifier(name) ? name : nil
+    }
+
     static func validIdentifier(_ value: String) -> Bool {
         (1...128).contains(value.utf8.count) && !value.split(separator: ".", omittingEmptySubsequences: false).contains(where: \.isEmpty) &&
             value.utf8.allSatisfy { (48...57).contains($0) || (65...90).contains($0) ||

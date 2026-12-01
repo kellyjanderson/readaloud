@@ -1,5 +1,6 @@
 import FlutterMacOS
 import Foundation
+import Security
 import ServiceManagement
 
 /// Owns the reader's one Fish connection and all Flutter callbacks on the main
@@ -135,16 +136,22 @@ final class FishServiceBridge {
     private static func configuration() throws -> (name: String, requirement: String) {
         let bundle = Bundle.main
         guard let name = bundle.object(forInfoDictionaryKey: "ReadAloudFishServiceMachName") as? String,
-              FishServiceSigning.validIdentifier(name) else {
+              FishServiceSigning.validIdentifier(name),
+              let task = SecTaskCreateFromSelf(nil),
+              SecTaskCopyValueForEntitlement(task, FishServiceSigning.machLookupEntitlement as CFString, nil)
+                as? [String] == [name] else {
             throw FishServiceFailure("service_unavailable", "This reader has no registered shared Fish runtime.")
         }
+        let plist = bundle.object(forInfoDictionaryKey: "ReadAloudFishServiceAgentPlist") as? String
+        let pinned = bundle.object(forInfoDictionaryKey: "ReadAloudFishServiceRequirement") as? String
         let requirement: String
-        if let pinned = bundle.object(forInfoDictionaryKey: "ReadAloudFishServiceRequirement") as? String, !pinned.isEmpty {
+        if plist == nil, name.hasPrefix("com.kellyjanderson.readAloud.fish.qa"), let pinned, !pinned.isEmpty {
             requirement = pinned
-        } else if let team = FishServiceSigning.currentTeam(),
+        } else if plist != nil, pinned == nil, let team = FishServiceSigning.currentTeam(),
                   let derived = FishServiceSigning.requirement(identifier: "com.kellyjanderson.readAloud.FishService", team: team) {
             requirement = derived
-        } else if FishServiceSigning.adHocRequirement(at: bundle.bundleURL, verifyNestedCode: true) != nil,
+        } else if plist != nil, pinned == nil,
+                  FishServiceSigning.adHocRequirement(at: bundle.bundleURL, verifyNestedCode: true) != nil,
                   let executable = bundle.executableURL,
                   let pinned = FishServiceSigning.adHocRequirement(at: executable.deletingLastPathComponent()
                     .deletingLastPathComponent().appendingPathComponent("Helpers/FishService")) {
@@ -152,8 +159,17 @@ final class FishServiceBridge {
         } else {
             throw FishServiceFailure("service_unavailable", "This reader cannot verify the shared Fish service signature.")
         }
-        if let plist = bundle.object(forInfoDictionaryKey: "ReadAloudFishServiceAgentPlist") as? String {
-            guard plist == name + ".plist" else {
+        if let plist {
+            let descriptor = bundle.bundleURL.appendingPathComponent("Contents/Library/LaunchAgents/" + plist)
+            guard let client = bundle.bundleIdentifier,
+                  FishServiceSigning.bundledName(for: client) == name,
+                  plist == name + ".plist",
+                  let data = try? Data(contentsOf: descriptor),
+                  let settings = (try? PropertyListSerialization.propertyList(from: data, format: nil)) as? [String: Any],
+                  settings["Label"] as? String == name,
+                  settings["BundleProgram"] as? String == "Contents/Helpers/FishService",
+                  settings["ProgramArguments"] as? [String] == ["FishService", "--bundled"],
+                  settings["MachServices"] as? [String: Bool] == [name: true] else {
                 throw FishServiceFailure("service_unavailable", "The Fish registration does not match this reader's service.")
             }
             let service = SMAppService.agent(plistName: plist)

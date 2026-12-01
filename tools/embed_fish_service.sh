@@ -29,7 +29,17 @@ for bundle in "$products"/*.bundle; do
 done
 cp "$root/assets/fish_drama_models.json" "$root/assets/fish_drama_model_checksums.json" \
    "$root/assets/mlx_tts_worker.py" "$service/python_worker.py" "$resources/"
-cp "$root/macos/FishAgent/com.kellyjanderson.readAloud.fish.plist" "$agents/"
+service_name="${PRODUCT_BUNDLE_IDENTIFIER:?}.fish"
+[[ "$service_name" =~ ^[A-Za-z0-9-]+(\.[A-Za-z0-9-]+)+$ && ${#service_name} -le 128 ]]
+agent="$agents/$service_name.plist"
+for prior in "$agents"/com.kellyjanderson.readAloud*.fish.plist; do
+  [[ "$prior" == "$agent" ]] || rm -f "$prior"
+done
+cp "$root/macos/FishAgent/com.kellyjanderson.readAloud.fish.plist" "$agent"
+if [[ "$service_name" != com.kellyjanderson.readAloud.fish ]]; then
+  plutil -replace Label -string "$service_name" "$agent"
+  plutil -replace MachServices -json "{\"$service_name\":true}" "$agent"
+fi
 identity="${EXPANDED_CODE_SIGN_IDENTITY:--}"
 # Keep each worker's Metal library in its signed bundle for unambiguous
 # executable-relative lookup.

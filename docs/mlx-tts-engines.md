@@ -38,6 +38,16 @@ On Apple Silicon with macOS 15 or later, selecting Fish 4-bit or 8-bit loads a l
 
 The normal store is the primary reader's persistent Fish hub. Each independently sandboxed reader needs access to the same configured hub. Use **Choose shared model folder** to grant that exact folder or the parent of a configured **Read Aloud Fish Models** folder and relaunch. **Import installed snapshot** grants read access to a source. Import verifies the selected revision and preserves the source. If the service reports a store mismatch, select the hub named in the error. Offline reference playback also needs the selected voice to be available locally. The synthetic reference library ships with the app.
 
+### Updating and removing the shared service
+
+Finish playback and quit each reader using the shared service before replacing the app. Keep the production bundle identifier and install the updated app at the existing location. Relaunch and retry the selected model. A matching local checkpoint is eligible for reuse from Application Support or the selected shared folder. The updated executable and model files have independent identities.
+
+If the upgraded reader reports a service signature or registration error, leave the readers closed and check the Read Aloud background item in **System Settings > General > Login Items & Extensions**. Disable the old item, then re-enable the current item and retry. A changed helper may require registration again. Keep the original app and its cached files until the new installation can reconnect. Disabling the service while a reader holds a lease interrupts that reader's speech. [Apple Service Management registration and removal](https://developer.apple.com/documentation/servicemanagement/updating-your-app-package-installer-to-use-the-new-service-management-api)
+
+An older reader may still use its private Python worker. It can finish independently of the shared worker. Its memory use reduces macOS headroom available for new model admissions. It does not share the new worker's loaded weights. After it quits, the updated reader can retry a refused admission. Keep the speech runtime for ordinary bf16, Qwen, Voxtral and MOSS configurations. The optional ModernBookNLP runtime has its own installation and remains available independently.
+
+For removal, quit all readers, disable Read Aloud's background item and remove the app bundle. To retain offline models for a reinstall, keep the Fish hub under the app's Application Support directory or the separate shared folder. To reclaim checkpoint space, explicitly remove only that hub after confirming that no reader or other install uses it. Keep saved `.radoc` files and their audio assets for model-free replay.
+
 The build uses Soniqo speech-swift v0.0.30 at commit 8effd8f, a locked SwiftPM graph and Metal kernels built for that graph. An Apple Silicon Mac with the Xcode Metal toolchain can prebuild the worker with `tools/build_fish_native_worker.sh`. For an offline Xcode build, set `READALOUD_FISH_NATIVE_PRODUCTS` to the resulting `.readaloud-tools/fish-worker/worker/.build/release` directory. It contains the executable, Metal library, resource bundles and license files. Building this code requires no checkpoint transfer.
 
 ### Optional single-turn adapters
@@ -202,9 +212,10 @@ is present, an explicit saved preference is used. With no explicit choice, the\n
 ### Local macOS release packaging
 
 Install the arm64 MLX runtime with `sh tools/install_mlx_tts_runtime.sh` before
-building an MLX-capable candidate. The embed phase can succeed with a warning
-when that optional runtime is absent: the resulting build is Kokoro-only.
-A Flutter/Xcode build success therefore cannot establish Drama capability.
+building a candidate with the ordinary Python-backed speech profiles. The embed
+phase can succeed with a warning when the Python runtime is absent. Bundled
+Fish 4-bit and 8-bit still require a verified checkpoint and shared service
+registration on supported Apple Silicon.
 For the full candidate, also follow the independent
 [ModernBookNLP packaging prerequisites](modernbooknlp-provider.md), including its
 qualified OpenMP artifact. Model weights remain in persistent app storage across
@@ -212,7 +223,8 @@ rebuilds and are not included by either runtime embed step.
 
 Verify the candidate's `Resources/python-runtimes/` contains the declared schema-2
 manifests, Python/data ZIPs and signed native roots (`mlx`, and `modernbooknlp`
-when declared). Record their exact identities with the source commit and
+when declared). The isolated candidate also seals its own exact Mach lookup
+entitlement and LaunchAgent descriptor. Record those identities with the source commit and
 model/runtime provenance. Validate clean-profile bootstrap, packaged runtime
 installation and model reuse in the actual candidate before distribution;
 these final onboarding/package checks remain open under
@@ -229,8 +241,8 @@ sh tools/build_macos_release.sh
 ```
 
 Run this bundle check before handing a candidate to a user. It rejects unsigned
-or invalid bundles and missing sandbox, selected-file read access or network
-client entitlements. Also exercise File > Open in the running release.
+or invalid bundles, missing sandbox entitlements and a mismatched bundled Fish
+service name, descriptor, worker or Metal library. Exercise File > Open in the running release.
 The wrapper reseals the outer bundle after Flutter and Python embedding so
 incremental builds cannot retain a stale resource signature. It preserves the
 embedded interpreter's sandbox-inheritance signature. The wrapper also accepts
