@@ -1,0 +1,330 @@
+{
+  "scope": "Unreleased feature-line evidence for Read Aloud #190 on Apple M5 Max, macOS 27.0.1. The packages were signed ad hoc.",
+  "sourceCommit": "947209f316c5ab81332baea00639776abb9f52b3",
+  "baseCommit": "c920c26ab558a4a7837be07d6802faf5b38e5b14",
+  "ordinaryPackage": {
+    "tree_sha256": "d5ae93bb050f940f1b0e2f9f82246e65c522b613f638b27076a443b227035d65",
+    "speech": {
+      "client": "com.kellyjanderson.readAloud",
+      "mach_service": "com.kellyjanderson.readAloud.fish",
+      "plist": "com.kellyjanderson.readAloud.fish.plist",
+      "program": "Contents/Helpers/FishService",
+      "service": {
+        "path": "Contents/Helpers/FishService",
+        "size": 687504,
+        "sha256": "90f6990f459f900bb11dffe2ed27091eb583ca660ab46696423d9905c63e4a0e",
+        "architecture": "arm64",
+        "signing_identifier": "com.kellyjanderson.readAloud.FishService"
+      },
+      "workers": {
+        "FishNative": {
+          "path": "Contents/Helpers/FishNativeWorker",
+          "size": 36080608,
+          "sha256": "adf59ff70ac8837cafe40ad356aaf321ee72990986cce04fd75d8f12d80f423f",
+          "architecture": "arm64",
+          "signing_identifier": "com.kellyjanderson.readAloud.FishNativeWorker",
+          "metal": {
+            "path": "Contents/Resources/fish-service/mlx.metallib",
+            "size": 107844874,
+            "sha256": "fe0f5675a68ff38831e6cbc5f2f45842f9422f9a4280a07556024203a92d336d"
+          }
+        }
+      }
+    },
+    "python": {
+      "mlx": {
+        "signed_tree_digest": "1aa333dd9c99219e488d160e46efc42ee7fa20c74983c0982bed2e79f1abf7c3",
+        "python": "Python 3.12.13",
+        "archive": {
+          "size": 59725572,
+          "sha256": "b723950c27e86200604afadc55b51e32a0ebad255882c6c51e5850f381965825"
+        }
+      },
+      "modernbooknlp": {
+        "signed_tree_digest": "a5b4ec252392ac48627f88a2735912843e0d2f1c9c66b75e58f40fc2ebba097d",
+        "python": "Python 3.11.15",
+        "archive": {
+          "size": 97536355,
+          "sha256": "97168a88b2bb40bf00a131214dff58b743a06aa3f98173779b77c42990c79b1a"
+        }
+      }
+    }
+  },
+  "isolatedStandardAppCandidate": {
+    "tree_sha256": "6b33879466c78709256f92cb29a5a866af9aadb8bc4976b96ca6890ddc3c3f60",
+    "bundle_identifier": "com.kellyjanderson.readAloud.qa.667e0afa924b47bf98173b0579c9307f",
+    "minimum_system_version": "14.0",
+    "architectures": {
+      "Contents/MacOS/read_aloud": [
+        "arm64"
+      ],
+      "Contents/Frameworks/App.framework/App": [
+        "arm64"
+      ],
+      "Contents/Frameworks/FlutterMacOS.framework/FlutterMacOS": [
+        "arm64"
+      ]
+    },
+    "bundled_fish_service": {
+      "client": "com.kellyjanderson.readAloud.qa.667e0afa924b47bf98173b0579c9307f",
+      "mach_service": "com.kellyjanderson.readAloud.qa.667e0afa924b47bf98173b0579c9307f.fish",
+      "plist": "com.kellyjanderson.readAloud.qa.667e0afa924b47bf98173b0579c9307f.fish.plist",
+      "program": "Contents/Helpers/FishService",
+      "service": {
+        "path": "Contents/Helpers/FishService",
+        "size": 687504,
+        "sha256": "90f6990f459f900bb11dffe2ed27091eb583ca660ab46696423d9905c63e4a0e",
+        "architecture": "arm64",
+        "signing_identifier": "com.kellyjanderson.readAloud.FishService"
+      },
+      "workers": {
+        "FishNative": {
+          "path": "Contents/Helpers/FishNativeWorker",
+          "size": 36080608,
+          "sha256": "adf59ff70ac8837cafe40ad356aaf321ee72990986cce04fd75d8f12d80f423f",
+          "architecture": "arm64",
+          "signing_identifier": "com.kellyjanderson.readAloud.FishNativeWorker",
+          "metal": {
+            "path": "Contents/Resources/fish-service/mlx.metallib",
+            "size": 107844874,
+            "sha256": "fe0f5675a68ff38831e6cbc5f2f45842f9422f9a4280a07556024203a92d336d"
+          }
+        }
+      }
+    },
+    "packaged_python_runtimes": {
+      "mlx": {
+        "signed_tree_digest": "1aa333dd9c99219e488d160e46efc42ee7fa20c74983c0982bed2e79f1abf7c3",
+        "python": "Python 3.12.13",
+        "archive": {
+          "size": 59725572,
+          "sha256": "52dc8f4ab485b0665abdf17cc375c4ff38892d493f2f31328800fa4220d80099"
+        }
+      },
+      "modernbooknlp": {
+        "signed_tree_digest": "a5b4ec252392ac48627f88a2735912843e0d2f1c9c66b75e58f40fc2ebba097d",
+        "python": "Python 3.11.15",
+        "archive": {
+          "size": 97536355,
+          "sha256": "e7fd0f8aed74db6b3dabb3856dbefaa9e9edc338481c432352294769900092b1"
+        }
+      }
+    }
+  },
+  "signedTransportDiagnostic": {
+    "endpoint": "Fresh nonproduction launchctl job; no SMAppService registration, with a synthetic worker, fixture catalog and 46 verified local bytes.",
+    "fixtureSha256": "fb607a8922998e2686611c5afb49b87e17f567b5a638e688f6dc5cbbbd1ebaa7",
+    "storeBlobSha256": "596fb862dc8450d1de2dda63f0ecb2695cac19b23e8355f8a0975ac2c5b3362c",
+    "protocolRejection": {
+      "code": "protocol_mismatch",
+      "message": "This Fish service supports protocol 1. Install matching reader and service versions."
+    },
+    "workerPidsBeforeValidRequest": [
+
+    ],
+    "readerPids": {
+      "A": 647,
+      "B": 866
+    },
+    "readerCdHashes": {
+      "A": "481b31f264a5815c7a59485ba671ccd198d4bc5f",
+      "B": "8af79e34bb12313c8d653e469eb8c4c416f9272b"
+    },
+    "packagedServiceCdHash": "0a8896f7aac64ed19e3b1d398400ebbfff2fd89c",
+    "fixtureWorkerCdHash": "867011b45f8b31640c7133f1deb409d10402a8a9",
+    "ownerPid": 778,
+    "workerPid": 803,
+    "fixtureWorkerLoadCountObserved": 1,
+    "AContinuingAfterBQuit": true,
+    "captures": {
+      "A1": {
+        "status": "complete",
+        "droppedBuffers": 0,
+        "deviceOverloads": 0,
+        "poolOverflows": 0,
+        "timestampDiscontinuities": 0,
+        "formatChanges": 0,
+        "writerDiscardedBuffers": 0,
+        "fixturePcmBytes": 16384,
+        "fixturePcmSha256": "af80a17021cb3d4786785c1df029dfc92e53d37574b65b1c7573240c5323879f",
+        "captureWavSha256": "3bdd9084c136ee630cc0c855b2f83120e133e7eebdb79870105e61b8b31467c9",
+        "peakAmplitude": 0.5092756,
+        "framesAbove001": 8928
+      },
+      "B1": {
+        "status": "complete",
+        "droppedBuffers": 0,
+        "deviceOverloads": 0,
+        "poolOverflows": 0,
+        "timestampDiscontinuities": 0,
+        "formatChanges": 0,
+        "writerDiscardedBuffers": 0,
+        "fixturePcmBytes": 16384,
+        "fixturePcmSha256": "bfc7d67b176c7925e01b82187619d917e665fc59eeb82ef96654f85c5c24288d",
+        "captureWavSha256": "b7732b162c277e5e33c56e690cacff61d2890f9e80266ffea8f755276f3da4ac",
+        "peakAmplitude": 0.4850243,
+        "framesAbove001": 8928
+      },
+      "A2": {
+        "status": "complete",
+        "droppedBuffers": 0,
+        "deviceOverloads": 0,
+        "poolOverflows": 0,
+        "timestampDiscontinuities": 0,
+        "formatChanges": 0,
+        "writerDiscardedBuffers": 0,
+        "fixturePcmBytes": 16384,
+        "fixturePcmSha256": "ec8958120e7df4ef64f1187b1c3b8db9b4a24332f944a97ded370346a3635249",
+        "captureWavSha256": "8dbab75793d43afcbfefc870613f8f4e757df344ca6f39631172a1fcf9e84bae",
+        "peakAmplitude": 0.5032128,
+        "framesAbove001": 8928
+      }
+    },
+    "quit": {
+      "B": "PID 866: exited after normal Quit",
+      "A": "PID 647: exited after normal Quit"
+    },
+    "workerExitedAfterIdle": true,
+    "activation": {
+      "A": {
+        "initial": 0,
+        "events": [
+
+        ]
+      },
+      "B": {
+        "initial": 0,
+        "events": [
+
+        ]
+      }
+    },
+    "leftoverProcesses": [
+
+    ],
+    "installedReaderPidBeforeAndAfter": [
+      90775
+    ],
+    "productionServiceAbsentBeforeAndAfter": true,
+    "onlyBlackHoleProcessRoute": true,
+    "systemDefaultUnchanged": true,
+    "recoveredSetupFailure": "First diagnostic lacked the fixture pin lock. The app quit normally and the local store preflight verified all fixture bytes before retry."
+  },
+  "modelFreeReplayDiagnostic": {
+    "scope": "Signed diagnostic app using normal document intake, the real player, and a fail-on-model instrumentation engine. Bundle omitted the service, agent, Python and Kokoro model. No network or Mach lookup entitlement.",
+    "bundleIdentifier": "com.kellyjanderson.readAloud.qa.03f4239d637048cf93a74166d9c599a5",
+    "appSha256": "058293178aebbb2702f318f2211294e6b43db4e87a9a25867bab5e0f60dfdad6",
+    "bookSha256": "c5e61b12057212368917d2e0f66306b2b8f2a4123df2ea1e5c2e63c0003840e4",
+    "readerPid": 6327,
+    "sourceEndWords": 42,
+    "modelCalls": 0,
+    "exportedCopyReopenedWithAudio": true,
+    "captureWavSha256": "1b5832afae7b61197de92e1a82e03d7be4d76728230a768f015883b38207f410",
+    "captureCounters": {
+      "status": "complete",
+      "droppedBuffers": 0,
+      "deviceOverloads": 0,
+      "poolOverflows": 0,
+      "timestampDiscontinuities": 0,
+      "formatChanges": 0,
+      "writerDiscardedBuffers": 0
+    },
+    "orderedSourceMatches": {
+      "sampleRate": 48000,
+      "capturedFrames": 854016,
+      "chunks": [
+        {
+          "tailLocalCorrelation": 0.9991345845058035,
+          "tailLocalLagFrames": 0,
+          "chunk": 1,
+          "mediaFrames": 129289,
+          "captureOffset": 31118,
+          "fullCorrelation": 0.9985851883976464,
+          "tailCorrelation": 0.9991345845058035
+        },
+        {
+          "tailLocalCorrelation": 0.9999076796108599,
+          "tailLocalLagFrames": -1,
+          "chunk": 2,
+          "mediaFrames": 100311,
+          "captureOffset": 160407,
+          "fullCorrelation": 0.9935827026893186,
+          "tailCorrelation": 0.999400595162693
+        },
+        {
+          "tailLocalCorrelation": 0.9986008150543413,
+          "tailLocalLagFrames": -2,
+          "chunk": 3,
+          "mediaFrames": 35666,
+          "captureOffset": 260718,
+          "fullCorrelation": 0.9866294228737038,
+          "tailCorrelation": 0.9904079842267843
+        },
+        {
+          "tailLocalCorrelation": 0.9998606268922762,
+          "tailLocalLagFrames": -2,
+          "chunk": 4,
+          "mediaFrames": 104891,
+          "captureOffset": 296384,
+          "fullCorrelation": 0.9894649907240273,
+          "tailCorrelation": 0.9954049986010521
+        },
+        {
+          "tailLocalCorrelation": 0.9994726244440822,
+          "tailLocalLagFrames": -2,
+          "chunk": 5,
+          "mediaFrames": 37895,
+          "captureOffset": 401275,
+          "fullCorrelation": 0.9811220733451496,
+          "tailCorrelation": 0.9881216610652847
+        },
+        {
+          "tailLocalCorrelation": 0.87298604907039,
+          "tailLocalLagFrames": -2,
+          "chunk": 6,
+          "mediaFrames": 71332,
+          "captureOffset": 439170,
+          "fullCorrelation": 0.9628953779827834,
+          "tailCorrelation": -0.09159426400319334
+        },
+        {
+          "tailLocalCorrelation": 0.9970337386786787,
+          "tailLocalLagFrames": -3,
+          "chunk": 7,
+          "mediaFrames": 214326,
+          "captureOffset": 510502,
+          "fullCorrelation": 0.9685988822532643,
+          "tailCorrelation": 0.9626000772173942
+        }
+      ]
+    },
+    "quit": "PID 6327: exited after normal Quit",
+    "activation": {
+      "events": [
+
+      ],
+      "initial": 0
+    },
+    "leftoverProcesses": [
+
+    ],
+    "installedReaderPidBeforeAndAfter": [
+      90775
+    ],
+    "onlyBlackHoleProcessRoute": true,
+    "systemDefaultUnchanged": true
+  },
+  "localChecks": [
+    "Candidate package tests passed, 29 runs and 243 assertions on macOS Ruby and Homebrew Ruby.",
+    "Python embed and manifest tests passed, 11 runs and 52 assertions.",
+    "Focused Flutter client and Python runtime tests passed, 53 tests.",
+    "Swift owner and profile fixtures passed.",
+    "Native/Python loopback store suite passed all six tests, including request coalescing, exact partial resume, selective repair, offline import, and unsafe layout refusal.",
+    "Documentation and git diff checks passed."
+  ],
+  "openAcceptance": [
+    "System-managed SMAppService first registration, user approval and signed in-place replacement with a retained real model cache.",
+    "Real checkpoint memory and speech coexistence with a legacy private worker. The installed Python-era reader stayed untouched; its previous worker exited independently before the synthetic test.",
+    "Fresh ordinary package onboarding/real-weight qualification and release admission. Diagnostic and captured replay do not establish physical listening or release readiness."
+  ]
+}

@@ -185,7 +185,12 @@ class KokoroTtsEngine
       _usesMlx ? 'en-us' : KokoroVoiceCatalog.languageTagForVoice(voiceId);
 
   bool get _usesMlx => isMlxEngine(_engineId);
-  bool get _usesSharedNative => sharedNativeRuntimeFor(_engineId) != null;
+  bool get _usesSharedNative =>
+      sharedNativeRuntimeFor(
+        _engineId,
+        quantizationBits: _mlxQuantizationBits,
+      ) !=
+      null;
   static const String _fallbackNormalizationVersion =
       'read-aloud-normalization-v1';
   static const int _targetChunkWordCount = 18;

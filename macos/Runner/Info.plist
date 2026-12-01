@@ -3,9 +3,9 @@
 <plist version="1.0">
 <dict>
 	<key>ReadAloudFishServiceMachName</key>
-	<string>com.kellyjanderson.readAloud.fish</string>
+	<string>$(PRODUCT_BUNDLE_IDENTIFIER).fish</string>
 	<key>ReadAloudFishServiceAgentPlist</key>
-	<string>com.kellyjanderson.readAloud.fish.plist</string>
+	<string>$(PRODUCT_BUNDLE_IDENTIFIER).fish.plist</string>
 	<key>FLTEnableMergedPlatformUIThread</key>
 	<false/>
 	<key>CFBundleDevelopmentRegion</key>

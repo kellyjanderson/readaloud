@@ -58,9 +58,26 @@ A current integrated-lineage run used production source `1767ed6` and the correc
 
 ## Shared native speech service on macOS
 
+On macOS arm64, the independent Voxtral Full and Fast opt-ins use the shared
+service's preset-only path and reserve 24 GB for a cold model load. Both profiles
+verify the local bf16 checkpoint and report completed bytes before model
+construction. The Fast load task evaluates and counts 208 affine 4-bit layer
+replacements. The shared owner requires completed conversion and the expected
+precision before publishing readiness. The worker uses incremental codec
+decode with a synchronous PCM consumer, so model execution, bounded pipe
+writes and token cancellation stay with the render task. The two native model
+leases and raw audio identities are distinct. Ordinary builds use the existing
+Python profiles. [Voxtral runtime and evidence](../../macos/VoxtralNative/README.md)
+
+The opt-in MOSS v1.5 reference-voice adapter shares the service's single resident worker policy and 35 GB cold admission. The helper verifies its pinned checkpoint and separate audio tokenizer in private staging before load. It renders a bounded turn, checks cancellation during the token loop, requires speech and sequence termination, and then sends 24 kHz PCM. Its cache runtime identity includes the codec revision. Ordinary builds select Python for MOSS. [MOSS runtime and evidence](../../macos/MossNative/README.md)
+
 The Flutter Fish 4-bit and 8-bit processors ask the local bridge for the selected native capability before preparing a snapshot. Swift verifies the bundled catalog pin through the N01 store. It takes the same per-pin file lock as Python, verifies file identity against private qualification receipts, and publishes complete content by atomic replacement. Independent readers may hold their own security-scoped bookmarks to the same store. The service independently verifies its authorized root before loading. Model transfer requires approval for the outstanding bytes. Disk verification, transfer, memory admission and inference report separate stages.
 
-One per-user Mach service owns the resident worker. Each NSXPC connection is bound to a signing requirement. A Team-signed package uses its designated identifier and signing team. Local ad hoc pairing checks the sealed application and exact code hashes. The reader's release entitlement names the one service. The bundled agent uses ServiceManagement registration when a client opens a model. The service also supports isolated diagnostic job names with explicitly pinned peers. A disconnected or incompatible service reports a recoverable error to the caller.
+One per-user Mach service owns the resident worker. Each NSXPC connection is bound to a signing requirement. A Team-signed package uses its designated identifier and signing team. Local ad hoc pairing checks the sealed application and exact code hashes. The app's bundle identifier determines its bundled service name. Signing binds the exact Mach lookup entitlement, bundle metadata and agent descriptor. This gives signed QA candidates their own endpoint and container-scoped model hub. Before ServiceManagement registration, the bridge checks the active entitlement and bundled descriptor on its existing registration queue. The service also supports isolated diagnostic job names with explicitly pinned peers. A disconnected or incompatible service reports a recoverable error to the caller.
+
+The Mac candidate receipt records the signed arm64 service and speech worker identities and their Metal libraries alongside both packaged Python runtime manifests. An incremental build with no configured source for a Python runtime clears that runtime's old build outputs. The existing engine eligibility matrix retains Python-backed profiles and optional analysis. Upgrades preserve the model store and saved documents. A manual service recovery starts after all readers holding leases have quit. [Upgrade and removal guidance](../../docs/mlx-tts-engines.md#updating-and-removing-the-shared-service)
+
+On M5 Max, the ordinary package and isolated standard-app candidate passed signed bundle inspection with both Python runtimes present. An isolated diagnostic joined two signed readers to the packaged service binary with a synthetic worker. It exercised protocol refusal, per-client Quit and final worker retirement. A separate signed replay fixture emitted all seven stored audio spans with no synthesis calls. System-managed registration, signed replacement with a retained real model, and real-weight coexistence with a legacy private worker require further qualification. [Packaging and playback evidence](../test-artifacts/n07-packaging-20261201/receipt.json)
 
 The service's serial state queue owns up to four model leases with two outstanding renders per client. It samples the participating reader trees, the service and the worker by PID before admission, applies the 100 GB ceiling, checks system pressure and retains the OS reserve. Warm joins reuse the worker and its resident weights. The blocking pipe, model verification and inference run outside the UI and service state queues. Playback and export use fair client turns. Each pull supplies frame credit up to 4,096 frames. Per-render buffering is capped at 8 MiB. An overrun fails that render. Retired lease, generation, request and revision identities fence late PCM and errors.
 

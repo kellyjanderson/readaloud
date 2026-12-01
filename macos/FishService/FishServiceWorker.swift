@@ -57,8 +57,9 @@ final class FishServiceWorker {
         try writer.withLock { try input.fileHandleForWriting.write(contentsOf: data) }
     }
 
+    @discardableResult
     func exchange(_ command: [String: Any], sent: () -> Void = {},
-                  receive: ([String: Any]) throws -> Void = { _ in }) throws {
+                  receive: ([String: Any]) throws -> Void = { _ in }) throws -> [String: Any] {
         try write(command)
         sent()
         while true {
@@ -67,7 +68,7 @@ final class FishServiceWorker {
                 throw brokenPipe
             }
             if let ok = frame["ok"] as? Bool {
-                if ok { return }
+                if ok { return frame }
                 throw FishServiceFailure("worker_refused",
                     String((frame["message"] as? String ?? "The Fish worker refused the operation.").prefix(2048)))
             }

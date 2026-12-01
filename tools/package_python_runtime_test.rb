@@ -26,6 +26,28 @@ class PackagedPythonRuntimeTest < Minitest::Test
   def package(id = 'mlx')
     PackagedPythonRuntime.package(root: @tree, runtime_id: id, executable: 'bin/python', output: @output)
   end
+
+  def test_missing_runtime_cleans_only_its_own_incremental_outputs
+    %w[mlx modernbooknlp].product(%w[.json .zip]).each do |id, suffix|
+      FileUtils.mkdir_p(@output)
+      File.write(File.join(@output, id + suffix), 'stale')
+      FileUtils.mkdir_p(File.join(@output, id + '-native'))
+    end
+    %w[mlx-python modernbooknlp-python].each { |name| FileUtils.mkdir_p(File.join(@resources, name)) }
+    tools = File.expand_path(__dir__)
+    build = { 'TARGET_BUILD_DIR' => @temp, 'UNLOCALIZED_RESOURCES_FOLDER_PATH' => 'Resources' }
+
+    PackagedPythonRuntime.capture(build.merge('READALOUD_MLX_RUNTIME_ROOT' => File.join(@temp, 'missing-mlx')),
+      '/bin/sh', File.join(tools, 'embed_mlx_runtime.sh'))
+    assert_equal %w[modernbooknlp-native modernbooknlp.json modernbooknlp.zip], Dir.children(@output).sort
+    refute File.exist?(File.join(@resources, 'mlx-python'))
+    assert File.directory?(File.join(@resources, 'modernbooknlp-python'))
+
+    PackagedPythonRuntime.capture(build.merge('READALOUD_BOOKNLP_RUNTIME_ROOT' => File.join(@temp, 'missing-nlp')),
+      '/bin/sh', File.join(tools, 'embed_modernbooknlp_runtime.sh'))
+    assert_empty Dir.children(@output)
+    refute File.exist?(File.join(@resources, 'modernbooknlp-python'))
+  end
   def test_manifest_includes_exact_tree_modes_links_packages_and_postsign_content_identity
     info = File.join(@tree, 'lib/python3.12/site-packages/example-1.2.dist-info')
     FileUtils.mkdir_p(info)

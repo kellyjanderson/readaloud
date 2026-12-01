@@ -3,7 +3,10 @@
 set -eu
 project_root=$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)
 runtime_root="${READALOUD_BOOKNLP_RUNTIME_ROOT:-$HOME/Library/Application Support/ReadAloudProviderQA/runtime}"
+resources="${TARGET_BUILD_DIR:?}/${UNLOCALIZED_RESOURCES_FOLDER_PATH:?}"
 if [ ! -x "$runtime_root/venv/bin/python" ]; then
+  rm -rf "$resources/modernbooknlp-python" "$resources/python-runtimes/modernbooknlp-native" \
+    "$resources/python-runtimes/modernbooknlp.json" "$resources/python-runtimes/modernbooknlp.zip"
   echo 'warning: ModernBookNLP runtime absent; its optional Settings action will report this.' >&2
   exit 0
 fi
@@ -13,7 +16,6 @@ case "$python_root" in
   *) echo 'ModernBookNLP packaging requires a managed standalone Python under runtime/python.' >&2; exit 1 ;;
 esac
 # Assemble outside the bundle: expanded executable trees slow cold app admission.
-resources="$TARGET_BUILD_DIR/$UNLOCALIZED_RESOURCES_FOLDER_PATH"
 destination=$(mktemp -d "${TARGET_TEMP_DIR:-${TMPDIR:-/tmp}}/modernbooknlp-python.XXXXXX")
 trap 'rm -rf "$destination"' EXIT HUP INT TERM
 ditto "$python_root" "$destination"

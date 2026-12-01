@@ -25,24 +25,70 @@ const nativeQwenCustomVoiceSelected = bool.fromEnvironment(
 const nativeQwenCustomVoiceEngineId = 'qwen3_tts_1_7b';
 const nativeQwenCustomVoiceRevision =
     '52f4770fd9726457eae3d3b6aa92047a25a10776';
+const nativeVoxtralFullSelected = bool.fromEnvironment(
+  'READALOUD_NATIVE_VOXTRAL_FULL',
+);
+const nativeVoxtralFastSelected = bool.fromEnvironment(
+  'READALOUD_NATIVE_VOXTRAL_FAST',
+);
+const nativeVoxtralEngineId = 'voxtral_4b';
+const nativeVoxtralFastModelId = 'voxtral_4b_fast';
+const nativeVoxtralFullRevision = 'dd85c02adbae551f5bb29ded35ee60ccdfb90927';
+const nativeVoxtralFullRuntime = 'voxtral-4b-bf16-shared-native-v1';
+const nativeVoxtralFastRuntime = 'voxtral-4b-affine4-g64-shared-native-v1';
 
-String? nativeQwenRevisionFor(String id) => switch (id) {
-  nativeQwenBaseEngineId when nativeQwenBaseSelected => nativeQwenBaseRevision,
-  nativeQwenCustomVoiceEngineId when nativeQwenCustomVoiceSelected =>
-    nativeQwenCustomVoiceRevision,
-  _ => null,
-};
+const nativeMossSelected = bool.fromEnvironment('READALOUD_NATIVE_MOSS');
+const nativeMossEngineId = 'moss_tts_8b';
+const nativeMossRevision = 'cdd3b911b1585e3f2dbc7775ef10f9926f58850a';
+const nativeMossCodecRevision = '3cd226ba2947efa357ef453bcad111b6eafba782';
+const nativeMossRuntime =
+    'moss-tts-v1.5-bf16-shared-native-v1-$nativeMossCodecRevision';
 
-String? sharedNativeRuntimeFor(String? id) => switch (id) {
-  'fish_drama3_4bit' => sharedNativeFishRuntime,
-  'fish_drama3_8bit' => 'fish-drama3-q8-shared-native-v1',
-  'fish_drama3' when nativeFishBf16Selected => sharedNativeBf16Runtime,
-  nativeQwenBaseEngineId when nativeQwenBaseSelected =>
-    'qwen3-tts-base-bf16-shared-native-v1',
-  nativeQwenCustomVoiceEngineId when nativeQwenCustomVoiceSelected =>
-    'qwen3-tts-customvoice-bf16-shared-native-v1',
-  _ => null,
-};
+({String modelId, String runtime, String revision})?
+sharedNativeLocalProfileFor(String? id, {int quantizationBits = 0}) =>
+    switch (id) {
+      nativeQwenBaseEngineId when nativeQwenBaseSelected => (
+        modelId: nativeQwenBaseEngineId,
+        runtime: 'qwen3-tts-base-bf16-shared-native-v1',
+        revision: nativeQwenBaseRevision,
+      ),
+      nativeQwenCustomVoiceEngineId when nativeQwenCustomVoiceSelected => (
+        modelId: nativeQwenCustomVoiceEngineId,
+        runtime: 'qwen3-tts-customvoice-bf16-shared-native-v1',
+        revision: nativeQwenCustomVoiceRevision,
+      ),
+      nativeVoxtralEngineId
+          when nativeVoxtralFullSelected && quantizationBits == 0 =>
+        (
+          modelId: nativeVoxtralEngineId,
+          runtime: nativeVoxtralFullRuntime,
+          revision: nativeVoxtralFullRevision,
+        ),
+      nativeVoxtralEngineId
+          when nativeVoxtralFastSelected && quantizationBits == 4 =>
+        (
+          modelId: nativeVoxtralFastModelId,
+          runtime: nativeVoxtralFastRuntime,
+          revision: nativeVoxtralFullRevision,
+        ),
+      nativeMossEngineId when nativeMossSelected && quantizationBits == 0 => (
+        modelId: nativeMossEngineId,
+        runtime: nativeMossRuntime,
+        revision: nativeMossRevision,
+      ),
+      _ => null,
+    };
+
+String? sharedNativeRuntimeFor(String? id, {int quantizationBits = 0}) =>
+    switch (id) {
+      'fish_drama3_4bit' => sharedNativeFishRuntime,
+      'fish_drama3_8bit' => 'fish-drama3-q8-shared-native-v1',
+      'fish_drama3' when nativeFishBf16Selected => sharedNativeBf16Runtime,
+      _ => sharedNativeLocalProfileFor(
+        id,
+        quantizationBits: quantizationBits,
+      )?.runtime,
+    };
 
 const fishServicePacketFrames = 4096;
 const fishServiceMaxReferenceBytes = 2 * 1024 * 1024;

@@ -1,0 +1,218 @@
+{
+  "datePacific": "2026-12-01",
+  "fixtureSHA256": "fb607a8922998e2686611c5afb49b87e17f567b5a638e688f6dc5cbbbd1ebaa7",
+  "speakerMethod": "Pinned Qwen Base MLX CPU encoder, L2-normalized cosine versus two complete references, reduced from original PCM to 24 kHz.",
+  "speakerEncoderCheckpoint": "mlx-community/Qwen3-TTS-12Hz-1.7B-Base-bf16@a6eb4f68e4b056f1215157bb696209bc82a6db48",
+  "references": {
+    "library_ben": {
+      "sha256": "0a88cd844a47d1059dc755dacc7a9cb7fca0ebee4680bfbaf73dd378d1a8a308",
+      "asset": "assets/voice_library/ben.wav",
+      "sampleRateHz": 24000,
+      "frames": 247680
+    },
+    "library_audrey": {
+      "sha256": "d4ffe59104bd027141bd73848592bec76225e9e45a4131869498b277e557684b",
+      "asset": "assets/voice_library/audrey.wav",
+      "sampleRateHz": 24000,
+      "frames": 261120
+    }
+  },
+  "referenceControls": {
+    "method": "Compare disjoint time halves of each supplied reference to the opposite half of both references.",
+    "fullReferenceCrossCosine": 0.9406346331943726,
+    "firstHalfVersusSecondHalf": {
+      "library_audrey": {
+        "library_audrey": 0.9905835868880651,
+        "library_ben": 0.936837425826642
+      },
+      "library_ben": {
+        "library_audrey": 0.9333165101526311,
+        "library_ben": 0.9921525886057054
+      }
+    }
+  },
+  "checkpoint": "OpenMOSS-Team/MOSS-TTS-v1.5@cdd3b911b1585e3f2dbc7775ef10f9926f58850a",
+  "codec": "OpenMOSS-Team/MOSS-Audio-Tokenizer@3cd226ba2947efa357ef453bcad111b6eafba782",
+  "sources": {
+    "readAloud": "1fd42cdab74d3fdc78c57453d1c23b1cc3ec9dd5",
+    "nativeMLXAudioSwift": "c7755e2504181a771941bb6f9f26ea79b3cdfce3",
+    "nativeMLXSwift": "0.33.0",
+    "python": "3.12.13",
+    "pythonMLX": "0.32.4",
+    "pythonMLXAudio": "0.6.3"
+  },
+  "native": {
+    "loadSeconds": 1.812192,
+    "processPeakFootprintBytes": 25457887712,
+    "mlxPeakBytes": 25221005078,
+    "turns": [
+      {
+        "voice": "library_audrey",
+        "text": "The lantern burned beside the gate.",
+        "transcript": "The lantern burned beside the gate.",
+        "exactWords": true,
+        "correctFinalWord": true,
+        "frames": 59520,
+        "durationSeconds": 2.48,
+        "nonSilentRMS": 0.0750948658050491,
+        "wavSHA256": "c0762a0cccf87acdd5a8005dae0b5439a92d7a7fbb062cf032ff446478e84c5d",
+        "expectedVoice": "library_audrey",
+        "cosinesByReference": {
+          "library_audrey": 0.989546384632568,
+          "library_ben": 0.9306949254807428
+        },
+        "rankedVoices": [
+          "library_audrey",
+          "library_ben"
+        ],
+        "expectedMinusAlternate": 0.058851459151825214,
+        "expectedRankedFirst": true,
+        "firstPCMSeconds": 5.382577625,
+        "completeSeconds": 5.383628416
+      },
+      {
+        "voice": "library_ben",
+        "text": "Please bring the blue notebook.",
+        "transcript": "Please bring the Blue Notebook.",
+        "exactWords": true,
+        "correctFinalWord": true,
+        "frames": 34560,
+        "durationSeconds": 1.44,
+        "nonSilentRMS": 0.06839831778915988,
+        "wavSHA256": "50eeff30eaf7a7dcf9d746b49d28bdeec1e21da5943a8d26dced4e2fc9009da2",
+        "expectedVoice": "library_ben",
+        "cosinesByReference": {
+          "library_audrey": 0.9272103770274418,
+          "library_ben": 0.9871516707142014
+        },
+        "rankedVoices": [
+          "library_ben",
+          "library_audrey"
+        ],
+        "expectedMinusAlternate": 0.0599412936867596,
+        "expectedRankedFirst": true,
+        "firstPCMSeconds": 1.935750125,
+        "completeSeconds": 1.936434875
+      },
+      {
+        "voice": "library_audrey",
+        "text": "She closed the garden gate.",
+        "transcript": "She closed the garden gate.",
+        "exactWords": true,
+        "correctFinalWord": true,
+        "frames": 40320,
+        "durationSeconds": 1.68,
+        "nonSilentRMS": 0.0985081852450714,
+        "wavSHA256": "fce51151b43bd0e6eba651fa4cc8181a402e15f3c40027b67c36ff1d8dfa2750",
+        "expectedVoice": "library_audrey",
+        "cosinesByReference": {
+          "library_audrey": 0.9875886413931549,
+          "library_ben": 0.9283996733777835
+        },
+        "rankedVoices": [
+          "library_audrey",
+          "library_ben"
+        ],
+        "expectedMinusAlternate": 0.059188968015371435,
+        "expectedRankedFirst": true,
+        "firstPCMSeconds": 2.045269375,
+        "completeSeconds": 2.046287334
+      }
+    ]
+  },
+  "python": {
+    "loadSeconds": 1.2498820000037085,
+    "processPeakFootprintBytes": 26165840448,
+    "turns": [
+      {
+        "voice": "library_audrey",
+        "text": "The lantern burned beside the gate.",
+        "transcript": "The land turned burned beside the gate.",
+        "exactWords": false,
+        "correctFinalWord": true,
+        "frames": 59520,
+        "durationSeconds": 2.48,
+        "nonSilentRMS": 0.11417633200859736,
+        "wavSHA256": "18708facad0f22d979d8d2b2eef22c3e4867e3c3762d598621de34370a204383",
+        "expectedVoice": "library_audrey",
+        "cosinesByReference": {
+          "library_audrey": 0.9896029039948712,
+          "library_ben": 0.9280712396395728
+        },
+        "rankedVoices": [
+          "library_audrey",
+          "library_ben"
+        ],
+        "expectedMinusAlternate": 0.06153166435529833,
+        "expectedRankedFirst": true,
+        "firstPCMSeconds": 4.884619999997085,
+        "completeSeconds": 4.88495699998748
+      },
+      {
+        "voice": "library_ben",
+        "text": "Please bring the blue notebook.",
+        "transcript": "Please bring the blue notebook.",
+        "exactWords": true,
+        "correctFinalWord": true,
+        "frames": 42240,
+        "durationSeconds": 1.76,
+        "nonSilentRMS": 0.09445805675678604,
+        "wavSHA256": "05ca7113fc683a3740845abdc326fd50276256704d6be2935cffc9e80b67d940",
+        "expectedVoice": "library_ben",
+        "cosinesByReference": {
+          "library_audrey": 0.9278335899083096,
+          "library_ben": 0.984973209033629
+        },
+        "rankedVoices": [
+          "library_ben",
+          "library_audrey"
+        ],
+        "expectedMinusAlternate": 0.057139619125319396,
+        "expectedRankedFirst": true,
+        "firstPCMSeconds": 1.8248119999916526,
+        "completeSeconds": 1.825154999998631
+      },
+      {
+        "voice": "library_audrey",
+        "text": "She closed the garden gate.",
+        "transcript": "She closed the garden gate.",
+        "exactWords": true,
+        "correctFinalWord": true,
+        "frames": 51840,
+        "durationSeconds": 2.16,
+        "nonSilentRMS": 0.056164408607484596,
+        "wavSHA256": "6e4e2c24d140d4384f5de78a486a43e3b6e977fa6a939b6b931131a43f58ece8",
+        "expectedVoice": "library_audrey",
+        "cosinesByReference": {
+          "library_audrey": 0.987202934574034,
+          "library_ben": 0.9354450580284703
+        },
+        "rankedVoices": [
+          "library_audrey",
+          "library_ben"
+        ],
+        "expectedMinusAlternate": 0.05175787654556363,
+        "expectedRankedFirst": true,
+        "firstPCMSeconds": 2.004457999995793,
+        "completeSeconds": 2.0048899999965215
+      }
+    ]
+  },
+  "scope": "Offline direct model API compare of the original N01 three-turn English fixture using local assets. Native probe used the pinned SDK before the production EOF and cancellation guards.",
+  "modelMemoryLimitBytes": 35000000000,
+  "target": {
+    "machine": "Apple M5 Max",
+    "physicalBytes": 137438953472,
+    "macOS": "27.0.1",
+    "build": "26A434"
+  },
+  "verification": {
+    "referenceMode": "Reference-audio generation, with English language tag and a 512-token cap. Both probes checked the exact reference assets. The existing Python adapter receives the reference transcript. The Swift API uses continuation when refText is supplied, so the probe leaves it unset after fixture validation.",
+    "timing": "Native load includes codec initialization. Python loads its codec during the first render. Native first PCM is the first decoded in-process sample array; Python first PCM is the first packet observation. Both render a full turn.",
+    "pythonComparatorRetry": "An earlier harness invocation reused a packet output directory. The comparison recorded here used private directories per turn.",
+    "modelWeightsLocal": true,
+    "networkDenied": true,
+    "sourceCacheWritesDenied": true,
+    "publisherLimit": "Automated speech transcription and speaker ranking on two reference identities. Human listening is separate."
+  }
+}

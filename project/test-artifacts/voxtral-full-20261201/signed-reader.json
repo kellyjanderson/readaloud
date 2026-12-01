@@ -1,0 +1,122 @@
+{
+  "scope": "Three original N01 lines opened as three documents in a signed arm64 QA reader, admitted through its authenticated shared speech service and captured by exact reader PID.",
+  "testedAppSourceCommit": "fb8121605b1bc1735bb3454e56c908aa031a051e",
+  "datePacific": "2026-12-01",
+  "checkpoint": "mlx-community/Voxtral-4B-TTS-2603-mlx-bf16@dd85c02adbae551f5bb29ded35ee60ccdfb90927",
+  "artifactModelIdentity": "fish-service-v1/native/voxtral_4b@dd85c02adbae551f5bb29ded35ee60ccdfb90927",
+  "runtimeVersion": "voxtral-4b-bf16-shared-native-v1",
+  "supportedProfile": "Voxtral Full precision only",
+  "package": {
+    "readerCDHash": "f3da3362b5eed9a571d190ba3cf608f439bb13cc",
+    "serviceCDHash": "b8a5e779aaf9fa463768199968f149b257649b14",
+    "workerCDHash": "f35674f5b61025d78ad1b493299bc08c25e682ec",
+    "workerSHA256": "4c555026ef8f60548b39c465216c84e4b40ac87b3bcac969ba337903af0104dd",
+    "metalSHA256": "1802f1eba2f0997d4eb0e538b64b261dd21e7fd7f3847b955361f272f4bbf69f",
+    "darwinArch": "arm64",
+    "minimumWorkerMacOS": "15.0 (Mach-O load command)",
+    "dartDefine": "READALOUD_NATIVE_VOXTRAL_FULL=true",
+    "nestedCodeSigned": true,
+    "embeddedPython": false,
+    "embeddedModelWeights": false
+  },
+  "isolation": {
+    "dedicatedQADesktop": true,
+    "backgroundOpen": true,
+    "readOnlyCheckpoint": true,
+    "networkDenied": true,
+    "outputUIDs": [
+      "BlackHole16ch_UID"
+    ],
+    "systemDefaultOutputUnchanged": true,
+    "preexistingReaderPIDsUnchanged": true,
+    "observedTargetActivations": 0,
+    "normalQuitVerified": true,
+    "ownedProcessSurvivors": 0
+  },
+  "verification": {
+    "bytes": 8037603763,
+    "progressObservations": 38,
+    "firstObservedByteCount": 134221868,
+    "lastObservedByteCount": 8004766792,
+    "stages": [
+      "modelCache",
+      "modelLoad",
+      "modelVerification",
+      "modelLoading"
+    ]
+  },
+  "maxObserved50msTimerIntervalMillis": 53,
+  "capture": {
+    "capturedSHA256": "6ac95255070cec873f1a57a800c092f362ef7d808333294aa14e59aa59adcbfa",
+    "captureMechanism": "CoreAudioProcessTap",
+    "pid": 76799,
+    "sourceRate": 48000,
+    "frameCount": 1083392,
+    "loss": {
+      "droppedBuffers": 0,
+      "poolOverflows": 0,
+      "deviceOverloads": 0,
+      "timestampDiscontinuities": 0,
+      "formatChanges": 0,
+      "callbackStalls": 0
+    },
+    "turns": [
+      {
+        "turn": 1,
+        "voice": "casual_female",
+        "ending": "beside the gate",
+        "captureStartSeconds": 9.15825,
+        "framesComparedAt24K": 94080,
+        "fullWaveformCosine": 0.9997723170506855,
+        "lowestActive250msCosine": 0.9983264921034843,
+        "finalActive250msCosine": 0.9991393431824016,
+        "ordered": true,
+        "capturedTranscript": "The lantern burned beside the gate.",
+        "finalWordsHeardByASR": true,
+        "completedSourceWords": 6,
+        "synthesisCalls": 1,
+        "playGateToNaturalEOFMillis": 12847.292
+      },
+      {
+        "turn": 2,
+        "voice": "casual_male",
+        "ending": "the blue notebook",
+        "captureStartSeconds": 14.171583333333333,
+        "framesComparedAt24K": 96000,
+        "fullWaveformCosine": 0.9999946434207362,
+        "lowestActive250msCosine": 0.9981507745856218,
+        "finalActive250msCosine": 0.9998055940773184,
+        "ordered": true,
+        "capturedTranscript": "Please bring the blue notebook.",
+        "finalWordsHeardByASR": true,
+        "completedSourceWords": 5,
+        "synthesisCalls": 1,
+        "playGateToNaturalEOFMillis": 4841.629
+      },
+      {
+        "turn": 3,
+        "voice": "casual_female",
+        "ending": "the garden gate",
+        "captureStartSeconds": 19.312916666666666,
+        "framesComparedAt24K": 72960,
+        "fullWaveformCosine": 0.9998166890867708,
+        "lowestActive250msCosine": 0.9950824766181303,
+        "finalActive250msCosine": 0.9999985756472544,
+        "ordered": true,
+        "capturedTranscript": "She closed the garden gate.",
+        "finalWordsHeardByASR": true,
+        "completedSourceWords": 5,
+        "synthesisCalls": 1,
+        "playGateToNaturalEOFMillis": 3834.321
+      }
+    ],
+    "peakOutsideMatchedTurnsWith250msAllowance": 0.0,
+    "passed": true
+  },
+  "limits": [
+    "The test used explicit presets for each short English document and a signaled Play gate.",
+    "Waveform and CPU transcript evidence covers software output. Physical output and human listening remain open.",
+    "Production registration and execution on the minimum OS remain unverified by this diagnostic job.",
+    "The signed test exercised sequential opens, natural EOF and normal Quit. Live cancellation is covered by shared-service fixtures, and long-book runtime qualification remains open."
+  ]
+}

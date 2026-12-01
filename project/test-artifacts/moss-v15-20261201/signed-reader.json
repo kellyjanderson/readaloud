@@ -1,0 +1,201 @@
+{
+  "schema": "readaloud-native-moss-v15-signed-reader-v1",
+  "issue": 188,
+  "datePacific": "2026-12-01",
+  "productionSource": "8a36a356ea84a902419aefeaddb09249cd22b847",
+  "scope": "Isolated signed arm64 QA reader using normal document intake, reader controller, authenticated launchd XPC service, per-player BlackHole output and exact-PID CoreAudio capture.",
+  "qaOverlay": {
+    "desktopHooks": "PR #221 QA desktop routing v2",
+    "playerHook": "PR #221 per-player BlackHole routing",
+    "probe": "Derived from the signed N05c reader harness with the original N01 fixture and explicit voice assignment."
+  },
+  "package": {
+    "checkpoint": "OpenMOSS-Team/MOSS-TTS-v1.5@cdd3b911b1585e3f2dbc7775ef10f9926f58850a",
+    "codec": "OpenMOSS-Team/MOSS-Audio-Tokenizer@3cd226ba2947efa357ef453bcad111b6eafba782",
+    "runtime": "moss-tts-v1.5-bf16-shared-native-v1-3cd226ba2947efa357ef453bcad111b6eafba782",
+    "artifactModelIdentity": "fish-service-v1/native/moss_tts_8b@cdd3b911b1585e3f2dbc7775ef10f9926f58850a",
+    "readerCDHash": "dc1ee847a5f6328fea7bfa04d524f07e98c8f52e",
+    "serviceCDHash": "ffd71a834fc61442917fee5ebcb0ddc5f5cefeb7",
+    "serviceSHA256": "3e26121f3e3568e95db81a697bc9800acc7d4af4790c86988a3e6f59461fc468",
+    "workerCDHash": "82d2cd99ca659f414aa91ca4a0aab6f4c13a9585",
+    "workerSHA256": "286b3841658009f34fb8b3170eaf00bef407b30a498ad43801b80632a709d9d0",
+    "metalSHA256": "1802f1eba2f0997d4eb0e538b64b261dd21e7fd7f3847b955361f272f4bbf69f"
+  },
+  "isolation": {
+    "desktopRoutingVersion": 2,
+    "outputUID": "BlackHole16ch_UID",
+    "networkAndSourceCacheWritesDenied": true,
+    "defaultOutputUnchanged": true,
+    "previousReaderPidsUnchanged": true,
+    "targetActivations": 0,
+    "normalQuitVerified": true,
+    "idleWorkerExitVerified": true,
+    "survivingOwnedProcesses": 0
+  },
+  "verification": {
+    "verifiedFileCount": 15,
+    "totalBytes": 24094275787,
+    "observedProgressEvents": 109,
+    "firstObservedBytes": 68783696,
+    "lastObservedBytes": 23872973306,
+    "loadStageFollowedVerification": true
+  },
+  "capture": {
+    "mechanism": "CoreAudioProcessTap",
+    "sha256": "a83743ece08ff77dc513003df83af2dbd49dd67ce9a8df4f4212d1414097b963",
+    "sampleRate": 48000,
+    "frameCount": 763904,
+    "loss": {
+      "droppedBuffers": 0,
+      "poolOverflows": 0,
+      "deviceOverloads": 0,
+      "timestampDiscontinuities": 0,
+      "formatChanges": 0,
+      "callbackStalls": 0
+    },
+    "turns": [
+      {
+        "turn": 1,
+        "voice": "library_audrey",
+        "text": "The lantern burned beside the gate.",
+        "transcript": "The lantern burned beside the gate.",
+        "completedWords": 6,
+        "finalWordsRecognized": true,
+        "speakerScores": {
+          "audrey": 0.967303991317749,
+          "ben": 0.9064733982086182
+        },
+        "speechFramesCompared24khz": 63360,
+        "renderedToCapturedCosine": 0.9918579089659477,
+        "finalActive250msCosine": 0.7652286758886861,
+        "lowestActive250msCosine": 0.9721702910263166,
+        "alignmentDiagnostics": {
+          "tailEnergyFraction": 0.002398700533045849,
+          "expectedTailRMS": 0.015598524387240478,
+          "capturedTailRMS": 0.007631337917649273,
+          "tailRMSResidualAfterWholeTurnGainCorrection": 0.005264865554959349,
+          "peakLagSamples24kHz": 0,
+          "largestLagCorrectedTailCosine": 0.7652286758886861,
+          "tailCosineAfterLowpass6kHz": 0.9282874178583881,
+          "expectedTailVoiceBandEnergyFraction150To3400Hz": 0.3053248392469706,
+          "expectedLastAboveThresholdMs": 2434.5833333333335,
+          "capturedLastAboveThresholdMs": 2407.4583333333335
+        },
+        "playGateToCaptureOnsetMs": 3378.81,
+        "playGateToEofMs": 6278.69
+      },
+      {
+        "turn": 2,
+        "voice": "library_ben",
+        "text": "Please bring the blue notebook.",
+        "transcript": "Please bring the blue notebook.",
+        "completedWords": 5,
+        "finalWordsRecognized": true,
+        "speakerScores": {
+          "audrey": 0.9088301658630371,
+          "ben": 0.962217390537262
+        },
+        "speechFramesCompared24khz": 40320,
+        "renderedToCapturedCosine": 0.995775956807434,
+        "finalActive250msCosine": 0.9898792586922646,
+        "lowestActive250msCosine": 0.9907697585571744,
+        "alignmentDiagnostics": {
+          "tailEnergyFraction": 0.004636842785660944,
+          "expectedTailRMS": 0.010454105975265795,
+          "capturedTailRMS": 0.005224049668747801,
+          "tailRMSResidualAfterWholeTurnGainCorrection": 0.0007420927613376329,
+          "peakLagSamples24kHz": 0,
+          "largestLagCorrectedTailCosine": 0.9898792586922646,
+          "tailCosineAfterLowpass6kHz": 0.9951020268641333,
+          "expectedTailVoiceBandEnergyFraction150To3400Hz": 0.6320825251862896,
+          "expectedLastAboveThresholdMs": 1529.0,
+          "capturedLastAboveThresholdMs": 1528.3333333333333
+        },
+        "playGateToCaptureOnsetMs": 2371.38,
+        "playGateToEofMs": 4145.37
+      },
+      {
+        "turn": 3,
+        "voice": "library_audrey",
+        "text": "She closed the garden gate.",
+        "transcript": "She closed the garden gate.",
+        "completedWords": 5,
+        "finalWordsRecognized": true,
+        "speakerScores": {
+          "audrey": 0.9627076387405396,
+          "ben": 0.9012547731399536
+        },
+        "speechFramesCompared24khz": 42240,
+        "renderedToCapturedCosine": 0.9946212160888165,
+        "finalActive250msCosine": 0.7491618189028688,
+        "lowestActive250msCosine": 0.9854371484894975,
+        "alignmentDiagnostics": {
+          "tailEnergyFraction": 0.000645331028771198,
+          "expectedTailRMS": 0.005972457166076944,
+          "capturedTailRMS": 0.0029504785436793974,
+          "tailRMSResidualAfterWholeTurnGainCorrection": 0.002096706201513903,
+          "peakLagSamples24kHz": 0,
+          "largestLagCorrectedTailCosine": 0.7491618189028688,
+          "tailCosineAfterLowpass6kHz": 0.8631227923996285,
+          "expectedTailVoiceBandEnergyFraction150To3400Hz": 0.20149348553804516,
+          "expectedLastAboveThresholdMs": 1647.2083333333333,
+          "capturedLastAboveThresholdMs": 1633.8333333333333
+        },
+        "playGateToCaptureOnsetMs": 2469.23,
+        "playGateToEofMs": 4432.89
+      }
+    ],
+    "signedRouteAndEofPassed": true,
+    "expectedSpeakerRankingPassed": true,
+    "inheritedFinalTailThreshold": 0.94,
+    "inheritedCaptureGatePassed": false,
+    "tailCoverage": "The full-band final active 250 ms failed the inherited 0.94 gate on turns 1 and 3. A ±120 sample lag search at 24 kHz found zero shift for both windows. The discrepancy is concentrated in the last 50–100 ms. Cause remains unresolved.",
+    "peakOutsideMatchedTurnsWith250msAllowance": 0.0
+  },
+  "timing": {
+    "appEntryToStartupCompleteMillis": 10457,
+    "captureOnsetClock": "First sound uses the recorded measured onset. Later turns use the process tap clock plus the matched PCM start.",
+    "diagnosticOnlyThroughNativeMigration": true
+  },
+  "retry": "The previous run completed all three turns and cleaned up. A marker-versus-final-receipt race in the local harness reported early exit. The corrected runner rechecks the marker after receipt publication.",
+  "limits": [
+    "Three short English turns and two voice references.",
+    "Automated word and speaker checks with captured audio. Final-tail waveform continuity, physical and human listening, and distribution approval remain open."
+  ],
+  "priorRaceRunCapture": {
+    "scope": "Retained capture from the first signed run. The app completed all turns and cleaned up. The external runner raced the final marker against the completed app receipt, so this run is secondary evidence.",
+    "captureSHA256": "2e92334d29aa1a80751b152d8c2c0bc1c0db76f972b659b36e7e8956e3418a18",
+    "inheritedCaptureGatePassed": true,
+    "loss": {
+      "droppedBuffers": 0,
+      "poolOverflows": 0,
+      "deviceOverloads": 0,
+      "timestampDiscontinuities": 0,
+      "formatChanges": 0,
+      "callbackStalls": 0
+    },
+    "turns": [
+      {
+        "turn": 1,
+        "capturedTranscript": "The lantern burned beside the gate.",
+        "finalWordsHeardByASR": true,
+        "finalActive250msCosine": 0.9912581144062401,
+        "fullWaveformCosine": 0.9996024974374649
+      },
+      {
+        "turn": 2,
+        "capturedTranscript": "Please bring the blue notebook.",
+        "finalWordsHeardByASR": true,
+        "finalActive250msCosine": 0.9995398427086838,
+        "fullWaveformCosine": 0.9999184023862862
+      },
+      {
+        "turn": 3,
+        "capturedTranscript": "she closed the garden gate.",
+        "finalWordsHeardByASR": true,
+        "finalActive250msCosine": 0.995384015668001,
+        "fullWaveformCosine": 0.9998005745295312
+      }
+    ]
+  }
+}
