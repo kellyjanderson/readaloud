@@ -58,14 +58,16 @@ A current integrated-lineage run used production source `1767ed6` and the correc
 
 ## Shared native speech service on macOS
 
-In an opt-in macOS arm64 build, Voxtral Full precision uses the same shared
-service and its preset-only request path. The signed Voxtral helper verifies
-the local bf16 checkpoint and reports byte progress before model construction.
-The worker uses the SDK's incremental codec decode with a synchronous PCM
-consumer, so model execution, bounded pipe writes and token cancellation stay
-under one render task. Both Voxtral precisions remain on the Python backend in
-ordinary builds. The Fast setting uses its distinct Python runtime identity
-in the full-native build as well. [Voxtral runtime and evidence](../../macos/VoxtralNative/README.md)
+On macOS arm64, the independent Voxtral Full and Fast opt-ins use the shared
+service's preset-only path and reserve 24 GB for a cold model load. Both profiles
+verify the local bf16 checkpoint and report completed bytes before model
+construction. The Fast load task evaluates and counts 208 affine 4-bit layer
+replacements. The shared owner requires completed conversion and the expected
+precision before publishing readiness. The worker uses incremental codec
+decode with a synchronous PCM consumer, so model execution, bounded pipe
+writes and token cancellation stay with the render task. The two native model
+leases and raw audio identities are distinct. Ordinary builds use the existing
+Python profiles. [Voxtral runtime and evidence](../../macos/VoxtralNative/README.md)
 
 The opt-in MOSS v1.5 reference-voice adapter shares the service's single resident worker policy and 35 GB cold admission. The helper verifies its pinned checkpoint and separate audio tokenizer in private staging before load. It renders a bounded turn, checks cancellation during the token loop, requires speech and sequence termination, and then sends 24 kHz PCM. Its cache runtime identity includes the codec revision. Ordinary builds select Python for MOSS. [MOSS runtime and evidence](../../macos/MossNative/README.md)
 
