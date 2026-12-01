@@ -32,6 +32,13 @@ const nativeVoxtralEngineId = 'voxtral_4b';
 const nativeVoxtralFullRevision = 'dd85c02adbae551f5bb29ded35ee60ccdfb90927';
 const nativeVoxtralFullRuntime = 'voxtral-4b-bf16-shared-native-v1';
 
+const nativeMossSelected = bool.fromEnvironment('READALOUD_NATIVE_MOSS');
+const nativeMossEngineId = 'moss_tts_8b';
+const nativeMossRevision = 'cdd3b911b1585e3f2dbc7775ef10f9926f58850a';
+const nativeMossCodecRevision = '3cd226ba2947efa357ef453bcad111b6eafba782';
+const nativeMossRuntime =
+    'moss-tts-v1.5-bf16-shared-native-v1-$nativeMossCodecRevision';
+
 ({String runtime, String revision})? sharedNativeLocalProfileFor(
   String? id, {
   int quantizationBits = 0,
@@ -47,6 +54,10 @@ const nativeVoxtralFullRuntime = 'voxtral-4b-bf16-shared-native-v1';
   nativeVoxtralEngineId
       when nativeVoxtralFullSelected && quantizationBits == 0 =>
     (runtime: nativeVoxtralFullRuntime, revision: nativeVoxtralFullRevision),
+  nativeMossEngineId when nativeMossSelected && quantizationBits == 0 => (
+    runtime: nativeMossRuntime,
+    revision: nativeMossRevision,
+  ),
   _ => null,
 };
 

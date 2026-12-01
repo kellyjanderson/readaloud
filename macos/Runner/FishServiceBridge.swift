@@ -52,6 +52,10 @@ final class FishServiceBridge {
                     .appendingPathComponent("VoxtralNative.app/Contents/MacOS/VoxtralNativeWorker").path) {
                     models.append("voxtral_4b")
                 }
+                if installed && FileManager.default.isExecutableFile(atPath: helpers
+                    .appendingPathComponent("MossNative.app/Contents/MacOS/MossNativeWorker").path) {
+                    models.append("moss_tts_8b")
+                }
                 result(["protocolVersion": 1, "nativeModels": models, "native4Bit": installed,
                         "message": installed ? "" : "Install a reader build containing the native Fish helpers."])
                 return

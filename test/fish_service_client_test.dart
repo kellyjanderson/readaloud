@@ -349,6 +349,18 @@ void main() {
     );
   });
 
+  test('MOSS native opt-in pins the codec in the artifact identity', () {
+    expect(
+      mlxTtsVersionFor(0, engineId: nativeMossEngineId),
+      nativeMossSelected ? nativeMossRuntime : '$mlxTtsModelVersion-q0',
+    );
+    expect(nativeMossRuntime, endsWith(nativeMossCodecRevision));
+    expect(
+      sharedNativeLocalProfileFor(nativeMossEngineId, quantizationBits: 4),
+      isNull,
+    );
+  });
+
   for (final (engine, repo, pin) in [
     (sharedNativeFishEngineId, repository, checkpoint),
     (
@@ -374,6 +386,8 @@ void main() {
         'mlx-community/Qwen3-TTS-12Hz-1.7B-CustomVoice-bf16',
         nativeQwenCustomVoiceRevision,
       ),
+    if (nativeMossSelected)
+      (nativeMossEngineId, 'OpenMOSS-Team/MOSS-TTS-v1.5', nativeMossRevision),
     if (nativeVoxtralFullSelected)
       (
         nativeVoxtralEngineId,

@@ -21,7 +21,7 @@ git -C "$source_repo" archive "$source_revision" LICENSE Sources/MLXAudioCore \
   Sources/MLXAudioTTS/Generation.swift Sources/MLXAudioTTS/Models/VoxtralTTS | tar -xf - -C "$package"
 git -C "$package" apply "$root/macos/VoxtralNative/Streaming.patch"
 cp -p "$root/macos/VoxtralNative/Package.swift" "$root/macos/QwenNative/Package.resolved" "$package/"
-cp -p "$root/macos/VoxtralNative/"{VoxtralFullNativeProfile,Snapshot,Worker}.swift "$package/Sources/VoxtralNativeWorker/"
+cp -p "$root/macos/VoxtralNative/"{VoxtralFullNativeProfile,Snapshot,Worker}.swift "$root/macos/NativeSpeech/VerifiedSnapshotFile.swift" "$package/Sources/VoxtralNativeWorker/"
 swift build --package-path "$package" --only-use-versions-from-resolved-file --arch arm64 \
   --jobs 4 --configuration release --product VoxtralNativeWorker
 release="$package/.build/release"

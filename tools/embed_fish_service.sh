@@ -12,7 +12,7 @@ resources="$app/Resources/fish-service"
 agents="$app/Library/LaunchAgents"
 mkdir -p "$helpers" "$resources" "$agents"
 sources=("$root/macos/QwenNative/Profile.swift" "$root/macos/VoxtralNative/VoxtralFullNativeProfile.swift" \
-         "$service"/*.swift "$store/FishStore.swift" "$store/FishStoreManifest.swift" "$store/FishStoreTransfer.swift")
+         "$root/macos/MossNative/MossNativeProfile.swift" "$service"/*.swift "$store/FishStore.swift" "$store/FishStoreManifest.swift" "$store/FishStoreTransfer.swift")
 xcrun --sdk macosx swiftc -O -target arm64-apple-macos14.0 "${sources[@]}" -o "$helpers/FishService"
 products="${READALOUD_FISH_NATIVE_PRODUCTS:-}"
 if [[ -z "$products" ]]; then
@@ -67,6 +67,17 @@ if has_dart_define READALOUD_NATIVE_VOXTRAL_FULL=true; then
   embed_native_worker VoxtralNative "$voxtral_products" "$voxtral_app"
 elif [[ -d "$voxtral_app" ]]; then
   rm -rf "$voxtral_app"
+fi
+moss_app="$helpers/MossNative.app"
+if has_dart_define READALOUD_NATIVE_MOSS=true; then
+  moss_products="${READALOUD_MOSS_NATIVE_PRODUCTS:-}"
+  if [[ -z "$moss_products" ]]; then
+    "$root/tools/moss_native/build_worker.sh"
+    moss_products="$root/.readaloud-tools/moss-worker/worker/.build/release"
+  fi
+  embed_native_worker MossNative "$moss_products" "$moss_app"
+elif [[ -d "$moss_app" ]]; then
+  rm -rf "$moss_app"
 fi
 codesign --force --sign "$identity" --identifier com.kellyjanderson.readAloud.FishNativeWorker "$helpers/FishNativeWorker"
 codesign --force --sign "$identity" --identifier com.kellyjanderson.readAloud.FishService "$helpers/FishService"

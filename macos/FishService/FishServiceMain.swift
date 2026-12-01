@@ -77,13 +77,24 @@ private struct ServiceLocation {
                 }
                 commands[FishModel(backend: .native, profile: .voxtralFull)] = try Self.command(voxtral.path)
             }
+            let moss = contents.appendingPathComponent("Helpers/MossNative.app/Contents/MacOS/MossNativeWorker")
+            if FileManager.default.isExecutableFile(atPath: moss.path) {
+                if let team = FishServiceSigning.currentTeam() {
+                    guard let requirement = FishServiceSigning.requirement(
+                        identifier: "com.kellyjanderson.readAloud.MossNativeWorker", team: team),
+                        FishServiceSigning.satisfies(requirement, at: moss) else {
+                        throw FishServiceFailure("installation_invalid", "The packaged MOSS worker signature is invalid.")
+                    }
+                }
+                commands[FishModel(backend: .native, profile: .mossV15)] = try Self.command(moss.path)
+            }
             workers = commands
         } else {
             guard arguments.count.isMultiple(of: 2) else { throw Self.invalidArguments }
             var options: [String: String] = [:]
             let keys = ["--mach-service", "--client-requirement", "--catalog", "--store",
                         "--native-worker", "--native-bf16", "--qwen-worker", "--qwen-hub", "--python-executable", "--python-script",
-                        "--mlx-worker-directory", "--voxtral-worker", "--voxtral-model"]
+                        "--mlx-worker-directory", "--voxtral-worker", "--voxtral-model", "--moss-worker"]
             for index in stride(from: 0, to: arguments.count, by: 2) {
                 let key = arguments[index]
                 guard keys.contains(key), options[key] == nil else { throw Self.invalidArguments }
@@ -133,6 +144,9 @@ private struct ServiceLocation {
             }
             if let voxtral = options["--voxtral-worker"] {
                 workers[FishModel(backend: .native, profile: .voxtralFull)] = try Self.command(voxtral)
+            }
+            if let moss = options["--moss-worker"] {
+                workers[FishModel(backend: .native, profile: .mossV15)] = try Self.command(moss)
             }
             if let python = options["--python-executable"], let script = options["--python-script"],
                let directory = options["--mlx-worker-directory"], script.hasPrefix("/"), directory.hasPrefix("/") {
@@ -233,6 +247,21 @@ private struct ServiceLocation {
                         }
                         report(["stage": "modelVerification", "message": "Verifying the pinned Voxtral full files before loading."])
                         return location.voxtralModel
+                    }
+                    if model.profile == .mossV15 {
+                        let home = FileManager.default.homeDirectoryForCurrentUser
+                        let hub = MossNativeProfile.hub(in: home)
+                        let codec = MossNativeProfile.codecSnapshot(in: hub)
+                        let snapshots = [MossNativeProfile.modelSnapshot(in: hub), MossNativeProfile.installedModel(in: home)]
+                        let manager = FileManager.default
+                        guard manager.isReadableFile(atPath: codec.appendingPathComponent("config.json").path),
+                              let checkpoint = snapshots.first(where: {
+                                  manager.isReadableFile(atPath: $0.appendingPathComponent("config.json").path)
+                              }) else {
+                            throw FishServiceFailure("model_missing", "Install the pinned MOSS v1.5 checkpoint and audio tokenizer, then retry.")
+                        }
+                        report(["stage": "modelVerification", "message": "Verifying the pinned MOSS v1.5 model and codec."])
+                        return checkpoint
                     }
                     guard let manifest = manifests[model.profile] else {
                         throw FishServiceFailure("installation_invalid", "The requested Fish checkpoint catalog is missing.")

@@ -10,10 +10,17 @@ enum FishProfile: String, Hashable {
     case bf16 = "fish_drama3"
     case qwenBase = "qwen3_tts_base_1_7b"
     case qwenCustomVoice = "qwen3_tts_1_7b"
+    case mossV15 = "moss_tts_8b"
     case voxtralFull = "voxtral_4b"
 
     var qwen: QwenNativeProfile? { QwenNativeProfile(rawValue: rawValue) }
-    var workerVerifiedName: String? { qwen?.name ?? (self == .voxtralFull ? "Voxtral full" : nil) }
+    var workerVerifiedName: String? {
+        switch self {
+        case .voxtralFull: "Voxtral full"
+        case .mossV15: "MOSS v1.5"
+        default: qwen?.name
+        }
+    }
     var presetVoices: Set<String>? {
         switch self {
         case .qwenCustomVoice: QwenNativeProfile.customSpeakers
@@ -29,6 +36,7 @@ enum FishProfile: String, Hashable {
         case .qwenBase: QwenNativeProfile.base.revision
         case .qwenCustomVoice: QwenNativeProfile.customVoice.revision
         case .voxtralFull: VoxtralFullNativeProfile.revision
+        case .mossV15: MossNativeProfile.revision
         case .bf16: "8c5496f9af370bb9342ab98130b27b5389d1b1cb"
         }
     }
@@ -40,6 +48,7 @@ enum FishProfile: String, Hashable {
         case .qwenBase: QwenNativeProfile.base.repository
         case .qwenCustomVoice: QwenNativeProfile.customVoice.repository
         case .voxtralFull: VoxtralFullNativeProfile.repository
+        case .mossV15: MossNativeProfile.repository
         case .bf16: "mlx-community/fish-audio-drama-3-bf16"
         }
     }
@@ -54,6 +63,7 @@ enum FishProfile: String, Hashable {
         case .bf16: 95_000_000_000
         case .qwenBase, .qwenCustomVoice: 14_000_000_000
         case .voxtralFull: 24_000_000_000
+        case .mossV15: UInt64(MossNativeProfile.coldMemoryBytes)
         }
     }
 }
