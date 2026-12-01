@@ -20,7 +20,15 @@ enum QADesktop {
   }
 
   static func assignBeforeLaunch() {
-    guard let uuid = ProcessInfo.processInfo.environment["READALOUD_QA_DESKTOP_UUID"] else { return }
+    let environment = ProcessInfo.processInfo.environment
+    guard let uuid = environment["READALOUD_QA_DESKTOP_UUID"] else {
+      if environment["READALOUD_QA_OUTPUT_DEVICE_UID"] != nil ||
+         environment["READALOUD_QA_BACKGROUND_ONLY"] == "1" ||
+         Bundle.main.object(forInfoDictionaryKey: "LSBackgroundOnly") as? Bool == true {
+        fail("This QA launch requires the dedicated desktop. Use the QA launcher.")
+      }
+      return
+    }
     let connection = symbol("SLSMainConnectionID", Connection.self)()
     let copy = symbol("SLSCopyManagedDisplaySpaces", Displays.self)
     guard let displays = copy(connection)?.takeRetainedValue() as? [[String: Any]] else {

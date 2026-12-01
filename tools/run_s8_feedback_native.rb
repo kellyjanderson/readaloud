@@ -8,6 +8,7 @@ require 'json'
 require 'open3'
 require 'rbconfig'
 require 'time'
+require_relative 'qa_desktop'
 
 abort 'Usage: run_s8_feedback_native.rb APP_EXECUTABLE NEW_OUTPUT_DIR' unless ARGV.length == 2
 app, output = ARGV.map { |path| File.expand_path(path) }
@@ -31,10 +32,11 @@ seconds = Integer(ENV.fetch('READALOUD_S8_WORK_SECONDS', '480'))
 abort 'Work deadline must be 30..600 seconds' unless (30..600).cover?(seconds)
 forced_frames = ENV.fetch('READALOUD_S8_FORCE_HEARTBEAT_FRAMES', '0')
 abort 'Frame control must be 0 or 1' unless %w[0 1].include?(forced_frames)
+open_command = QADesktop.background_open_command(bundle)
 FileUtils.mkdir_p(output)
 metadata = {app: app, bundle: bundle, bundle_id: identifier.strip,
             executable_sha256: Digest::SHA256.file(app).hexdigest,
-            launch_method: 'LaunchServices open -W -n',
+            launch_method: 'LaunchServices open -g -W -n',
             app_exit_status: nil, app_exit_status_owner: 'LaunchServices; unavailable to runner',
             work_deadline_seconds: seconds, cleanup_deadline_seconds: 30,
             force_heartbeat_frames: forced_frames == '1',
@@ -94,7 +96,7 @@ begin
   log = File.join(output, 'native.log')
   File.write(log, '')
   metadata[:launch_utc] = Time.now.utc.iso8601(6)
-  opener = Process.spawn('/usr/bin/open', '-W', '-n', '-a', bundle,
+  opener = Process.spawn(*open_command, '-W',
                          '--stdout', log, '--stderr', log,
                          '--env', 'READALOUD_S8_NORMAL_QUIT=1',
                          '--env', "READALOUD_S8_WORK_SECONDS=#{seconds}",

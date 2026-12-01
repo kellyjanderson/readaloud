@@ -6,6 +6,11 @@ import Darwin
 class AppDelegate: FlutterAppDelegate {
   static func main() {
     QADesktop.assignBeforeLaunch()
+    if QADesktop.spaceID != nil,
+       ProcessInfo.processInfo.environment["READALOUD_QA_BACKGROUND_ONLY"] == "1",
+       !NSApplication.shared.setActivationPolicy(.prohibited) {
+      QADesktop.fail("Could not disable activation for the automated test process.")
+    }
     _ = NSApplicationMain(CommandLine.argc, CommandLine.unsafeArgv)
   }
 

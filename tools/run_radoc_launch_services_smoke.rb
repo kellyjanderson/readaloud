@@ -17,7 +17,7 @@ bundle, book, output, capture = ARGV.map { |p| File.expand_path(p) }
 app = File.join(bundle, 'Contents/MacOS/read_aloud')
 abort 'Missing input or existing output' unless File.executable?(app) && File.file?(book) && !File.exist?(output)
 abort 'Capture executable missing' if !blackhole && !File.executable?(capture)
-open_command = blackhole ? BlackHoleQA.launch_command(bundle) : ['/usr/bin/open', '-g', '-n', '-a', bundle, '--env', QADesktop.launch_environment(bundle)]
+open_command = blackhole ? BlackHoleQA.launch_command(bundle) : QADesktop.background_open_command(bundle)
 abort 'Invalid signature' unless system(RbConfig.ruby, File.join(__dir__, 'verify_macos_release_entitlements.rb'), bundle)
 matching = -> { IO.popen(['/usr/bin/pgrep', '-f', '^' + Regexp.escape(app) + '( |$)'], &:read).split.map(&:to_i) }
 abort 'Target app already running' unless matching.call.empty?

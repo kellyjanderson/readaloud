@@ -7,6 +7,7 @@ require 'tempfile'
 module QADesktop
   DIRECTORY = File.expand_path('~/Library/Application Support/Read Aloud QA')
   CONFIG = File.join(DIRECTORY, 'desktop-uuid')
+  ENVIRONMENT_KEY = 'READALOUD_QA_DESKTOP_UUID'
 
   def self.inventory
     plist, status = Open3.capture2('/usr/bin/defaults', 'export', 'com.apple.spaces', '-')
@@ -63,12 +64,26 @@ module QADesktop
     end
   end
 
-  def self.launch_environment(bundle)
+  def self.process_environment(bundle, background_only: true)
     version, status = Open3.capture2e('/usr/bin/plutil', '-extract', 'ReadAloudQADesktopRoutingVersion',
                                       'raw', '-o', '-', File.join(bundle, 'Contents/Info.plist'))
-    abort 'Rebuild Read Aloud with QA desktop routing before launching a windowed test.' unless status.success? && version.strip == '1'
+    abort 'Rebuild Read Aloud with QA desktop routing before launching a windowed test.' unless status.success? && version.strip == '2'
     uuid = configured
     abort 'Set up the test desktop with tools/open_blackhole_qa.rb --setup-desktop.' unless uuid && inventory.values.flatten.include?(uuid)
-    "READALOUD_QA_DESKTOP_UUID=#{uuid}"
+    environment = {ENVIRONMENT_KEY => uuid}
+    environment['READALOUD_QA_BACKGROUND_ONLY'] = '1' if background_only
+    environment
   end
+
+  def self.background_open_command(bundle, new_instance: true, environment: process_environment(bundle, background_only: false))
+    environment_arguments = environment.flat_map { |key, value| ['--env', "#{key}=#{value}"] }
+    ['/usr/bin/open', '-g', *(new_instance ? ['-n'] : []), '-a', bundle, *environment_arguments]
+  end
+end
+
+if $PROGRAM_NAME == __FILE__
+  app = File.expand_path(ARGV.shift || '')
+  abort 'Usage: ruby tools/qa_desktop.rb APP_EXECUTABLE [ARGUMENT ...]' unless File.file?(app) && File.executable?(app)
+  bundle = File.expand_path('../..', File.dirname(app))
+  exec(QADesktop.process_environment(bundle), [app, app], *ARGV)
 end

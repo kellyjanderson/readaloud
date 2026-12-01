@@ -5,6 +5,7 @@ require 'digest'
 require 'fileutils'
 require 'timeout'
 require 'rbconfig'
+require_relative 'qa_desktop'
 
 abort 'Usage: run_s7_engine_session_smoke.rb APP SOURCE_MODEL NEW_OUTPUT CAPTURE' unless ARGV.size == 4
 bundle, model, output, capture = ARGV.map { |p| File.expand_path(p) }
@@ -18,12 +19,17 @@ abort 'Preserve preexisting QA alias/model' if File.exist?(alias_path) || File.s
 model = File.realpath(model)
 existing = IO.popen(['/usr/bin/pgrep', '-f', '^' + Regexp.escape(app) + '( |$)'], &:read).split
 abort 'QA app already running' unless existing.empty?
+environment = QADesktop.process_environment(bundle).merge(
+  'HF_HUB_OFFLINE' => '1', 'READALOUD_S7_INSPECT' => ENV['READALOUD_S7_INSPECT'],
+  'READALOUD_MLX_PYTHON' => nil, 'READALOUD_MLX_TTS_MODEL_PATH' => nil
+)
 FileUtils.mkdir_p(output)
 receipt = File.join(output, 'receipt.json')
 log_path = File.join(output, 'app.log')
 stop = File.join(output, 'capture.stop')
 result = {passed: false, nativePassed: false, normalQuit: false,
           appExitVerified: false, forcedCleanup: false, remainingOwnedPids: [],
+          applicationActivationRequested: false,
           modelSource: model, expectedOwnedAlias: alias_path,
           frameworkSha256: Digest::SHA256.file(File.join(bundle, 'Contents/Frameworks/App.framework/App')).hexdigest,
           executableSha256: Digest::SHA256.file(app).hexdigest,
@@ -34,23 +40,16 @@ status = nil
 last_children = nil
 begin
   log = File.open(log_path, 'w')
-  pid = Process.spawn({'HF_HUB_OFFLINE' => '1', 'READALOUD_S7_INSPECT' => ENV['READALOUD_S7_INSPECT'], 'READALOUD_MLX_PYTHON' => nil,
-                       'READALOUD_MLX_TTS_MODEL_PATH' => nil},
-                      app, model, receipt, out: log, err: log, pgroup: true)
+  pid = Process.spawn(environment, app, model, receipt, out: log, err: log, pgroup: true)
   result[:pid] = pid
   capture_log = File.open(File.join(output, 'capture.log'), 'w')
   cap = Process.spawn(capture, pid.to_s, File.join(output, 'capture.wav'), '300', stop,
                       out: capture_log, err: capture_log)
   result[:capturePid] = cap
   deadline = Process.clock_gettime(Process::CLOCK_MONOTONIC) + 360
-  activated = false
   until File.exist?(receipt)
     raise 'Native app exited before receipt' if Process.waitpid(pid, Process::WNOHANG)
     raise 'Session probe deadline' if Process.clock_gettime(Process::CLOCK_MONOTONIC) > deadline
-    if !activated && File.read(log_path).include?('S7_SESSION_NATIVE_STARTED')
-      activated = system('/usr/bin/osascript', '-e', "tell application #{bundle.inspect} to activate")
-      raise 'Could not activate test app' unless activated
-    end
     children = IO.popen(['/usr/bin/pgrep', '-P', pid.to_s], &:read).split
     rows = children.empty? ? '' : IO.popen(['/bin/ps', '-ww', '-p', children.join(','), '-o', 'pid=,command='], &:read)
     models = rows.lines.filter_map { |line| line.split.first.to_i if line.include?('mlx_tts_worker.py') }.sort
@@ -66,7 +65,6 @@ begin
   end
   native = JSON.parse(File.read(receipt))
   result[:nativePassed] = native['passed'] == true
-  result[:applicationActivationRequested] = activated
   raise "Native failure: #{native['error']}" unless result[:nativePassed]
   raise 'No real model child observed' unless result[:observedMlxSamples] > 0
 rescue StandardError => e

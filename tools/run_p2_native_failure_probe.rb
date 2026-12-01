@@ -5,6 +5,7 @@ require 'digest'
 require 'fileutils'
 require 'open3'
 require 'timeout'
+require_relative 'qa_desktop'
 
 module P2FailureProbe
   def self.validate(output)
@@ -65,14 +66,16 @@ if $PROGRAM_NAME == __FILE__
   abort 'Output exists' if File.exist?(output)
   abort 'Missing executable' unless File.executable?(app)
   plist = File.expand_path('../Info.plist', File.dirname(app))
-  bundle, status = Open3.capture2('/usr/libexec/PlistBuddy', '-c', 'Print CFBundleIdentifier', plist)
-  abort 'Requires isolated com.kellyjanderson.readAloud.p2 bundle' unless status.success? && bundle.strip == 'com.kellyjanderson.readAloud.p2'
+  bundle_id, status = Open3.capture2('/usr/libexec/PlistBuddy', '-c', 'Print CFBundleIdentifier', plist)
+  abort 'Requires isolated com.kellyjanderson.readAloud.p2 bundle' unless status.success? && bundle_id.strip == 'com.kellyjanderson.readAloud.p2'
+  bundle = File.expand_path('../..', File.dirname(app))
+  environment = QADesktop.process_environment(bundle).merge('READALOUD_ORT_RESOURCE_TRACE' => '1')
   FileUtils.mkdir_p(output)
-  metadata = {app: app, bundle_id: bundle.strip, executable_sha256: Digest::SHA256.file(app).hexdigest}
+  metadata = {app: app, bundle_id: bundle_id.strip, executable_sha256: Digest::SHA256.file(app).hexdigest}
   pid = nil
   begin
     File.open(File.join(output, 'native.log'), 'w') do |log|
-      pid = Process.spawn({'READALOUD_ORT_RESOURCE_TRACE' => '1'}, app, File.join(output, 'probe'), out: log, err: log)
+      pid = Process.spawn(environment, app, File.join(output, 'probe'), out: log, err: log)
       Timeout.timeout(180) { Process.waitpid(pid) }
       metadata[:process_exit] = $?.exitstatus
       pid = nil

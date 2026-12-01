@@ -7,6 +7,7 @@ require 'json'
 require 'timeout'
 require 'open3'
 require 'etc'
+require_relative 'qa_desktop'
 
 # Keep the three locations separate: prepareKokoroAssets and the voice manager
 # reuse nonempty/installed Application Support files, even after a new build.
@@ -70,6 +71,8 @@ if $PROGRAM_NAME == __FILE__
                                    'Print CFBundleIdentifier', plist)
   abort 'Build with PRODUCT_BUNDLE_IDENTIFIER=com.kellyjanderson.readAloud.p0 first' unless
     status.success? && bundle_id.strip == 'com.kellyjanderson.readAloud.p0'
+  bundle = File.expand_path('../..', File.dirname(app))
+  environment = QADesktop.process_environment(bundle).merge('READALOUD_ORT_RESOURCE_TRACE' => '1')
   FileUtils.mkdir_p(output)
   root = File.expand_path('..', __dir__)
   bundled_assets = File.expand_path('../Frameworks/App.framework/Resources/flutter_assets/assets/kokoro', File.dirname(app))
@@ -100,7 +103,7 @@ if $PROGRAM_NAME == __FILE__
   pid = nil
   begin
     File.open(log_path, 'w') do |log|
-      pid = Process.spawn({'READALOUD_ORT_RESOURCE_TRACE' => '1'}, app,
+      pid = Process.spawn(environment, app,
                           '--headless', '--voice', 'af_bella', '--output',
                           File.join(output, 'aba.wav'), probe_fixture,
                           out: log, err: log, chdir: root)

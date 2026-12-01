@@ -19,8 +19,14 @@ module BlackHoleQA
     unless devices.any? { |d| d['_name'] == NAME && d['coreaudio_device_output'].to_i == 16 && d['coreaudio_device_input'].to_i == 16 }
       abort 'BlackHole 16ch is unavailable. Enable the driver before starting this test.'
     end
-    ['/usr/bin/open', '-g', *(new_instance ? ['-n'] : []), '-a', bundle, '--env', "READALOUD_QA_OUTPUT_DEVICE_UID=#{UID}",
-     '--env', QADesktop.launch_environment(bundle)]
+    environment = QADesktop.process_environment(bundle, background_only: false)
+    environment['READALOUD_QA_OUTPUT_DEVICE_UID'] = UID
+    unless new_instance
+      guard = File.join(__dir__, 'qa_document_target.swift')
+      assertions = environment.map { |key, value| "#{key}=#{value}" }
+      abort 'Could not verify the QA document target.' unless system('/usr/bin/swift', guard, bundle, *assertions)
+    end
+    QADesktop.background_open_command(bundle, new_instance: new_instance, environment: environment)
   end
 end
 

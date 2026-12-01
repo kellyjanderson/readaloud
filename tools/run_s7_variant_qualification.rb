@@ -9,6 +9,7 @@ require 'digest'
 require 'fileutils'
 require 'timeout'
 require 'rbconfig'
+require_relative 'qa_desktop'
 
 MODES = %w[default-policy cached-bf16 cached-8bit cached-4bit cached-aba online-cancel-retry].freeze
 abort 'Usage: run_s7_variant_qualification.rb APP MODE NEW_OUTPUT CAPTURE' unless ARGV.size == 4
@@ -46,6 +47,10 @@ abort 'Signature failure' unless system(RbConfig.ruby, File.join(__dir__, 'verif
 identity = IO.popen(['/usr/libexec/PlistBuddy', '-c', 'Print :CFBundleIdentifier', File.join(bundle, 'Contents/Info.plist')], &:read).strip
 abort 'Requires isolated mlxPlaybackTest identity' unless identity.match?(/\Acom\.kellyjanderson\.readAloud\.mlxPlaybackTest(?:\.[A-Za-z0-9-]+)*\z/)
 abort 'QA app already running' unless IO.popen(['/usr/bin/pgrep', '-f', '^' + Regexp.escape(app) + '( |$)'], &:read).split.empty?
+environment = QADesktop.process_environment(bundle).merge(
+  'HF_HUB_OFFLINE' => mode == 'online-cancel-retry' ? nil : '1',
+  'READALOUD_MLX_PYTHON' => nil, 'READALOUD_MLX_TTS_MODEL_PATH' => nil, 'READALOUD_S7_INSPECT' => nil
+)
 FileUtils.mkdir_p(output)
 receipt = File.join(output, 'receipt.json')
 log_path = File.join(output, 'app.log')
@@ -55,6 +60,7 @@ result = {schema: 'readaloud-native-variant-runner-v1', mode: mode,
           primaryCaptureExecutableSha256: Digest::SHA256.file(capture).hexdigest,
           passed: false, nativePassed: false, normalQuit: false,
           appExitVerified: false, forcedCleanup: false, remainingOwnedPids: [],
+          applicationActivationRequested: false,
           frameworkSha256: Digest::SHA256.file(File.join(bundle, 'Contents/Frameworks/App.framework/App')).hexdigest,
           executableSha256: Digest::SHA256.file(app).hexdigest,
           maxMlxChildren: 0, observedMlxSamples: 0, processEvents: [], errors: [],
@@ -223,10 +229,7 @@ end
 
 begin
   log = File.open(log_path, 'w')
-  env = {'HF_HUB_OFFLINE' => mode == 'online-cancel-retry' ? nil : '1',
-         'READALOUD_MLX_PYTHON' => nil, 'READALOUD_MLX_TTS_MODEL_PATH' => nil,
-         'READALOUD_S7_INSPECT' => nil}
-  pid = Process.spawn(env, app, mode, receipt, out: log, err: log, pgroup: true)
+  pid = Process.spawn(environment, app, mode, receipt, out: log, err: log, pgroup: true)
   result[:pid] = pid
   # Scope display-idle prevention to this exact owned app. This neither unlocks
   # the Mac nor changes its lock/security settings, and is reaped in cleanup.
@@ -245,7 +248,6 @@ begin
       scope: 'Independent diagnostic recording; primary acceptance gates remain unchanged'}
   end
   deadline = Process.clock_gettime(Process::CLOCK_MONOTONIC) + 270
-  activated = false
   capture_ready = false
   until File.exist?(receipt)
     raise 'Native app exited before receipt' if Process.waitpid(pid, Process::WNOHANG)
@@ -293,10 +295,6 @@ begin
       capture_ready = true
       result[:captureReadyObservedUnixMicros] = (Time.now.to_r * 1_000_000).to_i
     end
-    if !activated && File.read(log_path).include?('S7_VARIANT_NATIVE_STARTED')
-      activated = system('/usr/bin/osascript', '-e', "tell application #{bundle.inspect} to activate")
-      raise 'Could not activate test app' unless activated
-    end
     children = IO.popen(['/usr/bin/pgrep', '-P', pid.to_s], &:read).split.map(&:to_i)
     owned |= children
     rows = children.empty? ? '' : IO.popen(['/bin/ps', '-ww', '-p', children.join(','), '-o', 'pid=,command='], &:read)
@@ -317,7 +315,6 @@ begin
   raise 'Native/runner primary capture mode mismatch' unless
     native.fetch('primaryCaptureMode', 'screen-capture-kit') == primary_capture_mode
   result[:nativePassed] = native['passed'] == true
-  result[:applicationActivationRequested] = activated
   if replay_mode
     raise 'Wrong replay diagnostic receipt' unless native['queueReplayDiagnostic'] == true &&
       native['replayMode'] == replay_mode && native['passed'] == false

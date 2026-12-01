@@ -3,7 +3,7 @@
 <plist version="1.0">
 <dict>
 	<key>ReadAloudQADesktopRoutingVersion</key>
-	<integer>1</integer>
+	<integer>2</integer>
 	<key>ReadAloudQAOutputRoutingVersion</key>
 	<integer>1</integer>
 	<key>FLTEnableMergedPlatformUIThread</key>

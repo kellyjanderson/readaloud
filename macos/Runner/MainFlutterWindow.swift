@@ -62,6 +62,11 @@ class MainFlutterWindow: NSWindow {
   }
 
   override func awakeFromNib() {
+    if QADesktop.spaceID != nil {
+      level = .normal
+      collectionBehavior = [.managed, .fullScreenNone, .fullScreenDisallowsTiling]
+      if #available(macOS 13.0, *) { collectionBehavior.insert(.primary) }
+    }
     traceStartup("awake enter")
     let flutterViewController = FlutterViewController()
     traceStartup("FlutterViewController created")

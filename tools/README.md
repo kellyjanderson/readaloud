@@ -134,7 +134,7 @@ the receipt records the launcher's exit separately and never invents an app exit
 code. Use the same waveform comparison/startup summarizer as the direct runner.
 Both launch methods report the two-second goal and the five-second reusable-`.radoc` hard limit. The startup summarizer accepts an optional final `first-load` argument for a first load requiring preparation or synthesis, applying its ten-second hard limit. Its default class is `radoc` for these offline saved-book probes. Classification depends on the document reuse state, independently of cold/warm process state. The report records goal and hard-limit outcomes separately. `rc2_timing_report.rb` accepts `load_class: radoc|first-load` per case, independently of its process condition. Legacy `condition: radoc` selects the reusable-book limit; other legacy conditions select the first-load limit. Set `load_class` explicitly when cold/warm process state and document reuse differ.
 
-### Quiet macOS QA with BlackHole 16ch
+### Dedicated desktop for macOS QA
 
 Set up a dedicated Mission Control desktop once per Mac user:
 
@@ -148,6 +148,25 @@ using any existing Accessibility grant. If setup asks, click **+** once. Press
 selection across QA builds and checkouts. Reordering desktops preserves the
 assignment. Repeat setup if you delete the QA desktop.
 
+The native smoke and diagnostic runners use this desktop by default. Start
+them from a different desktop using a Read Aloud build with QA desktop routing.
+The LaunchServices runners request background launch. Direct runners pass the
+desktop setting to a background-only app instance. The app verifies window
+placement before revealing its window. A missing or currently visible QA
+desktop prevents launch.
+
+For a native test target without its own runner, pass the test executable
+and its arguments through the desktop launcher:
+
+```sh
+ruby tools/qa_desktop.rb /path/to/test.app/Contents/MacOS/read_aloud ARGUMENTS
+```
+
+When you supervise one of these launches, send the app its normal Quit event
+and verify the app and its children exit. Use a separate QA bundle for test data. Give the bundle a distinct identifier so subsequent document opens can verify the running QA instance.
+
+### Optional BlackHole 16ch capture
+
 Launch the ordinary QA app on that desktop with BlackHole selected:
 
 ```sh
@@ -159,8 +178,9 @@ With no arguments the launcher uses the Release build in its own checkout. To op
 It passes the same launch settings if the original QA instance has exited. The launcher checks
 the bundle's routing capability and the installed driver before starting the app.
 Each QA player checks the requested Core Audio device before load and Play and sets
-its AVQueuePlayer output before enqueuing audio. Before AppKit loads the main window, the process assigns itself to the saved Space. It checks the ordered window’s membership before revealing it. A missing or currently visible QA Space prevents launch. These settings last for that launch.
-Other Mac apps keep their usual output. Use an isolated QA bundle for test data.
+its AVQueuePlayer output before enqueuing audio. Other Mac apps keep their usual
+output. QA desktop placement also works with the runner's usual audio and capture
+options.
 
 For automated playback and capture, use the **offline playback test target**
 described above. Put the new output directory inside that app's sandbox:
