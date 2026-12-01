@@ -1,0 +1,301 @@
+{
+  "deviceIdentity": "Apple M5 Max/137438953472",
+  "modelCheckpoint": "mlx-community/fish-audio-drama-3-4bit@2b0c8028998533972e77359cce56b8bf1c5d6d4a",
+  "workerRevision": "8effd8f8cbcb6aa1b9355cc6120c2290f05eafd7",
+  "variants": {
+    "4bit": {
+      "observedWholeTreePeakBytes": 26059510280,
+      "admissionAdditionalEnvelopeBytes": 33000000000
+    }
+  },
+  "scope": "Ad hoc signed arm64 Flutter QA applications, independent sandbox identities, exact Mach lookup and binary hashes, launchctl bootstrap. Service and model load were shared. The native case held packet credit, cancelled A and normally quit A while B continued to EOF. Process taps captured each QA PID on its own BlackHole route. Registration through System Settings and human listening were outside these runs.",
+  "requests": {
+    "A": "The lantern burned beside the gate.",
+    "B": "Please bring the blue notebook."
+  },
+  "captureMetric": "Normalized full-reference and last-half-second correlations after sample-rate conversion. Off-diagonal entries compare the other voice and text.",
+  "cases": {
+    "native": {
+      "protocolVersion": 1,
+      "status": {
+        "A": {
+          "backend": "native",
+          "workerPID": 48550,
+          "protocolVersion": 1,
+          "status": "ready",
+          "sessionId": "A3EC6623-F819-43D4-98F1-D7702098D1D6",
+          "loadCount": 1,
+          "memory": {
+            "processIds": [
+              48415,
+              48430,
+              48550
+            ],
+            "physicalMemoryBytes": 137438953472,
+            "availableMemoryBytes": 60199534592,
+            "totalFootprintBytes": 12717747384
+          },
+          "modelIdentity": "fish-service-v1/native/fish_drama3_4bit@2b0c8028998533972e77359cce56b8bf1c5d6d4a",
+          "generation": "0FA797D0-9C0D-4BE6-B810-FBC0F11F5E79",
+          "ownerPID": 48430,
+          "modelId": "fish_drama3_4bit",
+          "checkpoint": "2b0c8028998533972e77359cce56b8bf1c5d6d4a"
+        },
+        "B": {
+          "status": "ready",
+          "workerPID": 48550,
+          "ownerPID": 48430,
+          "modelId": "fish_drama3_4bit",
+          "loadCount": 1,
+          "sessionId": "106E191C-8716-4C3D-83BB-23DA1D303BAF",
+          "checkpoint": "2b0c8028998533972e77359cce56b8bf1c5d6d4a",
+          "modelIdentity": "fish-service-v1/native/fish_drama3_4bit@2b0c8028998533972e77359cce56b8bf1c5d6d4a",
+          "generation": "0FA797D0-9C0D-4BE6-B810-FBC0F11F5E79",
+          "backend": "native",
+          "protocolVersion": 1,
+          "memory": {
+            "processIds": [
+              48415,
+              48430,
+              48550,
+              48585
+            ],
+            "physicalMemoryBytes": 137438953472,
+            "availableMemoryBytes": 48414982144,
+            "totalFootprintBytes": 23626059432
+          }
+        }
+      },
+      "peakMeasuredBytes": 26059510280,
+      "peakByPID": {
+        "48430": 13484584,
+        "48585": 43091072,
+        "48550": 25951586088,
+        "48415": 51348536
+      },
+      "precedingWarmSample": {
+        "at": 1796094751.85842,
+        "available": 48235872256,
+        "bytes": {
+          "48430": 11567656,
+          "48550": 23542776920,
+          "48415": 43648056
+        }
+      },
+      "firstWarmSample": {
+        "at": 1796094752.1302788,
+        "available": 48141500416,
+        "bytes": {
+          "48430": 11665960,
+          "48585": 33735784,
+          "48550": 23542826072,
+          "48415": 43664440
+        }
+      },
+      "observedJoinDeltaBytes": 33899624,
+      "captures": {
+        "A": {
+          "sha256": "1f30068ef03fbfa9758223d005d807e00ba64a2810b35c6a6cb97d1903453778",
+          "referenceSHA256": "cdf05a32e6251881391ddd07ea0216cb7815670c2f9857aa2b2452d3c59f84df",
+          "match": {
+            "A": {
+              "complete": 0.9988714011526582,
+              "tail": 0.9977745765941196,
+              "frame": 376322,
+              "referenceFrames": 109227
+            },
+            "B": {
+              "complete": 0.09222484359002726,
+              "tail": 0.043211451384185286,
+              "frame": 396858,
+              "referenceFrames": 93623
+            }
+          }
+        },
+        "B": {
+          "sha256": "e603ab7e79dd9df0897bd27a8b79eed91e0c51efb09940253c85fcf9a664ec94",
+          "referenceSHA256": "ce95d32ec8076d3e474fecf6e85a6c44c1c943e564bb882624a3d87313134b2f",
+          "match": {
+            "A": {
+              "complete": 0.07308012021938592,
+              "tail": 0.017942647223706535,
+              "frame": 1055962,
+              "referenceFrames": 109227
+            },
+            "B": {
+              "complete": 0.9995202228306337,
+              "tail": 0.9978684076468826,
+              "frame": 1076499,
+              "referenceFrames": 93623
+            }
+          }
+        }
+      },
+      "normalQuit": {
+        "A": "PID 48415: exited after normal Quit",
+        "B": "PID 48585: exited after normal Quit"
+      },
+      "activation": {
+        "A": {
+          "initial": 0,
+          "events": []
+        },
+        "B": {
+          "initial": 0,
+          "events": []
+        }
+      },
+      "lastLeaseWorkerExited": true,
+      "survivingProcessesAfterJobRemoval": [],
+      "defaultOutput": [
+        [
+          "MacBook Pro Speakers"
+        ],
+        [
+          "MacBook Pro Speakers"
+        ]
+      ]
+    },
+    "python": {
+      "protocolVersion": 1,
+      "status": {
+        "A": {
+          "status": "ready",
+          "workerPID": 49273,
+          "memory": {
+            "processIds": [
+              49083,
+              49102,
+              49273
+            ],
+            "physicalMemoryBytes": 137438953472,
+            "availableMemoryBytes": 49293606912,
+            "totalFootprintBytes": 22325724944
+          },
+          "protocolVersion": 1,
+          "loadCount": 1,
+          "generation": "3252C242-3F3A-4A48-99E9-EEDCE6AF36EC",
+          "checkpoint": "2b0c8028998533972e77359cce56b8bf1c5d6d4a",
+          "backend": "python",
+          "ownerPID": 49102,
+          "sessionId": "AADB2AD6-EFEC-4103-BE17-0E5884A9087E",
+          "modelIdentity": "fish-service-v1/python/fish_drama3_4bit@2b0c8028998533972e77359cce56b8bf1c5d6d4a",
+          "modelId": "fish_drama3_4bit"
+        },
+        "B": {
+          "modelId": "fish_drama3_4bit",
+          "checkpoint": "2b0c8028998533972e77359cce56b8bf1c5d6d4a",
+          "generation": "3252C242-3F3A-4A48-99E9-EEDCE6AF36EC",
+          "modelIdentity": "fish-service-v1/python/fish_drama3_4bit@2b0c8028998533972e77359cce56b8bf1c5d6d4a",
+          "backend": "python",
+          "protocolVersion": 1,
+          "status": "ready",
+          "loadCount": 1,
+          "memory": {
+            "processIds": [
+              49083,
+              49102,
+              49273,
+              49318
+            ],
+            "physicalMemoryBytes": 137438953472,
+            "availableMemoryBytes": 45554696192,
+            "totalFootprintBytes": 24985457136
+          },
+          "ownerPID": 49102,
+          "workerPID": 49273,
+          "sessionId": "45178E63-5670-4C61-B217-D6F08B685D33"
+        }
+      },
+      "peakMeasuredBytes": 25882940032,
+      "peakByPID": {
+        "49273": 25779734456,
+        "49083": 46859320,
+        "49102": 13435456,
+        "49318": 42910800
+      },
+      "precedingWarmSample": {
+        "at": 1796094815.541753,
+        "available": 45359939584,
+        "bytes": {
+          "49273": 24899422064,
+          "49083": 43713592,
+          "49102": 11600424
+        }
+      },
+      "firstWarmSample": {
+        "at": 1796094815.828574,
+        "available": 45244088320,
+        "bytes": {
+          "49273": 24899422064,
+          "49083": 43713592,
+          "49102": 11682344,
+          "49318": 33702992
+        }
+      },
+      "observedJoinDeltaBytes": 33784912,
+      "captures": {
+        "A": {
+          "sha256": "7753ac127c4c0680ca576de1729585d4d7372a64259864cc0bc35b3e0665f946",
+          "referenceSHA256": "ba83fa0fb8b1ec6246a2f3b2b40f267007c0cb8d6e2191bf64f7f161314fea7f",
+          "match": {
+            "A": {
+              "complete": 0.9989211685346108,
+              "tail": 0.997745787455877,
+              "frame": 228608,
+              "referenceFrames": 111456
+            },
+            "B": {
+              "complete": 0.11485071574897339,
+              "tail": -0.001665819698932364,
+              "frame": 262259,
+              "referenceFrames": 100311
+            }
+          }
+        },
+        "B": {
+          "sha256": "10e9e96069036c39f732c9f53328b44dacd107cbf3f60958cf088aa560c2252b",
+          "referenceSHA256": "973cb8007b8308fe944673ed310bdce6c7ae50d5d8c56a98d2c92ef0fd54c5fa",
+          "match": {
+            "A": {
+              "complete": 0.07802797737801459,
+              "tail": 0.052336594845405114,
+              "frame": 873306,
+              "referenceFrames": 111456
+            },
+            "B": {
+              "complete": 0.9995685873275428,
+              "tail": 0.9972180611875037,
+              "frame": 906958,
+              "referenceFrames": 100311
+            }
+          }
+        }
+      },
+      "normalQuit": {
+        "A": "PID 49083: exited after normal Quit",
+        "B": "PID 49318: exited after normal Quit"
+      },
+      "activation": {
+        "A": {
+          "events": [],
+          "initial": 0
+        },
+        "B": {
+          "initial": 0,
+          "events": []
+        }
+      },
+      "lastLeaseWorkerExited": true,
+      "survivingProcessesAfterJobRemoval": [],
+      "defaultOutput": [
+        [
+          "MacBook Pro Speakers"
+        ],
+        [
+          "MacBook Pro Speakers"
+        ]
+      ]
+    }
+  }
+}
