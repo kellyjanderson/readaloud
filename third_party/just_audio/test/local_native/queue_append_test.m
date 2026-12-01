@@ -157,6 +157,7 @@
 @property NSLock *clockLock;
 @property (copy) void (^pendingSeek)(BOOL);
 @property CMTime seekTarget;
+@property CMTime forwardPlaybackEndTime;
 @end
 @implementation PlayPositionItem
 - (instancetype)init {
@@ -344,6 +345,33 @@ static TestPlayer *removalPlayer(NSArray<TestSource *> *s, NSArray *order, NSArr
     return p;
 }
 
+static void pcmPacketSeekScenario(void) {
+    CMTime end = CMTimeMake(19160, 24000);
+    CMTime micros = CMTimeMake(16958, 1000000);
+    for (NSNumber *optIn in @[@NO, @YES]) {
+        NSArray<TestSource *> *s = sources(2, NO);
+        TestPlayer *p = removalPlayer(s, @[@0,@1], @[s[0].item,s[1].item], 0, NO);
+        [p setValue:optIn forKey:@"_readAloudFiniteLocalWavQueue"];
+        s[1].readAloudPcmDuration = end;
+        [p updateOrder];
+        __block BOOL finished = NO;
+        [p seek:micros index:@1 completionHandler:^(BOOL ok) { finished = ok; }];
+        NSCAssert(finished && s[1].seeks == optIn.unsignedIntegerValue,
+            @"tagged packet skipped a small cross-item seek or changed generic media seeking");
+    }
+
+    UriAudioSource *source = [[UriAudioSource alloc] initWithId:@"exact-pcm-grid"];
+    PlayPositionItem *item = [PlayPositionItem new];
+    [source setValue:item forKey:@"_playerItem"];
+    source.readAloudPcmDuration = end;
+    [source seek:micros completionHandler:^(BOOL finished) {}];
+    NSCAssert(item.forwardPlaybackEndTime.value == 19160 && item.forwardPlaybackEndTime.timescale == 24000,
+        @"native packet endpoint is not in source frames");
+    NSCAssert(item.seekTarget.value == 407 && item.seekTarget.timescale == 24000,
+        @"native seek did not land on the exact PCM frame");
+    NSLog(@"PASS: precise PCM packet endpoint and cross-item seek (recording queue; no app/audio)");
+}
+
 static void localAssets(NSArray<TestSource *> *s, BOOL local) {
     for (TestSource *source in s) {
         // The .data suffix deliberately carries no format evidence. These are
@@ -519,6 +547,7 @@ int main(void) {
         unsetenv("READALOUD_QUEUE_SKIP_LOOP_OFF_REWIND");
         const char *playScenario = getenv("READALOUD_PLAY_POSITION_SCENARIO");
         playPositionScenarios(playScenario != NULL);
+        if (!playScenario) pcmPacketSeekScenario();
         if (playScenario) return 0;
         productionBoundaryScenarios();
         NSArray<TestSource *> *s = sources(4, NO);

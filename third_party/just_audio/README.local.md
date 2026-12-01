@@ -135,6 +135,25 @@ and `physicalHeadIndexDiagnostic` independently; QA-flag evidence does not prove
 production adoption. Source/fixture verification does not establish running-app
 continuity or human listening acceptance.
 
+### Frame coordinates for streamed speech packets
+
+The reader checks each validated packet's half-open placement against its
+predecessor within the same render. Packet files contain their complete placed
+PCM. The existing scene preparation owner applies the legacy raw-scene onset
+policy once, before creating a packet's placement. The queue applies no onset,
+silence or fade rule at a packet file boundary.
+
+An explicitly tagged PCM packet supplies its frame count and sample rate to
+the finite local WAV player. Its native item uses precise timing and a rational
+end time in source frames. Native seeks round the position to that source grid
+and perform cross-item seeks even for offsets below the upstream 100 ms
+shortcut. A newer seek, load or disposal prevents an obsolete cross-item packet
+seek callback from changing the playback state. Device rate conversion belongs
+to AVFoundation. The existing queue owner, forward credit, generation checks and
+artifact lifetime remain in force. An underrun waits for the next placement.
+Resuming playback releases the producer to supply following packets while the
+native Play request is pending.
+
 ## Focused verification
 
 Run the native recording-queue test on macOS with Xcode and an installed Flutter

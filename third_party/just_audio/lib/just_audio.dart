@@ -2891,6 +2891,58 @@ class ProgressiveAudioSource extends UriAudioSource {
       );
 }
 
+/// One validated, complete PCM packet file in the finite local WAV queue.
+/// The application owns render ordering and any legacy correction. The
+/// native player receives the original frame grid for playback and seeking.
+class ReadAloudPcmPacketAudioSource extends ProgressiveAudioSource {
+  ReadAloudPcmPacketAudioSource(
+    String path, {
+    required this.sampleRate,
+    required this.frameCount,
+  }) : super(
+         Uri.file(path),
+         options: const ProgressiveAudioSourceOptions(
+           darwinAssetOptions: DarwinAssetOptions(
+             preferPreciseDurationAndTiming: true,
+           ),
+         ),
+       ) {
+    RangeError.checkValueInInterval(sampleRate, 1, 1000000, 'sampleRate');
+    RangeError.checkValueInInterval(frameCount, 1, 0x7fffffff, 'frameCount');
+  }
+
+  final int sampleRate;
+  final int frameCount;
+
+  @override
+  AudioSourceMessage _toMessage() => _ReadAloudPcmPacketMessage(
+    id: _id,
+    uri: _effectiveUri.toString(),
+    options: options?._toMessage(),
+    sampleRate: sampleRate,
+    frameCount: frameCount,
+  );
+}
+
+class _ReadAloudPcmPacketMessage extends ProgressiveAudioSourceMessage {
+  _ReadAloudPcmPacketMessage({
+    required super.id,
+    required super.uri,
+    required super.options,
+    required this.sampleRate,
+    required this.frameCount,
+  });
+
+  final int sampleRate;
+  final int frameCount;
+
+  @override
+  Map<dynamic, dynamic> toMap() => {
+    ...super.toMap(),
+    'readAloudPcmPacket': {'sampleRate': sampleRate, 'frameCount': frameCount},
+  };
+}
+
 /// An [AudioSource] representing a DASH stream. The following URI schemes are
 /// supported:
 ///

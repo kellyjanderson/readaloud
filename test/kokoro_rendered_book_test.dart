@@ -425,6 +425,7 @@ void main() {
       );
       await _until(() => player.sources.length == 2);
       expect(player.playCalls, 1);
+      expect(player.pcmPackets, [(1000, 500), (1000, 500)]);
       expect(done.isCompleted, isFalse);
       expect(progress.single.chunkId, 'scene');
       expect(progress.single.chunkAudioDuration, isNull);
@@ -452,6 +453,67 @@ void main() {
       expect(player.addCalls, 1);
       expect(errors, isEmpty);
       expect(engine.debugPlaybackPinCount, 0);
+    },
+  );
+
+  test(
+    'a recovered packet keeps pulling while native Play is still pending',
+    () async {
+      final temp = Directory.systemTemp.createTempSync('packet-recovery-');
+      addTearDown(() => temp.deleteSync(recursive: true));
+      final player = _FakePlayer();
+      final engine = _NoModelEngine(player);
+      addTearDown(() => _close(engine));
+      final withheld = Completer<TtsRenderedAudioRequest?>();
+      final nativePlay = Completer<void>();
+      final done = Future.value(
+        const TtsRenderedSceneCompletion(
+          sceneId: 'scene',
+          frameCount: 1500,
+          packetCount: 3,
+          duration: Duration(milliseconds: 1500),
+          onsetTrimFrames: 0,
+        ),
+      );
+      final errors = <String>[];
+      engine.onError = errors.add;
+      var completed = 0;
+      engine.onComplete = () => completed++;
+      await engine.playRendered(
+        _packetScene(
+          temp,
+          done,
+          continuation: TtsRenderedAudioContinuation(
+            next: (_, _) => withheld.future,
+          ),
+        ),
+      );
+      await _until(() => player.playCalls == 1);
+      player.complete();
+      expect(completed, 0);
+      player.playGate = nativePlay;
+      withheld.complete(
+        _packetScene(
+          temp,
+          done,
+          index: 1,
+          start: 500,
+          continuation: TtsRenderedAudioContinuation(
+            next: (_, _) async =>
+                _packetScene(temp, done, index: 2, start: 1000),
+          ),
+        ),
+      );
+      await _until(() => player.sources.length == 3);
+      expect(player.playCalls, 2);
+      expect(player.seekTargets, [(Duration.zero, 1)]);
+      expect(player.pcmPackets, [(1000, 500), (1000, 500), (1000, 500)]);
+      expect(nativePlay.isCompleted, isFalse);
+      player.moveTo(2);
+      player.complete();
+      nativePlay.complete();
+      await _until(() => completed == 1);
+      expect(errors, isEmpty);
     },
   );
 
@@ -1095,8 +1157,11 @@ class _FakePlayer extends Fake implements AudioPlayer {
   final positions = StreamController<Duration>.broadcast(sync: true);
   final indexes = StreamController<int?>.broadcast(sync: true);
   final sources = <String>[];
+  final pcmPackets = <(int, int)>[];
   Completer<void>? installGate;
   Completer<void>? removeGate;
+  Completer<void>? playGate;
+  final seekTargets = <(Duration?, int?)>[];
   var nativeHeadIndex = 0;
   var removeCalls = 0;
   final removalRanges = <(int, int)>[];
@@ -1123,6 +1188,8 @@ class _FakePlayer extends Fake implements AudioPlayer {
   @override
   double get speed => 1;
   @override
+  bool get readAloudFiniteLocalWavQueue => true;
+  @override
   Future<void> setVolume(double volume) async {}
   @override
   Future<Duration?> setAudioSources(
@@ -1142,7 +1209,13 @@ class _FakePlayer extends Fake implements AudioPlayer {
     return null;
   }
 
-  String _path(AudioSource source) => (source as UriAudioSource).uri.path;
+  String _path(AudioSource source) {
+    if (source is ReadAloudPcmPacketAudioSource) {
+      pcmPackets.add((source.sampleRate, source.frameCount));
+    }
+    return (source as UriAudioSource).uri.path;
+  }
+
   @override
   Future<void> addAudioSource(AudioSource source) async {
     addCalls++;
@@ -1173,6 +1246,7 @@ class _FakePlayer extends Fake implements AudioPlayer {
   Future<void> play() async {
     playCalls++;
     _state = PlayerState(true, ProcessingState.ready);
+    await playGate?.future;
   }
 
   @override
@@ -1181,6 +1255,7 @@ class _FakePlayer extends Fake implements AudioPlayer {
   Future<void> stop() async {}
   @override
   Future<void> seek(Duration? position, {int? index}) async {
+    seekTargets.add((position, index));
     if (index != null) _index = index;
     _state = PlayerState(true, ProcessingState.ready);
   }
