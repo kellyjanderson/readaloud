@@ -150,6 +150,51 @@ class CanonicalPreparedRange {
       bounds.wordStart <= documentWord && documentWord < bounds.wordEnd;
 }
 
+/// One canonical range alongside the existing operation and credit envelope.
+/// Construct on the preparation or checkpoint worker before publication.
+class CanonicalPreparationPublication extends DocumentPreparationPublication {
+  CanonicalPreparationPublication(DocumentPreparationPublication publication)
+    : this._(
+        publication,
+        CanonicalPreparedRange.fromFragment(
+          sourceRevision: canonicalPreparedSourceRevision(
+            publication.request.effectiveSourceRevision,
+          ),
+          bounds: publication.range,
+          fragment: publication.fragment,
+          coverage: (
+            text:
+                publication.coverage.containsAll(const {
+                  PreparationStage.normalization,
+                  PreparationStage.mapping,
+                })
+                ? RangeCoverage.complete
+                : RangeCoverage.unknown,
+            analysis: publication.coverage.contains(PreparationStage.analysis)
+                ? RangeCoverage.complete
+                : RangeCoverage.unknown,
+            audio: RangeCoverage.absent,
+          ),
+        ),
+      );
+
+  CanonicalPreparationPublication._(
+    DocumentPreparationPublication publication,
+    this.canonicalRange,
+  ) : super(
+        request: publication.request,
+        sequence: publication.sequence,
+        range: canonicalRange.bounds,
+        fragment: canonicalRange.fragment,
+        coverage: publication.coverage,
+        progress: publication.progress,
+        isLast: publication.isLast,
+        serializedFragment: publication.serializedFragment,
+      );
+
+  final CanonicalPreparedRange canonicalRange;
+}
+
 PreparedTextMapping _preparedTextMapping(
   PositionMapEntry entry,
   Map<String, String> display,
