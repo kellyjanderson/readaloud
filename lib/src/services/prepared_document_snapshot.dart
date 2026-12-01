@@ -1,11 +1,197 @@
 import 'dart:typed_data';
 
 import '../models/display_document.dart';
+import '../models/document_preparation.dart';
 import '../models/normalized_import_result.dart';
 import '../models/position_map.dart';
 import '../models/pronunciation_artifact.dart';
 import '../models/reader_document.dart';
+import '../models/speech_annotation.dart';
 import '../models/speech_document.dart';
+
+/// Identity supplied by the source or saved-book owner. A range-local
+/// fingerprint and a playback request revision are separate identities.
+extension type const PreparedSourceRevision(String value) {}
+
+/// A stable start position in one source revision and coordinate space.
+/// The locator can retain the containing member or page when available.
+typedef PreparedRangeAnchor = ({
+  PreparedSourceRevision revision,
+  String sourceUnit,
+  String? sourceLocator,
+  int sourceOffset,
+});
+
+enum RangeCoverage {
+  /// The producer has no coverage result for this window.
+  unknown,
+
+  /// The producer knows this window has no coverage for this domain.
+  absent,
+  partial,
+  complete,
+}
+
+/// Each status describes just this window. A complete window can occur after
+/// an unprepared prefix, and does not establish document EOF or publication.
+typedef PreparedRangeCoverage = ({
+  RangeCoverage text,
+  RangeCoverage analysis,
+  RangeCoverage audio,
+});
+
+/// Half-open UTF-16 offsets in a named display block's plain text or speech
+/// segment's normalized text. The two texts can differ in length and content.
+typedef PreparedTextSpan = ({String id, int startUtf16, int endUtf16});
+
+/// Relates whole spans at the source map's confidence. It implies neither
+/// character-to-character alignment nor a word-precise display position.
+typedef PreparedTextMapping = ({
+  String entryId,
+  PreparedTextSpan display,
+  PreparedTextSpan spoken,
+  double confidence,
+});
+
+/// Common data-only preparation window for source, checkpoint and saved-book
+/// producers. Each producer owns revision verification and session admission.
+class CanonicalPreparedRange {
+  factory CanonicalPreparedRange.fromFragment({
+    required PreparedSourceRevision sourceRevision,
+    required PreparedDocumentRange bounds,
+    required ReaderDocument fragment,
+    required PreparedRangeCoverage coverage,
+  }) {
+    if (sourceRevision.value.trim().isEmpty ||
+        bounds.sourceUnit.trim().isEmpty ||
+        bounds.sourceStart < 0 ||
+        bounds.sourceEnd < bounds.sourceStart ||
+        bounds.wordStart < 0 ||
+        bounds.wordEnd - bounds.wordStart != fragment.wordCount ||
+        bounds.segmentStart < 0 ||
+        bounds.segmentEnd - bounds.segmentStart !=
+            fragment.speechDocument.segments.length) {
+      throw const FormatException('Invalid prepared range identity or bounds');
+    }
+    final display = {
+      for (final block in fragment.displayDocument.blocks)
+        block.blockId: block.plainText,
+    };
+    final segments = {
+      for (final segment in fragment.speechDocument.segments)
+        segment.segmentId: segment,
+    };
+    final mappings = [
+      for (final entry in fragment.positionMap.entries)
+        _preparedTextMapping(entry, display, segments),
+    ];
+    final directions = <SpeechAnnotation>[];
+    for (final annotation in fragment.baseSpeechAnnotations.annotations) {
+      if (annotation.source != SpeechAnnotationSource.explicitSourceMetadata &&
+          annotation.source != SpeechAnnotationSource.userOverride) {
+        continue;
+      }
+      final segment = segments[annotation.segmentId];
+      if (segment == null || annotation.endWord > segment.wordCount) {
+        throw const FormatException(
+          'Direction is outside its prepared segment',
+        );
+      }
+      directions.add(annotation);
+    }
+    return CanonicalPreparedRange._(
+      anchor: (
+        revision: sourceRevision,
+        sourceUnit: bounds.sourceUnit,
+        sourceLocator: bounds.sourceLocator,
+        sourceOffset: bounds.sourceStart,
+      ),
+      bounds: bounds,
+      fragment: freezePreparedDocument(fragment),
+      coverage: coverage,
+      mappings: List.unmodifiable(mappings),
+      directions: List.unmodifiable(directions),
+    );
+  }
+
+  const CanonicalPreparedRange._({
+    required this.anchor,
+    required this.bounds,
+    required this.fragment,
+    required this.coverage,
+    required this.mappings,
+    required this.directions,
+  });
+
+  final PreparedRangeAnchor anchor;
+
+  /// Global half-open source, word and segment coordinates. Character offsets
+  /// in [mappings] and word offsets in [directions] remain fragment-local.
+  final PreparedDocumentRange bounds;
+  final ReaderDocument fragment;
+  final PreparedRangeCoverage coverage;
+  final List<PreparedTextMapping> mappings;
+  final List<SpeechAnnotation> directions;
+
+  bool containsWord(int documentWord) =>
+      bounds.wordStart <= documentWord && documentWord < bounds.wordEnd;
+}
+
+PreparedTextMapping _preparedTextMapping(
+  PositionMapEntry entry,
+  Map<String, String> display,
+  Map<String, SpeechSegment> segments,
+) {
+  final displayText = display[entry.displayBlockId];
+  final segment = segments[entry.speechSegmentId];
+  if (displayText == null ||
+      segment == null ||
+      entry.speechStartWord < 0 ||
+      entry.speechStartWord >= entry.speechEndWord ||
+      entry.speechEndWord > segment.wordSpans.length ||
+      !entry.confidence.isFinite ||
+      entry.confidence < 0 ||
+      entry.confidence > 1) {
+    throw const FormatException('Invalid prepared position mapping');
+  }
+  return (
+    entryId: entry.entryId,
+    display: _checkedTextSpan(
+      entry.displayBlockId,
+      displayText,
+      entry.displayStart,
+      entry.displayEnd,
+    ),
+    spoken: _checkedTextSpan(
+      entry.speechSegmentId,
+      segment.normalizedText,
+      segment.wordSpans[entry.speechStartWord].startUtf16,
+      segment.wordSpans[entry.speechEndWord - 1].endUtf16,
+    ),
+    confidence: entry.confidence,
+  );
+}
+
+PreparedTextSpan _checkedTextSpan(String id, String text, int start, int end) {
+  if (start < 0 ||
+      end < start ||
+      end > text.length ||
+      _splitsSurrogatePair(text, start) ||
+      _splitsSurrogatePair(text, end)) {
+    throw const FormatException('Invalid prepared UTF-16 span');
+  }
+  return (id: id, startUtf16: start, endUtf16: end);
+}
+
+bool _splitsSurrogatePair(String text, int offset) {
+  if (offset == 0 || offset == text.length) return false;
+  final previous = text.codeUnitAt(offset - 1);
+  final current = text.codeUnitAt(offset);
+  return previous >= 0xd800 &&
+      previous <= 0xdbff &&
+      current >= 0xdc00 &&
+      current <= 0xdfff;
+}
 
 /// Runs on the preparation worker. Does not render, normalize or analyze again.
 ReaderDocument freezePreparedDocument(ReaderDocument document) {
