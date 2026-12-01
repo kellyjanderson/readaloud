@@ -23,6 +23,6 @@ let package = Package(
                 .product(name: "Tokenizers", package: "swift-transformers")],
             exclude: ["Models/VoxtralTTS/README.md"]
         ),
-        .executableTarget(name: "VoxtralNativeWorker", dependencies: ["MLXAudioTTS", "MLXAudioCore", mlx]),
+        .executableTarget(name: "VoxtralNativeWorker", dependencies: ["MLXAudioTTS", "MLXAudioCore", mlx, nn]),
     ]
 )

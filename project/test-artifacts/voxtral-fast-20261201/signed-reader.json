@@ -1,0 +1,183 @@
+{
+  "scope": "Three original N01 lines opened as three documents in a signed arm64 QA reader, admitted through its authenticated shared service and captured by exact reader PID.",
+  "testedAppSourceCommit": "1188d8bbdb01e785b682cf319db8173f63c4e253",
+  "datePacific": "2026-12-01",
+  "checkpoint": "mlx-community/Voxtral-4B-TTS-2603-mlx-bf16@dd85c02adbae551f5bb29ded35ee60ccdfb90927",
+  "artifactModelIdentity": "fish-service-v1/native/voxtral_4b_fast@dd85c02adbae551f5bb29ded35ee60ccdfb90927",
+  "runtimeVersion": "voxtral-4b-affine4-g64-shared-native-v1",
+  "package": {
+    "readerCDHash": "183dd2fd39bb026f3cdffb7a377986fe182b46f7",
+    "serviceCDHash": "04d4ff40010d70859375798bb4c5847dd4cb2ede",
+    "workerCDHash": "c8fdf52aac6958c901f4250d33bf2d970745c392",
+    "workerSHA256": "d5226753d4d4230038f93b98f61da9e950cce3d65d8c1adcf9593c75f6739792",
+    "metalSHA256": "1802f1eba2f0997d4eb0e538b64b261dd21e7fd7f3847b955361f272f4bbf69f",
+    "darwinArch": "arm64",
+    "minimumWorkerMacOS": "15.0 (Mach-O load command)",
+    "dartDefine": "READALOUD_NATIVE_VOXTRAL_FAST=true",
+    "nestedCodeSigned": true,
+    "embeddedPython": false,
+    "embeddedModelWeights": false
+  },
+  "isolation": {
+    "dedicatedQADesktop": true,
+    "backgroundLaunchAndDocumentOpen": true,
+    "readOnlyCheckpoint": true,
+    "networkDenied": true,
+    "quietRouteArmedBeforePlay": true,
+    "outputUIDs": [
+      "BlackHole16ch_UID"
+    ],
+    "systemDefaultOutputUnchanged": true,
+    "preexistingReaderPIDsUnchanged": true,
+    "observedTargetActivations": 0,
+    "normalQuitVerified": true,
+    "ownedProcessSurvivors": 0
+  },
+  "verification": {
+    "progressObservations": 36,
+    "firstObservedByteCount": 134221868,
+    "lastObservedByteCount": 8028325443,
+    "totalBytes": 8037603763,
+    "stages": [
+      "modelCache",
+      "modelLoad",
+      "modelVerification",
+      "modelLoading",
+      "modelQuantization"
+    ]
+  },
+  "quantization": {
+    "bits": 4,
+    "groupSize": 64,
+    "mode": "affine",
+    "appProgress": [
+      {
+        "completed": 0,
+        "total": 208,
+        "unit": "layers",
+        "state": "running"
+      },
+      {
+        "completed": 32,
+        "total": 208,
+        "unit": "layers",
+        "state": "running"
+      },
+      {
+        "completed": 128,
+        "total": 208,
+        "unit": "layers",
+        "state": "running"
+      },
+      {
+        "completed": 208,
+        "total": 208,
+        "unit": "layers",
+        "state": "finalizing"
+      }
+    ]
+  },
+  "observedWorkerProcessCount": 1,
+  "maxObserved50msTimerIntervalMillis": 53,
+  "turns": [
+    {
+      "voice": "casual_female",
+      "wordCount": 6,
+      "synthesisCalls": 1,
+      "spoken": [
+        {
+          "start": 0,
+          "end": 6
+        }
+      ]
+    },
+    {
+      "voice": "casual_male",
+      "wordCount": 5,
+      "synthesisCalls": 1,
+      "spoken": [
+        {
+          "start": 0,
+          "end": 5
+        }
+      ]
+    },
+    {
+      "voice": "casual_female",
+      "wordCount": 5,
+      "synthesisCalls": 1,
+      "spoken": [
+        {
+          "start": 0,
+          "end": 5
+        }
+      ]
+    }
+  ],
+  "capture": {
+    "capturedSHA256": "e0c8d5260f1a9ea2742514d42272d1220c14989045f41b0b30d1b7861e652f95",
+    "captureMechanism": "CoreAudioProcessTap",
+    "pid": 89181,
+    "sourceRate": 48000,
+    "frameCount": 511488,
+    "loss": {
+      "droppedBuffers": 0,
+      "poolOverflows": 0,
+      "deviceOverloads": 0,
+      "timestampDiscontinuities": 0,
+      "formatChanges": 0,
+      "callbackStalls": 0
+    },
+    "turns": [
+      {
+        "turn": 1,
+        "voice": "casual_female",
+        "ending": "beside the gate",
+        "captureStartSeconds": 1.8405416666666667,
+        "framesComparedAt24K": 55680,
+        "fullWaveformCosine": 0.9996119584234779,
+        "lowestActive250msCosine": 0.997853503860218,
+        "finalActive250msCosine": 0.9999969889443111,
+        "ordered": true,
+        "capturedTranscript": "The lantern burned beside the gate.",
+        "finalWordsHeardByASR": true
+      },
+      {
+        "turn": 2,
+        "voice": "casual_male",
+        "ending": "the blue notebook",
+        "captureStartSeconds": 5.125875,
+        "framesComparedAt24K": 61440,
+        "fullWaveformCosine": 0.9999754930635271,
+        "lowestActive250msCosine": 0.9998600621448936,
+        "finalActive250msCosine": 0.9999982991961617,
+        "ordered": true,
+        "capturedTranscript": "Please bring the blue notebook.",
+        "finalWordsHeardByASR": true
+      },
+      {
+        "turn": 3,
+        "voice": "casual_female",
+        "ending": "the garden gate",
+        "captureStartSeconds": 8.688541666666667,
+        "framesComparedAt24K": 40320,
+        "fullWaveformCosine": 0.9998943349083212,
+        "lowestActive250msCosine": 0.9988803182201856,
+        "finalActive250msCosine": 0.9999846849403196,
+        "ordered": true,
+        "capturedTranscript": "She closed the garden gate.",
+        "finalWordsHeardByASR": true
+      }
+    ],
+    "peakOutsideMatchedTurnsWith250msAllowance": 0.0,
+    "passed": true
+  },
+  "limits": [
+    "Short software-output QA on one M5 Max.",
+    "Human listening, physical output, long-book playback, live cancellation and execution on macOS 15.0 remain open.",
+    "Diagnostic Mach endpoint and local ad hoc signatures. Production registration and distribution are separate.",
+    "Twenty available presets and the checkpoint license remain release constraints."
+  ],
+  "equivalentProductionSourceCommit": "79f4b9c75e90ca6cff67896c2b2aa3b354e99651",
+  "sourceEquivalence": "After rebasing onto the final MOSS evidence commit, a Git diff of tracked non-document and non-evidence files was empty against the tested source."
+}

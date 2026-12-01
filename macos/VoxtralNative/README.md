@@ -1,4 +1,4 @@
-# Native Voxtral full worker
+# Native Voxtral worker
 
 The Apple Silicon worker loads
 `mlx-community/Voxtral-4B-TTS-2603-mlx-bf16@dd85c02adbae551f5bb29ded35ee60ccdfb90927`.
@@ -16,7 +16,9 @@ revision. The build uses the locked MLX Swift 0.33.0 dependency graph and create
 the arm64 worker, its adjacent Metal library and dependency notices. The Mach-O
 deployment target is macOS 15.0. [Pinned SDK source](https://github.com/Neywa-Labs/mlx-audio-swift/tree/c7755e2504181a771941bb6f9f26ea79b3cdfce3)
 
-Build the reader with `--dart-define=READALOUD_NATIVE_VOXTRAL_FULL=true`. Set
+Build the reader with `--dart-define=READALOUD_NATIVE_VOXTRAL_FULL=true` for
+**Full precision** or `--dart-define=READALOUD_NATIVE_VOXTRAL_FAST=true` for
+**Fast (4-bit)**. Set
 `READALOUD_VOXTRAL_NATIVE_PRODUCTS` to the worker output under
 `worker/.build/release` to package it from existing build products. Put the
 materialized checkpoint files under
@@ -28,22 +30,30 @@ the files, materializes the presets, then removes its stage before admitting
 render requests. Progress reports verified bytes and then a separate model-loading
 stage. [Pinned checkpoint file metadata](https://huggingface.co/api/models/mlx-community/Voxtral-4B-TTS-2603-mlx-bf16/tree/dd85c02adbae551f5bb29ded35ee60ccdfb90927?recursive=true)
 
-Select **Full precision** in Settings to use this profile. The default build
-and **Fast (4-bit)** use the existing Python-backed profiles. The native profile
-has its own raw-audio identity, so an artifact from one runtime does not qualify
-as a cache hit for the other.
+Select the corresponding precision in Settings. A build without a given flag
+uses the Python adapter for that selection. The Python and native profiles have
+separate raw-audio identities at each precision.
 
 ## Service and comparison
 
 The authenticated shared service holds the model lease, enforces queue and
-credit limits, and admits a cold Voxtral full worker with a 24 GB model reserve.
+credit limits, and admits either cold Voxtral worker with a 24 GB model reserve.
 One detached task owns the loaded model and writes bounded PCM packets
 synchronously. Stdin cancels the matching render token. Service generation,
 lease and request identities fence retired work. The shared service owns drain
 or process retirement on timeout. The input takes text and a preset voice ID.
 Worker completion requires an audio end token before the bounded frame limit.
 
-`tools/voxtral_native/compare_workers.rb` accepts the native executable, the
+Fast uses the same verified checkpoint as Full. The resident load task applies
+MLX Swift's affine 4-bit quantization with group size 64. It reports layers
+after evaluation and verifies the complete packed layer set before readiness.
+The target includes aligned text embedding and backbone projections plus
+acoustic-transformer projections. The audio tokenizer, audio-codebook
+embedding and acoustic input projection retain checkpoint precision. Fast
+conversion stays in memory, and cancellation is checked between conversions.
+
+`tools/voxtral_native/compare_workers.rb` accepts an optional `--fast` followed
+by the native executable, the
 installed Python interpreter, the pinned model directory, the original N01
 fixture JSON and a new output directory. It maps Audrey and Ben to
 `casual_female` and `casual_male` in both runtimes. It records process-cold load,
@@ -71,3 +81,22 @@ This covers a short diagnostic build on the tested Mac. Long-book operation,
 live cancellation on this profile, human listening, physical output,
 production registration and execution on macOS 15.0 remain open.
 [Signed reader receipt](../../project/test-artifacts/voxtral-full-20261201/signed-reader.json)
+
+The matched Fast comparison on M5 Max with 128 GiB verified that both workers
+installed the same 208 affine 4-bit layers. Local CPU transcription recovered
+all three lines and their final words in both runtimes. The speaker diagnostic
+ranked the intended preset first for each clip. The process-cold native/Python
+loads took 4.468/1.347 seconds. Peak process footprints were 18.57/9.02 GB and
+MLX active memory immediately after load was 2.53/2.51 GB. Native first PCM was
+4.531 seconds on the first turn and 0.087/0.096 seconds on the two subsequent
+turns. Python emitted its first packet within 0.759/0.507/0.323 seconds using
+its existing packet route. [Fast direct comparison receipt](../../project/test-artifacts/voxtral-fast-20261201/direct-comparison.json)
+
+The signed Fast QA reader opened and played the same three documents. It
+reported conversion progress to 208 of 208 layers and used its Fast runtime
+identity on every turn. The per-process capture matched the queued waveforms
+in order with cosine scores above 0.9996 and zero reported capture losses. CPU
+transcription recovered all three endings. The capture and app exited after
+normal cleanup. Fast has the same 20 presets and noncommercial license as
+Full. The signed test used the same diagnostic deployment boundary as Full.
+[Fast signed reader receipt](../../project/test-artifacts/voxtral-fast-20261201/signed-reader.json)

@@ -225,8 +225,11 @@ final class FishStoreBridge {
       guard override.hasPrefix("/") else { throw FishStoreBridgeError.invalidStoreConfiguration }
       return URL(fileURLWithPath: override, isDirectory: true)
     }
-    let reader = "com.kellyjanderson.readAloud"
-    guard let home = getpwuid(getuid())?.pointee.pw_dir else {
+    // A bundled service belongs to its signed reader. Explicit diagnostic
+    // endpoints can still declare an absolute fixture store above.
+    let reader = Bundle.main.object(forInfoDictionaryKey: "ReadAloudFishServiceAgentPlist") == nil
+      ? "com.kellyjanderson.readAloud" : Bundle.main.bundleIdentifier
+    guard let reader, let home = getpwuid(getuid())?.pointee.pw_dir else {
       throw FishStoreBridgeError.invalidStoreConfiguration
     }
     return URL(fileURLWithPath: String(cString: home), isDirectory: true)

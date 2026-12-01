@@ -282,7 +282,8 @@ class MlxSpeechWorkerChunkProcessor
       sharedNativeRuntimeFor(engineId, quantizationBits: quantizationBits) !=
       null;
 
-  ({String runtime, String revision})? get _sharedNativeLocalProfile =>
+  ({String modelId, String runtime, String revision})?
+  get _sharedNativeLocalProfile =>
       sharedNativeLocalProfileFor(engineId, quantizationBits: quantizationBits);
   final FishServiceClient _fishService;
   FishSnapshotRequest? _fishSnapshot;
@@ -756,7 +757,8 @@ class MlxSpeechWorkerChunkProcessor
       );
     }
 
-    await _fishService.requireNativeCapability(modelId: engineId);
+    final modelId = localProfile?.modelId ?? engineId;
+    await _fishService.requireNativeCapability(modelId: modelId);
     requireCurrent();
     final snapshot = _fishSnapshot = variant == null
         ? null
@@ -788,7 +790,7 @@ class MlxSpeechWorkerChunkProcessor
       progress(const FishServiceProgress(stage: 'modelLoad'));
       final opening = _fishOpening = _fishService.open(
         backend: FishServiceBackend.native,
-        modelId: engineId,
+        modelId: modelId,
         checkpoint: variant?.revision ?? localProfile!.revision,
       );
       try {

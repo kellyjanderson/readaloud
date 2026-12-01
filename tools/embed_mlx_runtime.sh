@@ -3,7 +3,10 @@
 set -eu
 project_root=$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)
 runtime_root="${READALOUD_MLX_RUNTIME_ROOT:-$HOME/Library/Containers/com.kellyjanderson.readAloud/Data/Library/Application Support/read_aloud/mlx-tts/runtime}"
+resources="${TARGET_BUILD_DIR:?}/${UNLOCALIZED_RESOURCES_FOLDER_PATH:?}"
 if [ ! -x "$runtime_root/venv/bin/python" ]; then
+  rm -rf "$resources/mlx-python" "$resources/python-runtimes/mlx-native" \
+    "$resources/python-runtimes/mlx.json" "$resources/python-runtimes/mlx.zip"
   echo 'warning: Python MLX runtime is absent. Run tools/install_mlx_tts_runtime.sh to include the Python-backed engines.' >&2
   exit 0
 fi
@@ -13,7 +16,6 @@ case "$python_root" in
   *) echo 'Refusing to embed an interpreter outside the managed MLX runtime.' >&2; exit 1 ;;
 esac
 # Assemble outside the bundle: expanded executable trees slow cold app admission.
-resources="$TARGET_BUILD_DIR/$UNLOCALIZED_RESOURCES_FOLDER_PATH"
 destination=$(mktemp -d "${TARGET_TEMP_DIR:-${TMPDIR:-/tmp}}/mlx-python.XXXXXX")
 trap 'rm -rf "$destination"' EXIT HUP INT TERM
 ditto "$python_root" "$destination"
