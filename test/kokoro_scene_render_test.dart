@@ -920,7 +920,11 @@ class _Processor
 class _Assembler extends ExportedAudioAssembler {
   final requests = <ExportedAudioAssemblyRequest>[];
   @override
-  Future<TtsExportResult> assemble(ExportedAudioAssemblyRequest request) async {
+  Future<TtsExportResult> assemble(
+    ExportedAudioAssemblyRequest request, {
+    bool Function()? isCurrent,
+  }) async {
+    if (isCurrent?.call() == false) throw const ExportAssemblyCancelled();
     requests.add(request);
     return TtsExportResult(
       outputPath: request.outputPath,
