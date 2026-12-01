@@ -24,6 +24,61 @@ void main() {
     FilePicker.platform = _UiFilePicker();
   });
 
+  testWidgets('Kokoro model rate reaches the engine from Reader Options', (
+    tester,
+  ) async {
+    await tester.binding.setSurfaceSize(const Size(500, 820));
+    addTearDown(() => tester.binding.setSurfaceSize(null));
+    final engine = _UiEngine();
+    final controller = ReaderController(
+      ttsEngine: engine,
+      enablePlatformIntakeChannels: false,
+    );
+    addTearDown(controller.dispose);
+    await tester.pumpWidget(
+      MaterialApp(home: ReadAloudScreen(controller: controller)),
+    );
+    await _pumpUntil(tester, () => !controller.isInitializing);
+    await tester.tap(find.byKey(const Key('reader-overflow-menu')));
+    await _pumpUi(tester);
+    await tester.tap(find.text('Reader Options'));
+    await _pumpUi(tester);
+
+    final rate = find.byKey(const Key('reader-model-speech-rate'));
+    final slider = find.descendant(of: rate, matching: find.byType(Slider));
+    await tester.scrollUntilVisible(
+      slider,
+      120,
+      scrollable: find.descendant(
+        of: find.byKey(const Key('reader-options-sheet')),
+        matching: find.byType(Scrollable),
+      ),
+    );
+    expect(find.text('Model Speech Rate'), findsOneWidget);
+    expect(find.text('1.00×'), findsOneWidget);
+    expect(
+      find.textContaining('Pitch-preserving listening speed is unavailable.'),
+      findsOneWidget,
+    );
+    expect(
+      find.textContaining('New exports include this rate.'),
+      findsOneWidget,
+    );
+    expect(tester.widget<Slider>(slider).min, 0.7);
+    expect(tester.widget<Slider>(slider).max, 1.4);
+
+    await Scrollable.ensureVisible(tester.element(slider), alignment: 0.5);
+    await _pumpUi(tester);
+    await tester.tapAt(tester.getRect(slider).center + const Offset(90, 0));
+    final updatedLabel = find.text(
+      '${engine.appliedRates.last.toStringAsFixed(2)}×',
+    );
+    await _pumpUntil(tester, () => updatedLabel.evaluate().isNotEmpty);
+    expect(controller.currentSpeed, greaterThan(1.15));
+    expect(engine.appliedRates.last, controller.currentSpeed);
+    expect(updatedLabel, findsOneWidget);
+  });
+
   testWidgets('voice dialog includes later ranges and retains their choices', (
     tester,
   ) async {
@@ -822,6 +877,7 @@ class _UiEngine implements TtsEngine, VoiceLibraryCapable {
   final Future<void>? startup;
   var attempts = 0;
   final requests = <TtsSpeakRequest>[];
+  final appliedRates = <double>[];
   static const voices = [
     VoiceProfile(id: 'af_bella', label: 'Bella', locale: 'en-US', rawValue: {}),
     VoiceProfile(
@@ -851,7 +907,10 @@ class _UiEngine implements TtsEngine, VoiceLibraryCapable {
   @override
   Future<void> selectVoice(VoiceProfile voice) async {}
   @override
-  Future<void> setSpeechRate(double multiplier) async {}
+  Future<void> setSpeechRate(double multiplier) async {
+    appliedRates.add(multiplier);
+  }
+
   @override
   Future<void> setVolume(double volume) async {}
   @override
