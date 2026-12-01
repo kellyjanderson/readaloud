@@ -38,6 +38,7 @@ class AppDelegate: FlutterAppDelegate {
         }
       }
       if let url = fishFolders[role] {
+        if role == "store" { locations["storeGrant"] = url.path }
         locations[role] = role == "store"
           ? url.appendingPathComponent("Read Aloud Fish Models/hub").path : url.path
       }
@@ -75,6 +76,8 @@ class AppDelegate: FlutterAppDelegate {
   private let documentAccessChannelName = "read_aloud/document_access"
   private let mlxLifecycleChannelName = "read_aloud/mlx_tts_lifecycle"
   private var activeSecurityScopedURLs: [String: URL] = [:]
+  private var fishServiceBridge: FishServiceBridge?
+  private let fishStoreBridge = FishStoreBridge()
   private var documentAccessChannel: FlutterMethodChannel?
   private var mlxLifecycleChannel: FlutterMethodChannel?
   private var bookNlpLifecycleChannel: FlutterMethodChannel?
@@ -111,6 +114,7 @@ class AppDelegate: FlutterAppDelegate {
   }
 
   override func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
+    fishServiceBridge?.close()
     nativeEditMenu?.stop()
     guard mlxLifecycleChannel != nil || audioExportStage != nil else { return .terminateNow }
     guard !terminationCleanupStarted else { return .terminateLater }
@@ -129,6 +133,8 @@ class AppDelegate: FlutterAppDelegate {
       }
     }
     let cleanup = DispatchGroup()
+    cleanup.enter()
+    fishStoreBridge.cancelAll { cleanup.leave() }
     if let owner = audioExportStage {
       // Keep Flutter alive until its assembly worker exits and its finally
       // releases this exact native stage. An admitted publisher may finish;
@@ -176,6 +182,7 @@ class AppDelegate: FlutterAppDelegate {
       return
     }
 
+    fishServiceBridge = FishServiceBridge(messenger: resolvedFlutterViewController.engine.binaryMessenger)
     let channel = FlutterMethodChannel(
       name: documentAccessChannelName,
       binaryMessenger: resolvedFlutterViewController.engine.binaryMessenger
@@ -218,6 +225,9 @@ class AppDelegate: FlutterAppDelegate {
         self.chooseFishFolder(role, result: result)
         return
       }
+      if let channel = self.mlxLifecycleChannel,
+         self.fishStoreBridge.handle(call, result: result, channel: channel,
+                                     locations: { try self.fishModelLocations() }) { return }
       if call.method == "fishModelLocations" {
         do { result(try self.fishModelLocations()) }
         catch {

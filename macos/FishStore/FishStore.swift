@@ -477,11 +477,14 @@ struct FishStore {
     var remaining = size
     while remaining > 0 {
       try cancellation.check()
-      guard let data = try input.read(upToCount: Int(min(4 * 1024 * 1024, remaining))), !data.isEmpty else {
-        throw FishStoreError.transfer("The import source changed during copying. Reconnect the source and retry.")
+      let copied = try autoreleasepool {
+        guard let data = try input.read(upToCount: Int(min(4 * 1024 * 1024, remaining))), !data.isEmpty else {
+          throw FishStoreError.transfer("The import source changed during copying. Reconnect the source and retry.")
+        }
+        try output.write(contentsOf: data)
+        return Int64(data.count)
       }
-      try output.write(contentsOf: data)
-      remaining -= Int64(data.count)
+      remaining -= copied
       report(size - remaining)
     }
     try output.synchronize()
@@ -586,14 +589,21 @@ struct FishStore {
     var sha1 = Insecure.SHA1()
     if entry.algorithm == .gitSHA1 { sha1.update(data: Data("blob \(entry.size)\0".utf8)) }
     var read: Int64 = 0
-    while let data = try stream.read(upToCount: 4 * 1024 * 1024), !data.isEmpty {
+    // FileHandle may return autoreleased buffers. Drain each one on the
+    // long-lived service queue, including during the first multi-GB hash.
+    while true {
       try cancellation.check()
-      read += Int64(data.count)
-      guard read <= entry.size else { return nil }
-      switch entry.algorithm {
-      case .sha256: sha256.update(data: data)
-      case .gitSHA1: sha1.update(data: data)
+      let count = try autoreleasepool { () throws -> Int in
+        guard let data = try stream.read(upToCount: 4 * 1024 * 1024), !data.isEmpty else { return 0 }
+        switch entry.algorithm {
+        case .sha256: sha256.update(data: data)
+        case .gitSHA1: sha1.update(data: data)
+        }
+        return data.count
       }
+      if count == 0 { break }
+      read += Int64(count)
+      guard read <= entry.size else { return nil }
       report(read)
     }
     let digest = entry.algorithm == .sha256 ? FishStoreIdentity.hex(sha256.finalize()) :
