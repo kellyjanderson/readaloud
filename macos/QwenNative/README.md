@@ -69,8 +69,7 @@ clips. Native cosine-score margins were 0.055–0.060. The speaker measurement i
 model-relative and uncalibrated.
 
 This evidence covers one direct child, two references and three English lines.
-The comparison measures process-cold and resident rendering. Packaged app playback,
-app cancellation, minimum-OS operation, and human listening are pending.
+The comparison measures process-cold and resident rendering. A subsequent ad hoc signed QA reader exercised document intake, the shared service and per-process playback capture. All three documents reached EOF. The first document's open callback to captured speech took 14.318 seconds. The two resident opens took 0.881 and 0.882 seconds. App cancellation, minimum-OS execution, human listening and release qualification remain open. [Signed reader receipt](../../project/test-artifacts/shared-fish-20261201/qwen-reader.json)
 
 To exercise wrong-pin, missing-file, same-size corruption, link escape and
 pooled-blob verification fixtures, run

@@ -42,13 +42,18 @@ final class FishServiceBridge {
                 let installed = ["FishService", "FishNativeWorker"].allSatisfy {
                     FileManager.default.isExecutableFile(atPath: helpers.appendingPathComponent($0).path)
                 }
-                result(["protocolVersion": 1, "native4Bit": installed,
+                var models = installed ? ["fish_drama3_4bit", "fish_drama3_8bit", "fish_drama3"] : []
+                if installed && FileManager.default.isExecutableFile(atPath: helpers
+                    .appendingPathComponent("QwenNative.app/Contents/MacOS/QwenNativeWorker").path) {
+                    models.append("qwen3_tts_base_1_7b")
+                }
+                result(["protocolVersion": 1, "nativeModels": models, "native4Bit": installed,
                         "message": installed ? "" : "Install a reader build containing the native Fish helpers."])
                 return
             }
             #endif
-            result(["protocolVersion": 1, "native4Bit": false,
-                    "message": "Native Fish 4-bit requires an Apple Silicon reader on macOS 15 or later."])
+            result(["protocolVersion": 1, "nativeModels": [], "native4Bit": false,
+                    "message": "The native speech worker requires an Apple Silicon reader on macOS 15 or later."])
             return
         }
         guard ["open", "status", "submit", "pull", "cancel", "close"].contains(call.method) else {

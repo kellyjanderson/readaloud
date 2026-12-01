@@ -18,7 +18,8 @@ const client = FishServiceClient(pollInterval: Duration.zero);
 const leaseIdentity = <String, Object>{
   'sessionId': 'client-a',
   'generation': 'service-generation-a',
-  'modelIdentity': '$repository@$checkpoint',
+  'modelIdentity':
+      'fish-service-v1/native/$sharedNativeFishEngineId@$checkpoint',
 };
 
 Map<String, Object?> arguments(MethodCall call) =>
@@ -87,6 +88,50 @@ void main() {
       );
     },
   );
+
+  test('legacy 4-bit capability never admits another precision', () async {
+    messenger.setMockMethodCallHandler(
+      serviceChannel,
+      (call) async => {'protocolVersion': 1, 'native4Bit': true, 'message': ''},
+    );
+    await client.requireNativeCapability();
+    await expectLater(
+      client.requireNativeCapability(modelId: 'fish_drama3_8bit'),
+      throwsA(
+        isA<FishServiceFailure>().having(
+          (e) => e.code,
+          'code',
+          'unsupported_backend',
+        ),
+      ),
+    );
+  });
+
+  test('a wrong-profile opening is retired before any render', () async {
+    final methods = <String>[];
+    messenger.setMockMethodCallHandler(serviceChannel, (call) async {
+      methods.add(call.method);
+      return {
+        ...leaseIdentity,
+        'status': call.method == 'close' ? 'closed' : 'ready',
+      };
+    });
+    await expectLater(
+      client.open(
+        backend: FishServiceBackend.native,
+        modelId: 'fish_drama3_8bit',
+        checkpoint: 'fedc7cc92bab5a180709cbaae6208d10b390bb97',
+      ),
+      throwsA(
+        isA<FishServiceFailure>().having(
+          (e) => e.code,
+          'code',
+          'protocol_violation',
+        ),
+      ),
+    );
+    expect(methods, ['open', 'close']);
+  });
 
   test('held consumer withholds the next pull and ordered EOF', () async {
     var pulls = 0;
@@ -289,137 +334,175 @@ void main() {
     },
   );
 
-  test(
-    'ordinary Fish resource and raw PCM publication use only the shared service',
-    () async {
-      final fixture = Uint8List(fishServicePacketFrames * 2);
-      for (var i = 0; i < fixture.length; i++) {
-        fixture[i] = i % 251;
-      }
-      final sequenceByRequest = <int, int>{};
-      final priorities = <String>[];
-      final modelStages = <String>[];
-      final picture = await Directory.systemTemp.createTemp(
-        'shared-fish-audio-',
-      );
-      addTearDown(() => picture.delete(recursive: true));
-      messenger.setMockMethodCallHandler(lifecycleChannel, (call) async {
-        if (call.method == 'beginSpeechWork' ||
-            call.method == 'endSpeechWork') {
-          return null;
-        }
-        expect(call.method, 'resolveFishSnapshot');
-        final args = arguments(call);
-        return {
-          'requestId': args['requestId'],
-          'revision': args['revision'],
-          'modelId': sharedNativeFishEngineId,
-          'disposition': 'verified',
-          'repo': repository,
-          'modelRevision': checkpoint,
+  for (final (engine, repo, pin) in [
+    (sharedNativeFishEngineId, repository, checkpoint),
+    (
+      'fish_drama3_8bit',
+      'mlx-community/fish-audio-drama-3-8bit',
+      'fedc7cc92bab5a180709cbaae6208d10b390bb97',
+    ),
+    if (nativeFishBf16Selected)
+      (
+        'fish_drama3',
+        'mlx-community/fish-audio-drama-3-bf16',
+        '8c5496f9af370bb9342ab98130b27b5389d1b1cb',
+      ),
+    if (nativeQwenBaseSelected)
+      (
+        nativeQwenBaseEngineId,
+        'mlx-community/Qwen3-TTS-12Hz-1.7B-Base-bf16',
+        nativeQwenBaseRevision,
+      ),
+  ]) {
+    test(
+      'ordinary $engine resource and raw PCM publication use only the shared service',
+      () async {
+        final identity = {
+          ...leaseIdentity,
+          'modelIdentity': 'fish-service-v1/native/$engine@$pin',
         };
-      });
-      messenger.setMockMethodCallHandler(serviceChannel, (call) async {
-        switch (call.method) {
-          case 'capabilities':
-            return {'protocolVersion': 1, 'native4Bit': true};
-          case 'open':
-            expect(arguments(call)['backend'], 'native');
-            expect(arguments(call)['checkpoint'], checkpoint);
-            return {...leaseIdentity, 'status': 'ready'};
-          case 'submit':
-            final args = arguments(call);
-            priorities.add(args['priority']! as String);
-            expect(args['voiceId'], 'library_ava');
-            expect(args['referenceText'], contains('garden gate'));
-            expect(
-              (args['referenceAudio'] as Uint8List).length,
-              greaterThan(44),
-            );
-            return requestReply(call, 'queued');
-          case 'pull':
-            final revision = arguments(call)['revision']! as int;
-            final index = sequenceByRequest.update(
-              revision,
-              (n) => n + 1,
-              ifAbsent: () => 0,
-            );
-            if (index < 4) return pcm(call, index, fixture);
-            if (index == 4) {
-              return pcm(call, index, Uint8List.fromList([12, 0]));
-            }
-            return {...requestReply(call, 'eof'), 'packetIndex': index};
-          case 'close':
-            return {...leaseIdentity, 'status': 'closed'};
+        final fixture = Uint8List(fishServicePacketFrames * 2);
+        for (var i = 0; i < fixture.length; i++) {
+          fixture[i] = i % 251;
         }
-        fail('Unexpected method ${call.method}');
-      });
-      final processor = MlxSpeechWorkerChunkProcessor(
-        engineId: sharedNativeFishEngineId,
-        modelPath: '',
-        pythonPath: '/never/launch/python',
-        artifactStore: AudioArtifactStore(picture),
-        fishServiceClient: client,
-        onResourceProgress: (progress) => modelStages.add(progress!.stage),
-      );
-      addTearDown(processor.dispose);
-      final binding = (await processor.prepareResources(
-        documentId: 'doc',
-        revision: 7,
-        voiceIds: const ['library_ava'],
-      )).single;
-      for (final exporting in [false, true]) {
-        final events = <SpeechWorkerEvent>[];
-        final packets = <SpeechAudioPacket>[];
-        final request = SpeechWorkerChunkRequest(
-          sessionId: 'reader-session',
-          generationId: 'reader-intent-$exporting',
-          chunkId: 'scene',
-          segmentIds: const ['segment'],
-          cacheKey: 'cache',
-          boundaryClass: BreakClass.sentence,
+        final sequenceByRequest = <int, int>{};
+        final priorities = <String>[];
+        final modelStages = <String>[];
+        final picture = await Directory.systemTemp.createTemp(
+          'shared-fish-audio-',
+        );
+        addTearDown(() => picture.delete(recursive: true));
+        messenger.setMockMethodCallHandler(lifecycleChannel, (call) async {
+          if (call.method == 'beginSpeechWork' ||
+              call.method == 'endSpeechWork') {
+            return null;
+          }
+          expect(engine, isNot(nativeQwenBaseEngineId));
+          expect(call.method, 'resolveFishSnapshot');
+          final args = arguments(call);
+          return {
+            'requestId': args['requestId'],
+            'revision': args['revision'],
+            'modelId': engine,
+            'disposition': 'verified',
+            'repo': repo,
+            'modelRevision': pin,
+          };
+        });
+        messenger.setMockMethodCallHandler(serviceChannel, (call) async {
+          switch (call.method) {
+            case 'capabilities':
+              expect(arguments(call)['modelId'], engine);
+              return {
+                'protocolVersion': 1,
+                'nativeModels': [engine],
+              };
+            case 'open':
+              expect(arguments(call)['backend'], 'native');
+              expect(arguments(call)['checkpoint'], pin);
+              return {...identity, 'status': 'ready'};
+            case 'submit':
+              final args = arguments(call);
+              priorities.add(args['priority']! as String);
+              expect(args['voiceId'], 'library_ava');
+              expect(args['referenceText'], contains('garden gate'));
+              expect(
+                (args['referenceAudio'] as Uint8List).length,
+                greaterThan(44),
+              );
+              expect(args['language'], 'en-us');
+              return {...requestReply(call, 'queued'), ...identity};
+            case 'pull':
+              final revision = arguments(call)['revision']! as int;
+              final index = sequenceByRequest.update(
+                revision,
+                (n) => n + 1,
+                ifAbsent: () => 0,
+              );
+              if (index < 4) return {...pcm(call, index, fixture), ...identity};
+              if (index == 4) {
+                return {
+                  ...pcm(call, index, Uint8List.fromList([12, 0])),
+                  ...identity,
+                };
+              }
+              return {
+                ...requestReply(call, 'eof'),
+                'packetIndex': index,
+                ...identity,
+              };
+            case 'close':
+              return {...identity, 'status': 'closed'};
+          }
+          fail('Unexpected method ${call.method}');
+        });
+        final processor = MlxSpeechWorkerChunkProcessor(
+          engineId: engine,
+          modelPath: '',
+          pythonPath: '/never/launch/python',
+          artifactStore: AudioArtifactStore(picture),
+          fishServiceClient: client,
+          onResourceProgress: (progress) => modelStages.add(progress!.stage),
+        );
+        addTearDown(processor.dispose);
+        final binding = (await processor.prepareResources(
           documentId: 'doc',
-          normalizationVersion: '1',
-          speakText: exporting ? 'Export words.' : 'Playback words.',
-          tokens: const [],
-          languageTag: 'en-us',
-          voiceId: 'library_ava',
-          rate: 1,
-          forExport: exporting,
-          expectedBindingFingerprint: binding.fingerprint,
-          expectedBindingRevision: binding.bindingRevision,
-          enableAudioPackets: true,
-        );
-        await processor.processWithAudioPackets(
-          request,
-          events.add,
-          (packet) async => packets.add(packet),
-        );
-        final finalEvent = events.last;
+          revision: 7,
+          voiceIds: const ['library_ava'],
+        )).single;
+        for (final exporting in [false, true]) {
+          final events = <SpeechWorkerEvent>[];
+          final packets = <SpeechAudioPacket>[];
+          final request = SpeechWorkerChunkRequest(
+            sessionId: 'reader-session',
+            generationId: 'reader-intent-$exporting',
+            chunkId: 'scene',
+            segmentIds: const ['segment'],
+            cacheKey: 'cache',
+            boundaryClass: BreakClass.sentence,
+            documentId: 'doc',
+            normalizationVersion: '1',
+            speakText: exporting ? 'Export words.' : 'Playback words.',
+            tokens: const [],
+            languageTag: 'en-us',
+            voiceId: 'library_ava',
+            rate: 1,
+            forExport: exporting,
+            expectedBindingFingerprint: binding.fingerprint,
+            expectedBindingRevision: binding.bindingRevision,
+            enableAudioPackets: true,
+          );
+          await processor.processWithAudioPackets(
+            request,
+            events.add,
+            (packet) async => packets.add(packet),
+          );
+          final finalEvent = events.last;
+          expect(
+            finalEvent.type,
+            SpeechWorkerEventType.completed,
+            reason: finalEvent.message,
+          );
+          expect(finalEvent.streamedPacketCount, 2);
+          expect(packets.map((packet) => packet.frameStart), [0, 16384]);
+          final full = await File(finalEvent.audioPath!).readAsBytes();
+          expect(AudioArtifactStore.validateWav(full).frames, 16385);
+          expect(full.sublist(44), [
+            ...fixture,
+            ...fixture,
+            ...fixture,
+            ...fixture,
+            12,
+            0,
+          ]);
+        }
+        expect(priorities, ['playback', 'export']);
         expect(
-          finalEvent.type,
-          SpeechWorkerEventType.completed,
-          reason: finalEvent.message,
+          modelStages,
+          containsAllInOrder(['modelCache', 'modelLoad', 'modelReady']),
         );
-        expect(finalEvent.streamedPacketCount, 2);
-        expect(packets.map((packet) => packet.frameStart), [0, 16384]);
-        final full = await File(finalEvent.audioPath!).readAsBytes();
-        expect(AudioArtifactStore.validateWav(full).frames, 16385);
-        expect(full.sublist(44), [
-          ...fixture,
-          ...fixture,
-          ...fixture,
-          ...fixture,
-          12,
-          0,
-        ]);
-      }
-      expect(priorities, ['playback', 'export']);
-      expect(
-        modelStages,
-        containsAllInOrder(['modelCache', 'modelLoad', 'modelReady']),
-      );
-      await processor.dispose();
-    },
-  );
+        await processor.dispose();
+      },
+    );
+  }
 }

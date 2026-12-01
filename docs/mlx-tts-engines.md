@@ -32,13 +32,19 @@ owned by [the Drama issue](https://github.com/kellyjanderson/readaloud/issues/11
 Builds, source tests and playback position do not establish listening quality or
 the startup goal and hard limits in the [product definition](../project/product-definition.md).
 
-## Shared native Fish 4-bit
+## Shared native speech profiles
 
-On Apple Silicon with macOS 15 or later, selecting Fish 4-bit loads a local Swift worker through the per-user Fish service. The reader checks the installed helpers and verifies the exact checkpoint before loading. When macOS requires approval for the background item, enable Read Aloud in **System Settings > General > Login Items & Extensions**, then retry preparation. Closing a reader releases its lease. The worker unloads eight seconds after the final lease ends. Complete saved audio books can play with the service unavailable.
+On Apple Silicon with macOS 15 or later, selecting Fish 4-bit or 8-bit loads a local Swift worker through the per-user Fish service. The reader checks the installed helpers and verifies the exact checkpoint before loading. When macOS requires approval for the background item, enable Read Aloud in **System Settings > General > Login Items & Extensions**, then retry preparation. Closing a reader releases its lease. Readers using the same precision share one worker. If another reader is using a different precision, its playback can finish while your request waits. You can cancel the wait or retry after a memory refusal. Once the last lease closes, a queued precision can load as soon as the previous worker exits. An idle worker with no waiting reader unloads after eight seconds. Complete saved audio books can play with the service unavailable.
 
 The normal store is the primary reader's persistent Fish hub. Each independently sandboxed reader needs access to the same configured hub. Use **Choose shared model folder** to grant that exact folder or the parent of a configured **Read Aloud Fish Models** folder and relaunch. **Import installed snapshot** grants read access to a source. Import verifies the selected revision and preserves the source. If the service reports a store mismatch, select the hub named in the error. Offline reference playback also needs the selected voice to be available locally. The synthetic reference library ships with the app.
 
 The build uses Soniqo speech-swift v0.0.30 at commit 8effd8f, a locked SwiftPM graph and Metal kernels built for that graph. An Apple Silicon Mac with the Xcode Metal toolchain can prebuild the worker with `tools/build_fish_native_worker.sh`. For an offline Xcode build, set `READALOUD_FISH_NATIVE_PRODUCTS` to the resulting `.readaloud-tools/fish-worker/worker/.build/release` directory. It contains the executable, Metal library, resource bundles and license files. Building this code requires no checkpoint transfer.
+
+### Optional single-turn adapters
+
+Build with `--dart-define=READALOUD_NATIVE_FISH_BF16=true` to run the separate-turn bf16 adapter through the shared service. Ordinary bf16 builds retain the Python scene adapter. The opt-in adapter checks a 95 GB cold admission reserve after accounting for operating-system headroom.
+
+Build with `--dart-define=READALOUD_NATIVE_QWEN_BASE=true` to use the native Qwen Base reference-voice adapter. It looks for revision `a6eb4f68e4b056f1215157bb696209bc82a6db48` of `mlx-community/Qwen3-TTS-12Hz-1.7B-Base-bf16` under `~/.cache/huggingface/hub`. The worker verifies the local snapshot and prepares tokenizer data in its own scratch directory. For offline builds, set `READALOUD_QWEN_NATIVE_PRODUCTS` to the release products from `tools/qwen_native/build_worker.sh`. The app bundles this worker and its Metal library together. [Qwen build and measurements](../macos/QwenNative/README.md)
 
 ## Support and evidence
 
@@ -51,7 +57,7 @@ Those locations do not assert a new test run for this documentation change.
 | Engine / selectable configuration | Source state | Native evidence and limits | Distributed state |
 | --- | --- | --- | --- |
 | Fish Drama 3 bf16 | Pinned integrity, scene/delivery adapter, memory admission and lifecycle implemented | Bounded scenes and M5 Max/128 GiB memory evidence; earlier scene listening only | Unreleased; final candidate packaging/onboarding open |
-| Fish Drama 3 8-bit | Independent pinned checkpoint, separate-turn adapter and lifecycle implemented | S7/S8 M5 strict captured-audio/runtime checks; no inherited bf16 scene/voice-quality certification | Unreleased; final candidate packaging/onboarding open |
+| Fish Drama 3 8-bit | Pinned checkpoint and shared Swift worker for separate turns | Two-reader precision switching and captured final words on M5 Max with 128 GiB | Unreleased; final candidate packaging/onboarding open |
 | Fish Drama 3 4-bit | Verified native store, shared Swift worker and separate-turn reference voices | Two signed readers, matched process captures and an ordinary offline book export on M5 Max with 128 GiB | Feature branch, local arm64 build |
 | Qwen3-TTS Base / CustomVoice | Reference-conditioned Base and fixed-preset CustomVoice adapters implemented | Earlier bounded native smoke; current integrated candidate and perceptual variety unqualified | Unreleased; declared MLX runtime required |
 | Voxtral TTS 4B / optional in-memory 4-bit | Preset adapter and precision/cache identity implemented | Earlier bounded native smoke; local reference cloning unavailable; current candidate unqualified | Unreleased; noncommercial model license; declared MLX runtime required |
@@ -402,7 +408,7 @@ engine. Voice count is separate from acoustic quality, pronunciation and latency
 
 Choose **Qwen3-TTS 1.7B Base** or **MOSS-TTS** in Settings,
 then open **Voice Management** to preview/select voices or
-assign them to characters. Qwen Base is a separate, automatically downloaded
+assign them to characters. In ordinary Python-backed builds, Qwen Base is a separate, automatically downloaded
 checkpoint; existing CustomVoice weights are retained. Reference WAVs ship in
 `assets/voice_library/` and only selected files are materialized in the app cache.
 Models download/load at startup; reference voices are not generated during startup.

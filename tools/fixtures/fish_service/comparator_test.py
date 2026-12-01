@@ -56,7 +56,7 @@ def test_profile(comparator, model_id, checkpoint):
         commands = [
             render,
             {**load, "checkpoint": "wrong-pin"},
-            {**load, "modelId": "fish_drama3"},
+            {**load, "modelId": "unregistered_model"},
             load,
             load,
             render,
@@ -88,4 +88,6 @@ if __name__ == "__main__":
     test_profile(comparator, "fish_drama3_4bit", "2b0c8028998533972e77359cce56b8bf1c5d6d4a")
     test_profile(comparator, "fish_drama3_8bit",
                  "mlx-community/fish-audio-drama-3-8bit@fedc7cc92bab5a180709cbaae6208d10b390bb97")
-    print("Fish Python comparator fixtures: exact 4-bit and 8-bit admission, PCM, and cleanup passed.")
+    test_profile(comparator, "fish_drama3",
+                 "mlx-community/fish-audio-drama-3-bf16@8c5496f9af370bb9342ab98130b27b5389d1b1cb")
+    print("Fish Python comparator fixtures: exact pinned admission, PCM, and cleanup passed.")

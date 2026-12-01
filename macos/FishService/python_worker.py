@@ -11,6 +11,7 @@ import wave
 
 
 PINS = {
+    "fish_drama3": ("mlx-community/fish-audio-drama-3-bf16", "8c5496f9af370bb9342ab98130b27b5389d1b1cb"),
     "fish_drama3_4bit": ("mlx-community/fish-audio-drama-3-4bit", "2b0c8028998533972e77359cce56b8bf1c5d6d4a"),
     "fish_drama3_8bit": ("mlx-community/fish-audio-drama-3-8bit", "fedc7cc92bab5a180709cbaae6208d10b390bb97"),
 }

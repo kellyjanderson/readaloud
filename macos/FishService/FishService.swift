@@ -8,20 +8,14 @@ enum FishProfile: String, Hashable {
     case fourBit = "fish_drama3_4bit"
     case eightBit = "fish_drama3_8bit"
     case bf16 = "fish_drama3"
+    case qwenBase = "qwen3_tts_base_1_7b"
 
     var revision: String {
         switch self {
         case .fourBit: "2b0c8028998533972e77359cce56b8bf1c5d6d4a"
         case .eightBit: "fedc7cc92bab5a180709cbaae6208d10b390bb97"
+        case .qwenBase: QwenBaseNativeProfile.revision
         case .bf16: "8c5496f9af370bb9342ab98130b27b5389d1b1cb"
-        }
-    }
-
-    var precision: String {
-        switch self {
-        case .fourBit: "4-bit"
-        case .eightBit: "8-bit"
-        case .bf16: "bf16"
         }
     }
 
@@ -29,6 +23,7 @@ enum FishProfile: String, Hashable {
         switch self {
         case .fourBit: "mlx-community/fish-audio-drama-3-4bit"
         case .eightBit: "mlx-community/fish-audio-drama-3-8bit"
+        case .qwenBase: QwenBaseNativeProfile.repository
         case .bf16: "mlx-community/fish-audio-drama-3-bf16"
         }
     }
@@ -41,6 +36,7 @@ enum FishProfile: String, Hashable {
         case .fourBit: 33_000_000_000
         case .eightBit: 57_000_000_000
         case .bf16: 95_000_000_000
+        case .qwenBase: 14_000_000_000
         }
     }
 }
@@ -143,6 +139,7 @@ private final class FishRender {
     let referenceAudio: Data
     let referenceText: String
     let referenceExtension: String
+    let language: String
     var packets: [FishPCM] = []
     var offset = 0
     var bufferedBytes = 0
@@ -179,6 +176,10 @@ private final class FishRender {
         self.voice = voice
         self.referenceAudio = audio
         self.referenceText = transcript
+        guard let language = FishServiceWire.boundedString(fields["language"] ?? "en", bytes: 64) else {
+            throw FishServiceFailure("invalid_request", "The reference voice language tag is invalid.")
+        }
+        self.language = language
     }
 }
 
@@ -383,7 +384,7 @@ final class FishService: NSObject, NSXPCListenerDelegate {
         let requested = FishModel(backend: backend, profile: profile)
         guard configuration.workers[requested] != nil else {
             throw FishServiceFailure("unsupported_backend",
-                "The requested Fish \(profile.precision) profile is unavailable on the \(backend.rawValue) backend of this installation.")
+                "The requested \(profile.rawValue) profile is unavailable on the \(backend.rawValue) backend of this installation.")
         }
         if backend == .native {
             guard #available(macOS 15, *) else {
@@ -404,7 +405,8 @@ final class FishService: NSObject, NSXPCListenerDelegate {
             // Check the cost of admitting a waiter while the old owner is
             // resident. A full cold check belongs after old-process exit.
             let sample = try configuration.measure(roots(including: peer.pid))
-            guard try sample.budget() >= configuration.reservePerLease else { throw memoryRefused }
+            let reserve = configuration.reservePerLease * UInt64(leases.count + waiting.count + 1)
+            guard try sample.budget() >= reserve else { throw memoryRefused }
             let batch = waiting.last.flatMap { $0.model == requested ? $0.generation : nil } ?? UUID().uuidString
             let lease = FishLease(peer: peer, model: requested, generation: batch)
             waiting.append(lease)
@@ -454,7 +456,7 @@ final class FishService: NSObject, NSXPCListenerDelegate {
         fields["checkpoint"] = lease.model.profile.revision
         guard admitted else {
             fields["stage"] = "modelContention"
-            fields["message"] = "Fish \(lease.model.profile.precision) is waiting for other readers to release the shared model."
+            fields["message"] = "\(lease.model.profile.rawValue) is waiting for other readers to release the shared model."
             return fields
         }
         if let worker { fields["workerPID"] = Int(worker.process.processIdentifier) }
@@ -465,6 +467,7 @@ final class FishService: NSObject, NSXPCListenerDelegate {
 
     private func roots(including pid: pid_t? = nil) -> Set<pid_t> {
         var roots = Set(leases.values.map(\.pid))
+        roots.formUnion(waiting.map(\.pid))
         roots.insert(getpid())
         if let pid { roots.insert(pid) }
         return roots
@@ -559,7 +562,7 @@ final class FishService: NSObject, NSXPCListenerDelegate {
                 try render.referenceAudio.write(to: reference, options: .withoutOverwriting)
                 try worker.exchange(["op": "synthesize", "renderToken": render.token,
                     "text": render.text, "voiceId": render.voice, "referenceAudioPath": reference.path,
-                    "referenceText": render.referenceText], sent: {
+                    "referenceText": render.referenceText, "language": render.language], sent: {
                     self.state.sync {
                         guard self.workerID == workerID, self.active === render else { return }
                         render.sent = true

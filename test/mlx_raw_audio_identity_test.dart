@@ -77,7 +77,7 @@ void main() {
     );
     expect(
       mlxTtsVersionFor(0, engineId: 'fish_drama3_8bit'),
-      endsWith('-native-cast-v1'),
+      'fish-drama3-q8-shared-native-v1',
     );
     expect(
       mlxTtsVersionFor(0, engineId: 'fish_drama3', nativeScenes: false),

@@ -157,6 +157,13 @@ class KokoroTtsEngine
       : _engineVersion;
   EngineCapabilityProfile get _qualifiedCapability {
     final processor = _resourceProcessor;
+    if (_engineId == 'fish_drama3' && nativeFishBf16Selected) {
+      // This adapter accepts one reference voice per render.
+      return const EngineCapabilityRegistry().lookup(
+        engineId: _engineId,
+        capabilityVersion: sharedNativeBf16Runtime,
+      );
+    }
     if (_engineId == 'fish_drama3' &&
         processor is MlxSpeechWorkerChunkProcessor &&
         !processor.supportsNativeScenes) {
@@ -178,7 +185,7 @@ class KokoroTtsEngine
       _usesMlx ? 'en-us' : KokoroVoiceCatalog.languageTagForVoice(voiceId);
 
   bool get _usesMlx => isMlxEngine(_engineId);
-  bool get _usesSharedNativeFish => _engineId == sharedNativeFishEngineId;
+  bool get _usesSharedNative => sharedNativeRuntimeFor(_engineId) != null;
   static const String _fallbackNormalizationVersion =
       'read-aloud-normalization-v1';
   static const int _targetChunkWordCount = 18;
@@ -697,7 +704,7 @@ class KokoroTtsEngine
       _speechRuntime = SpeechRuntime(
         engineId: _engineId,
         processor: _playbackLease!,
-        onPacketReady: _usesSharedNativeFish ? _acknowledgeRuntimePacket : null,
+        onPacketReady: _usesSharedNative ? _acknowledgeRuntimePacket : null,
       );
       _runtimeEventSubscription = _speechRuntime!.events.listen(
         _handleRuntimeEvent,
@@ -1563,8 +1570,8 @@ class KokoroTtsEngine
             }
           });
       await publicationTail;
-      if (_usesSharedNativeFish && publicationFailed) {
-        throw StateError('Shared Fish export packet publication failed.');
+      if (_usesSharedNative && publicationFailed) {
+        throw StateError('Shared speech export packet publication failed.');
       }
     }
 
@@ -1572,7 +1579,7 @@ class KokoroTtsEngine
       engineId: _engineId,
       processor: _exportLease!,
       forExport: true,
-      onPacketReady: _usesSharedNativeFish ? consumeExportPacket : null,
+      onPacketReady: _usesSharedNative ? consumeExportPacket : null,
     );
     _exportRuntime = runtime;
     final subscription = runtime.events.listen((event) {
@@ -1580,15 +1587,13 @@ class KokoroTtsEngine
       if (event.type == SpeechRuntimeEventType.chunkPacketReady) {
         unawaited(consumeExportPacket(event));
       } else if (event.type == SpeechRuntimeEventType.chunkStageChanged &&
-          _usesSharedNativeFish &&
+          _usesSharedNative &&
           current() &&
           _activePlaybackToken == null &&
           event.message != null) {
         _onStatus?.call(event.message);
       } else if (event.type == SpeechRuntimeEventType.chunkReady) {
-        if (_usesSharedNativeFish &&
-            current() &&
-            _activePlaybackToken == null) {
+        if (_usesSharedNative && current() && _activePlaybackToken == null) {
           _onStatus?.call(null);
         }
         if (!current()) {
@@ -2794,7 +2799,7 @@ class KokoroTtsEngine
         }
         _emitBufferingActivity();
       case SpeechRuntimeEventType.chunkStageChanged:
-        if (_usesSharedNativeFish &&
+        if (_usesSharedNative &&
             event.message != null &&
             _activePlaybackToken == null) {
           _onStatus?.call(event.message);
@@ -3275,7 +3280,7 @@ class KokoroTtsEngine
           token == _requestToken && generation == _activeGenerationId,
     );
     if (token != _requestToken || generation != _activeGenerationId) return;
-    if (_usesSharedNativeFish && _activePlaybackToken == null) {
+    if (_usesSharedNative && _activePlaybackToken == null) {
       _onStatus?.call(null);
     }
     for (final playback in ready) {

@@ -11,7 +11,7 @@ helpers="$app/Helpers"
 resources="$app/Resources/fish-service"
 agents="$app/Library/LaunchAgents"
 mkdir -p "$helpers" "$resources" "$agents"
-sources=("$service"/*.swift "$store/FishStore.swift" "$store/FishStoreManifest.swift" "$store/FishStoreTransfer.swift")
+sources=("$root/macos/QwenNative/Profile.swift" "$service"/*.swift "$store/FishStore.swift" "$store/FishStoreManifest.swift" "$store/FishStoreTransfer.swift")
 xcrun --sdk macosx swiftc -O -target arm64-apple-macos14.0 "${sources[@]}" -o "$helpers/FishService"
 products="${READALOUD_FISH_NATIVE_PRODUCTS:-}"
 if [[ -z "$products" ]]; then
@@ -30,5 +30,24 @@ cp "$root/assets/fish_drama_models.json" "$root/assets/fish_drama_model_checksum
    "$root/assets/mlx_tts_worker.py" "$service/python_worker.py" "$resources/"
 cp "$root/macos/FishAgent/com.kellyjanderson.readAloud.fish.plist" "$agents/"
 identity="${EXPANDED_CODE_SIGN_IDENTITY:--}"
+# The Qwen and Fish SDKs require different Metal libraries. Give the Qwen
+# helper its own signed bundle so executable-relative lookup stays unambiguous.
+qwen_app="$helpers/QwenNative.app"
+if ruby -rbase64 -e 'exit(ENV.fetch("DART_DEFINES", "").split(",").any? { |x| Base64.decode64(x) == "READALOUD_NATIVE_QWEN_BASE=true" } ? 0 : 1)'; then
+  qwen_products="${READALOUD_QWEN_NATIVE_PRODUCTS:-}"
+  if [[ -z "$qwen_products" ]]; then
+    "$root/tools/qwen_native/build_worker.sh"
+    qwen_products="$root/.readaloud-tools/qwen-worker/worker/.build/release"
+  fi
+  mkdir -p "$qwen_app/Contents/MacOS" "$qwen_app/Contents/Resources"
+  install -m 644 "$root/macos/QwenNative/HelperInfo.plist" "$qwen_app/Contents/Info.plist"
+  install -m 755 "$qwen_products/QwenNativeWorker" "$qwen_app/Contents/MacOS/QwenNativeWorker"
+  install -m 644 "$qwen_products/mlx.metallib" "$qwen_app/Contents/Resources/mlx.metallib"
+  ln -sfn ../Resources/mlx.metallib "$qwen_app/Contents/MacOS/mlx.metallib"
+  ditto "$qwen_products/QwenNativeNotices" "$qwen_app/Contents/Resources/notices"
+  codesign --force --sign "$identity" "$qwen_app"
+elif [[ -d "$qwen_app" ]]; then
+  rm -rf "$qwen_app"
+fi
 codesign --force --sign "$identity" --identifier com.kellyjanderson.readAloud.FishNativeWorker "$helpers/FishNativeWorker"
 codesign --force --sign "$identity" --identifier com.kellyjanderson.readAloud.FishService "$helpers/FishService"

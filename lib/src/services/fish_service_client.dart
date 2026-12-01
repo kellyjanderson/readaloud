@@ -8,6 +8,27 @@ enum FishServicePriority { playback, export }
 
 const sharedNativeFishEngineId = 'fish_drama3_4bit';
 const sharedNativeFishRuntime = 'fish-drama3-q4-shared-native-v1';
+const sharedNativeBf16Runtime = 'fish-drama3-bf16-shared-native-v1';
+// Scene-capable bf16 remains available in ordinary builds. Native bf16 is a
+// separately qualified single-turn adapter with its own artifact identity.
+const nativeFishBf16Selected = bool.fromEnvironment(
+  'READALOUD_NATIVE_FISH_BF16',
+);
+const nativeQwenBaseSelected = bool.fromEnvironment(
+  'READALOUD_NATIVE_QWEN_BASE',
+);
+const nativeQwenBaseEngineId = 'qwen3_tts_base_1_7b';
+const nativeQwenBaseRevision = 'a6eb4f68e4b056f1215157bb696209bc82a6db48';
+
+String? sharedNativeRuntimeFor(String? id) => switch (id) {
+  'fish_drama3_4bit' => sharedNativeFishRuntime,
+  'fish_drama3_8bit' => 'fish-drama3-q8-shared-native-v1',
+  'fish_drama3' when nativeFishBf16Selected => sharedNativeBf16Runtime,
+  nativeQwenBaseEngineId when nativeQwenBaseSelected =>
+    'qwen3-tts-base-bf16-shared-native-v1',
+  _ => null,
+};
+
 const fishServicePacketFrames = 4096;
 const fishServiceMaxReferenceBytes = 2 * 1024 * 1024;
 
@@ -97,13 +118,20 @@ class FishServiceClient {
   final Duration _requestTimeout;
   final Duration _pollInterval;
 
-  Future<void> requireNativeCapability() async {
-    final reply = await _call('capabilities', const {});
-    if (reply['protocolVersion'] != 1 || reply['native4Bit'] != true) {
+  Future<void> requireNativeCapability({
+    String modelId = sharedNativeFishEngineId,
+  }) async {
+    final reply = await _call('capabilities', {'modelId': modelId});
+    final supported = reply['nativeModels'];
+    final available = supported is List
+        ? supported.contains(modelId)
+        : modelId == sharedNativeFishEngineId && reply['native4Bit'] == true;
+    if (reply['protocolVersion'] != 1 || !available) {
       throw FishServiceFailure(
         'unsupported_backend',
-        _readOptionalString(reply, 'message') ??
-            'This reader cannot load native Fish 4-bit.',
+        reply['message'] is String && (reply['message'] as String).isNotEmpty
+            ? reply['message'] as String
+            : 'This reader cannot load the requested native profile ($modelId).',
       );
     }
   }
@@ -119,13 +147,26 @@ class FishServiceClient {
       'modelId': modelId,
       'checkpoint': checkpoint,
     });
-    return FishServiceLease._(
+    final lease = FishServiceLease._(
       this,
       sessionId: _string(reply, 'sessionId'),
       generation: _string(reply, 'generation'),
       modelIdentity: _string(reply, 'modelIdentity'),
       opening: reply,
     );
+    final revision = checkpoint.split('@').last;
+    if (lease.modelIdentity !=
+        'fish-service-v1/${backend.name}/$modelId@$revision') {
+      try {
+        await lease.close();
+      } on FishServiceFailure {
+        // An untrusted or interrupted reply may also reject lease retirement.
+      }
+      throw _invalidReply(
+        'The opened lease does not match the selected checkpoint and backend.',
+      );
+    }
+    return lease;
   }
 
   Future<Map<Object?, Object?>> _call(
@@ -209,6 +250,7 @@ class FishServiceLease {
     required String voiceId,
     required Uint8List referenceAudio,
     required String referenceText,
+    String? language,
   }) {
     if (_closed.cancelled) throw const FishServiceCancelled();
     if (_active != null) {
@@ -225,6 +267,7 @@ class FishServiceLease {
         'voiceId': voiceId,
         'referenceAudio': referenceAudio,
         'referenceText': referenceText,
+        if (language != null && language.isNotEmpty) 'language': language,
       },
     );
   }

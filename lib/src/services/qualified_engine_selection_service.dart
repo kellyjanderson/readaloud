@@ -11,39 +11,38 @@ import 'runtime_memory_policy.dart';
 import 'runtime_memory_registry.dart';
 
 String fishInferenceRuntimeFor(String engineId) =>
-    engineId == sharedNativeFishEngineId
-    ? sharedNativeFishRuntime
-    : fishDramaCatalogRuntime;
+    sharedNativeRuntimeFor(engineId) ?? fishDramaCatalogRuntime;
 
 /// Trusted application qualification receipts, never refreshed model metadata.
 /// Reviewed bounded M5 observations plus a conservative 25% admission margin.
 /// These budgets are distinct from measured peaks and do not certify M3,
 /// arbitrary contexts, acoustic quality or the overall native acceptance gate.
 const qualifiedModelMemoryRecords = <QualifiedModelMemoryRecord>[
-  QualifiedModelMemoryRecord(
-    engineId: "fish_drama3",
-    checkpointIdentity:
-        "mlx-community/fish-audio-drama-3-bf16@8c5496f9af370bb9342ab98130b27b5389d1b1cb",
-    envelope: QualifiedMemoryEnvelope(
-      runtimeIdentity:
-          "mlx-audio-0.6.3-mlx-0.32.4-complete-v3|mlx-community/fish-audio-drama-3-bf16@8c5496f9af370bb9342ab98130b27b5389d1b1cb",
-      deviceIdentity: "Apple M5 Max/137438953472",
-      additionalPeakBytes: 95000000000,
-      evidence:
-          "https://github.com/kellyjanderson/readaloud/blob/53cfec0a68b907461dc5ed4fc66e1b77cbbe9d06/project/test-artifacts/s7-m5-r2-20261111/memory-qualification.json",
+  if (!nativeFishBf16Selected)
+    QualifiedModelMemoryRecord(
+      engineId: "fish_drama3",
+      checkpointIdentity:
+          "mlx-community/fish-audio-drama-3-bf16@8c5496f9af370bb9342ab98130b27b5389d1b1cb",
+      envelope: QualifiedMemoryEnvelope(
+        runtimeIdentity:
+            "mlx-audio-0.6.3-mlx-0.32.4-complete-v3|mlx-community/fish-audio-drama-3-bf16@8c5496f9af370bb9342ab98130b27b5389d1b1cb",
+        deviceIdentity: "Apple M5 Max/137438953472",
+        additionalPeakBytes: 95000000000,
+        evidence:
+            "https://github.com/kellyjanderson/readaloud/blob/53cfec0a68b907461dc5ed4fc66e1b77cbbe9d06/project/test-artifacts/s7-m5-r2-20261111/memory-qualification.json",
+      ),
     ),
-  ),
   QualifiedModelMemoryRecord(
     engineId: "fish_drama3_8bit",
     checkpointIdentity:
         "mlx-community/fish-audio-drama-3-8bit@fedc7cc92bab5a180709cbaae6208d10b390bb97",
     envelope: QualifiedMemoryEnvelope(
       runtimeIdentity:
-          "mlx-audio-0.6.3-mlx-0.32.4-complete-v3|mlx-community/fish-audio-drama-3-8bit@fedc7cc92bab5a180709cbaae6208d10b390bb97",
+          "fish-drama3-q8-shared-native-v1|mlx-community/fish-audio-drama-3-8bit@fedc7cc92bab5a180709cbaae6208d10b390bb97",
       deviceIdentity: "Apple M5 Max/137438953472",
       additionalPeakBytes: 57000000000,
       evidence:
-          "https://github.com/kellyjanderson/readaloud/blob/53cfec0a68b907461dc5ed4fc66e1b77cbbe9d06/project/test-artifacts/s7-m5-r2-20261111/memory-qualification.json",
+          "https://github.com/kellyjanderson/readaloud/blob/d56c74d954b789ee259a2243ccbcaa05ca3d78d1/project/test-artifacts/shared-fish-20261201/memory-qualification.json",
     ),
   ),
   QualifiedModelMemoryRecord(
