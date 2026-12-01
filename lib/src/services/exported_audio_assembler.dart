@@ -1,4 +1,5 @@
 import '../models/native_speech_turn.dart';
+import 'audio_placement.dart';
 import 'dart:async';
 import 'dart:isolate';
 import 'dart:convert';
@@ -83,6 +84,7 @@ class ExportedAudioChunk {
     this.routeId,
     this.castId,
     this.dialogueSpanId,
+    this.placements,
   });
 
   final List<NativeSpeechTurn> sceneTurns;
@@ -101,6 +103,11 @@ class ExportedAudioChunk {
   final String? routeId;
   final String? castId;
   final String? dialogueSpanId;
+
+  /// Resolved output spans in timeline order. Asset spans refer to this
+  /// chunk's [audioPath] and identify it by [chunkId]. A null list describes
+  /// an already-finalized whole WAV, which needs no further boundary policy.
+  final List<AudioPlacement>? placements;
 }
 
 class ExportedAudioAssemblyRequest {
@@ -131,10 +138,16 @@ class ExportedAudioAssemblyRequest {
 
 /// A small main-isolate notification; PCM and JSON work stay in the worker.
 class ExportAssemblyProgress {
-  const ExportAssemblyProgress(this.requestId, this.stage, this.workerName);
+  const ExportAssemblyProgress(
+    this.requestId,
+    this.stage,
+    this.workerName, {
+    this.completedChunks,
+  });
   final int requestId;
   final String stage;
   final String? workerName;
+  final int? completedChunks;
 }
 
 class ExportAssemblyCancelled implements Exception {
@@ -162,7 +175,10 @@ class ExportedAudioAssembler {
   bool _closed = false;
   int _sequence = 0;
 
-  Future<TtsExportResult> assemble(ExportedAudioAssemblyRequest request) {
+  Future<TtsExportResult> assemble(
+    ExportedAudioAssemblyRequest request, {
+    bool Function()? isCurrent,
+  }) {
     if (_closed || _active != null) {
       return Future.error(
         StateError(
@@ -174,7 +190,7 @@ class ExportedAudioAssembler {
     }
     final job = _AssemblyJob(++_sequence);
     _active = job;
-    return _run(job, request);
+    return _run(job, request, isCurrent);
   }
 
   void cancel() {
@@ -194,6 +210,7 @@ class ExportedAudioAssembler {
   Future<TtsExportResult> _run(
     _AssemblyJob job,
     ExportedAudioAssemblyRequest request,
+    bool Function()? isCurrent,
   ) async {
     final port = ReceivePort();
     Object? error;
@@ -232,13 +249,16 @@ class ExportedAudioAssembler {
             : StateError(message['message'] as String);
       } else {
         try {
+          if (isCurrent?.call() == false) cancel();
           onProgress?.call(
             ExportAssemblyProgress(
               job.id,
               stage,
               message['workerName'] as String?,
+              completedChunks: message['completedChunks'] as int?,
             ),
           );
+          if (isCurrent?.call() == false) cancel();
         } catch (callbackError) {
           error ??= callbackError;
           job.cancelled = true;
@@ -284,7 +304,9 @@ class ExportedAudioAssembler {
       platformStage = await _platformStaging?.createAudioStage(
         File(request.outputPath),
       );
-      if (job.cancelled) throw const ExportAssemblyCancelled();
+      if (job.cancelled || isCurrent?.call() == false) {
+        throw const ExportAssemblyCancelled();
+      }
       await Isolate.spawn(
         _assemblyWorker,
         _AssemblyInput(
@@ -422,55 +444,124 @@ Future<void> _assemblyWorker(_AssemblyInput input) async {
     final stagedAudio = File('${staging.path}/audio.wav');
     final stagedJson = File('${staging.path}/metadata.json');
     final writer = await stagedAudio.open(mode: FileMode.write);
-    final formats = <PcmWavLayout>[];
-    var totalBytes = 0;
+    final frameCounts = <int>[];
+    final pauses = <String, ({AudioFrameInterval interval, int nextFrame})>{};
+    PcmFormat? outputFormat;
+    var frames = 0;
+    final sinceProgress = Stopwatch()..start();
+    int byteLengthFor(int frameCount, PcmFormat format) {
+      if (frameCount > (0xffffffff - 36) ~/ format.blockAlign) {
+        throw StateError('Audio export exceeds RIFF size limit.');
+      }
+      final length = frameCount * format.blockAlign;
+      if (36 + length + length % 2 > 0xffffffff) {
+        throw StateError('Audio export exceeds RIFF size limit.');
+      }
+      return length;
+    }
+
     try {
       await writer.writeFrom(Uint8List(44));
       for (final chunk in request.chunks) {
         checkCancelled();
+        final firstFrame = frames;
         final reader = await File(chunk.audioPath).open();
         try {
           final info = await scanPcmWavFile(reader, checkpoint: checkCancelled);
-          if (formats.isNotEmpty &&
-              !info.format.matches(formats.first.format)) {
+          final format = outputFormat ??= info.format;
+          if (!info.format.matches(format)) {
             throw StateError(
               'Audio export requires matching chunk audio formats across the whole document.',
             );
           }
-          formats.add(info);
-          totalBytes += info.dataLength;
-          if (totalBytes + 36 + totalBytes % 2 > 0xffffffff) {
-            throw StateError('Audio export exceeds RIFF size limit.');
-          }
-          await reader.setPosition(info.dataOffset);
-          var remaining = info.dataLength;
-          while (remaining > 0) {
-            checkCancelled();
-            final bytes = await reader.read(
-              remaining > 65536 ? 65536 : remaining,
+          final placements = chunk.placements;
+          if (placements == null) {
+            frames += info.frameCount;
+            byteLengthFor(frames, format);
+            await _writePcmSpan(
+              writer,
+              reader,
+              info.dataOffset,
+              info.dataLength,
+              format,
+              checkCancelled,
             );
-            if (bytes.isEmpty) {
-              throw StateError('Chunk audio was truncated during export.');
+          } else {
+            if (placements.isEmpty) {
+              throw const FormatException('A placed chunk needs output spans.');
             }
-            await writer.writeFrom(bytes);
-            remaining -= bytes.length;
+            for (final placement in placements) {
+              final target = placement.output;
+              if (target.start != frames ||
+                  target.sampleRate != format.sampleRate) {
+                throw const FormatException(
+                  'PCM export placements must be contiguous on one rate grid.',
+                );
+              }
+              byteLengthFor(target.end, format);
+              final pause = placement.pause;
+              if (pause != null) {
+                final previous = pauses[pause.intentId];
+                if ((previous != null && previous.interval != pause.output) ||
+                    (previous?.nextFrame ?? pause.output.start) !=
+                        target.start) {
+                  throw const FormatException(
+                    'A semantic pause must occupy one contiguous interval.',
+                  );
+                }
+                pauses[pause.intentId] = (
+                  interval: pause.output,
+                  nextFrame: target.end,
+                );
+              }
+              final asset = placement.asset;
+              if (asset != null &&
+                  (asset.assetId != chunk.chunkId ||
+                      asset.frames.sampleRate != format.sampleRate ||
+                      asset.frames.end > info.frameCount)) {
+                throw const FormatException(
+                  'PCM export requires placed source frames already resolved '
+                  'to the output rate and within the named source asset.',
+                );
+              }
+              await _writePcmSpan(
+                writer,
+                asset == null ? null : reader,
+                info.dataOffset +
+                    (asset?.frames.start ?? 0) * format.blockAlign,
+                target.frameCount * format.blockAlign,
+                format,
+                checkCancelled,
+              );
+              frames = target.end;
+            }
           }
         } finally {
           await reader.close();
         }
+        frameCounts.add(frames - firstFrame);
+        if (frameCounts.length == 1 ||
+            sinceProgress.elapsedMilliseconds >= 100) {
+          send('copying', {'completedChunks': frameCounts.length});
+          sinceProgress.reset();
+        }
       }
+      if (pauses.values.any((pause) => pause.nextFrame != pause.interval.end)) {
+        throw const FormatException(
+          'A semantic pause is missing output frames.',
+        );
+      }
+      final format = outputFormat!;
+      final totalBytes = byteLengthFor(frames, format);
       if (totalBytes.isOdd) await writer.writeByte(0);
       await writer.setPosition(0);
-      await writer.writeFrom(
-        encodePcmWavHeader(formats.first.format, totalBytes),
-      );
+      await writer.writeFrom(encodePcmWavHeader(format, totalBytes));
       await writer.flush();
     } finally {
       await writer.close();
     }
     checkCancelled();
-    final format = formats.first.format;
-    final frames = totalBytes ~/ format.blockAlign;
+    final format = outputFormat;
     final duration = Duration(
       microseconds:
           (frames * Duration.microsecondsPerSecond / format.sampleRate).round(),
@@ -502,7 +593,13 @@ Future<void> _assemblyWorker(_AssemblyInput input) async {
         checkCancelled();
         if (index > 0) await metadata.writeString(',');
         await metadata.writeString(
-          jsonEncode(_chunkMetadata(request.chunks[index], formats[index])),
+          jsonEncode(
+            _chunkMetadata(
+              request.chunks[index],
+              frameCounts[index],
+              format.sampleRate,
+            ),
+          ),
         );
       }
       await metadata.writeString(']}');
@@ -588,15 +685,65 @@ Future<void> _assemblyWorker(_AssemblyInput input) async {
   Isolate.exit();
 }
 
+Future<void> _writePcmSpan(
+  RandomAccessFile writer,
+  RandomAccessFile? reader,
+  int offset,
+  int length,
+  PcmFormat format,
+  void Function() checkCancelled,
+) async {
+  const blockSize = 65536;
+  Uint8List? silence;
+  if (reader != null) {
+    await reader.setPosition(offset);
+  } else {
+    silence = Uint8List(length < blockSize ? length : blockSize);
+    if (format.bitsPerSample == 8) silence.fillRange(0, silence.length, 128);
+  }
+  var remaining = length;
+  while (remaining > 0) {
+    checkCancelled();
+    final count = remaining < blockSize ? remaining : blockSize;
+    final bytes = silence ?? await reader!.read(count);
+    if (bytes.isEmpty) {
+      throw StateError('Chunk audio was truncated during export.');
+    }
+    checkCancelled();
+    final written = bytes.length < count ? bytes.length : count;
+    await writer.writeFrom(bytes, 0, written);
+    remaining -= written;
+  }
+}
+
 Map<String, Object?> _chunkMetadata(
   ExportedAudioChunk chunk,
-  PcmWavLayout info,
+  int frameCount,
+  int sampleRate,
 ) => {
   'chunkId': chunk.chunkId,
   'cacheKey': chunk.cacheKey,
-  'audioPath': chunk.audioPath,
-  'durationMillis': (info.frameCount * 1000 / info.format.sampleRate).round(),
-  'frameCount': info.frameCount,
+  if (chunk.placements == null) 'audioPath': chunk.audioPath,
+  'durationMillis': (frameCount * 1000 / sampleRate).round(),
+  'frameCount': frameCount,
+  if (chunk.placements case final placements?)
+    'placements': [
+      for (final placement in placements)
+        {
+          'startFrame': placement.output.start,
+          'endFrame': placement.output.end,
+          if (placement.asset case final asset?) ...{
+            'assetId': asset.assetId,
+            'assetStartFrame': asset.frames.start,
+            'assetEndFrame': asset.frames.end,
+          },
+          if (placement.pause case final pause?) ...{
+            'pauseIntentId': pause.intentId,
+            'pauseStartFrame': pause.output.start,
+            'pauseEndFrame': pause.output.end,
+          },
+        },
+    ],
   'segmentIds': chunk.segmentIds,
   'startWordIndex': chunk.startWordIndex,
   'endWordIndex': chunk.endWordIndex,

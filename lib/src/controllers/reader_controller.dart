@@ -74,7 +74,9 @@ import '../models/native_speech_turn.dart';
 import '../models/radoc_audio_manifest.dart';
 import '../services/radoc_audio_package.dart';
 import '../services/radoc_export_staging.dart';
+import '../services/audio_placement.dart';
 import '../services/audio_artifact_store.dart';
+import '../services/exported_audio_assembler.dart';
 import '../services/rendered_scene_repository.dart';
 import 'package:synchronized/synchronized.dart';
 import '../services/synthesis_boundary_policy.dart';
@@ -3699,6 +3701,33 @@ class ReaderController extends ChangeNotifier {
       }
       if (exportAssignmentRevision != voiceAssignmentState.requestedRevision) {
         throw const PlanningCancelled();
+      }
+      if (exportBook != null) {
+        final result = await _tryExportResolvedAudioBook(
+          exportBook,
+          normalizedPath,
+          title: document.displayDocument.title,
+          voiceId: voice.id,
+          rate: exportRate,
+          current: () => current() && ownsPublicationIntent(),
+          onProgress: (progress) {
+            bookProgress = progress;
+            reportExport(PreparationWorkState.working);
+          },
+        );
+        if (result != null) {
+          requireCurrent();
+          bookProgress = null;
+          completedScenes = result.chunkCount;
+          reportExport(PreparationWorkState.complete);
+          if (ownsPublicationIntent()) {
+            _statusMessage = 'Saved audio to ${result.outputPath}.';
+          }
+          return result;
+        }
+        requireCapturedIntent();
+        bookProgress = null;
+        reportExport(PreparationWorkState.working);
       }
       exportStage = 'chapter analysis';
       await _awaitChapterAnalysis(
