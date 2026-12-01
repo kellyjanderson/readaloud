@@ -1,6 +1,7 @@
 import 'speech_audio_packet.dart';
 import 'dart:async';
 import 'dart:collection';
+import 'audio_artifact_store.dart';
 import 'speech_worker_pipeline.dart';
 
 class SynthesisAdmissionCancelled implements Exception {
@@ -267,11 +268,18 @@ class _Lease
         _activeGeneration = request.generationId;
         try {
           void receive(SpeechWorkerEvent event) {
+            void reclaimRejectedWav() {
+              if (event.ownsTemporaryWav) {
+                AudioArtifactPins.adoptTemporary(event.audioPath!).release();
+              }
+            }
+
             if (!current() ||
                 event.sessionId != request.sessionId ||
                 event.generationId != request.generationId ||
                 event.chunkId != request.chunkId ||
                 completionFailure != null) {
+              reclaimRejectedWav();
               return;
             }
             if (event.type == SpeechWorkerEventType.completed) {
@@ -286,6 +294,7 @@ class _Lease
                   // work drain, and fail this owned process Future afterwards.
                   completionFailure = error;
                   completionFailureStack = stack;
+                  reclaimRejectedWav();
                   return;
                 }
               }

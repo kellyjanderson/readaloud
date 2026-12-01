@@ -711,6 +711,7 @@ class KokoroTtsEngine
         engineId: _engineId,
         processor: _playbackLease!,
         onPacketReady: _usesSharedNative ? _acknowledgeRuntimePacket : null,
+        onChunkReady: _queueRuntimeChunkReady,
       );
       _runtimeEventSubscription = _speechRuntime!.events.listen(
         _handleRuntimeEvent,
@@ -1579,14 +1580,7 @@ class KokoroTtsEngine
       }
     }
 
-    final runtime = SpeechRuntime(
-      engineId: _engineId,
-      processor: _exportLease!,
-      forExport: true,
-      onPacketReady: _usesSharedNative ? consumeExportPacket : null,
-    );
-    _exportRuntime = runtime;
-    final subscription = runtime.events.listen((event) {
+    void exportRuntimeEvent(SpeechRuntimeEvent event) {
       if (event.sessionId != null && event.sessionId != sessionId) return;
       if (event.type == SpeechRuntimeEventType.chunkPacketReady) {
         unawaited(consumeExportPacket(event));
@@ -1739,7 +1733,20 @@ class KokoroTtsEngine
           );
         }
       }
-    });
+    }
+
+    final runtime = SpeechRuntime(
+      engineId: _engineId,
+      processor: _exportLease!,
+      forExport: true,
+      onPacketReady: _usesSharedNative ? consumeExportPacket : null,
+      onChunkReady: exportRuntimeEvent,
+    );
+    _exportRuntime = runtime;
+    final subscription = runtime.events
+        .where((event) => event.type != SpeechRuntimeEventType.chunkReady)
+        .listen(exportRuntimeEvent);
+
     try {
       await runtime.initializeRuntime(preferredVoiceId: voiceId);
       requireCurrent();
@@ -2820,25 +2827,7 @@ class KokoroTtsEngine
         );
         _emitBufferingActivity();
       case SpeechRuntimeEventType.chunkReady:
-        // One publication/copy is active at a time. Native synthesis credit
-        // already bounds completed-but-unpublished WAVs and queued ready tasks.
-        final ready = _sceneReadyTail.then(
-          (_) => _handleRuntimeChunkReady(event),
-        );
-        _sceneReadyTail = ready.then<void>(
-          (_) {},
-          onError: (Object _, StackTrace _) {},
-        );
-        _ownPlaybackPreparation(
-          ready.catchError((Object error) async {
-            if (event.generationId == _activeGenerationId) {
-              await _terminatePreparationFailure(
-                'Scene finalization failed: $error',
-              );
-            }
-          }),
-          _requestToken,
-        );
+        return; // File ownership transfers via the runtime's ready callback.
       case SpeechRuntimeEventType.chunkPacketReady:
         unawaited(_queueRuntimePacket(event));
       case SpeechRuntimeEventType.chunkFailed:
@@ -2853,6 +2842,43 @@ class KokoroTtsEngine
       case SpeechRuntimeEventType.runtimeShutdown:
         _emitActivity(const TtsPlaybackActivity.idle());
     }
+  }
+
+  void _queueRuntimeChunkReady(SpeechRuntimeEvent event) {
+    if (event.generationId != _activeGenerationId ||
+        event.sessionId != _activeSessionId) {
+      return;
+    }
+    // One publication/copy is active at a time. Admission already bounds
+    // ready tasks. Pin any temporary inputs before moving onto the async tail.
+    final handoffPins = [event.audioPath, event.payload['rawAudioPath']]
+        .whereType<String>()
+        .map(_artifactPins.pinTemporaryIfOwned)
+        .whereType<AudioArtifactPin>()
+        .toList();
+    final ready = _sceneReadyTail.then((_) async {
+      try {
+        await _handleRuntimeChunkReady(event);
+      } finally {
+        for (final pin in handoffPins) {
+          await pin.releaseAndDrain();
+        }
+      }
+    });
+    _sceneReadyTail = ready.then<void>(
+      (_) {},
+      onError: (Object _, StackTrace _) {},
+    );
+    _ownPlaybackPreparation(
+      ready.catchError((Object error) async {
+        if (event.generationId == _activeGenerationId) {
+          await _terminatePreparationFailure(
+            'Scene finalization failed: $error',
+          );
+        }
+      }),
+      _requestToken,
+    );
   }
 
   void _emitBufferingActivity() {

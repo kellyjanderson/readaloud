@@ -1,4 +1,5 @@
 import 'audio_artifact_store.dart';
+import 'generated_audio_cache.dart';
 import 'speech_audio_packet.dart';
 import '../models/native_speech_turn.dart';
 import 'dart:async';
@@ -729,6 +730,7 @@ class SpeechRuntime {
     String? runtimeId,
     this.forExport = false,
     this.onPacketReady,
+    this.onChunkReady,
     BoundaryCorrectionExecutor? boundaryCorrectionExecutor,
   }) : runtimeId = runtimeId ?? _nextRuntimeId(),
        capabilities = SpeechRuntimeCapabilities.detectForCurrentPlatform(
@@ -751,6 +753,11 @@ class SpeechRuntime {
   final BoundaryCorrectionExecutor _boundaryCorrectionExecutor;
   final bool forExport;
   final Future<void> Function(SpeechRuntimeEvent event)? onPacketReady;
+
+  /// File consumers pin temporary WAVs synchronously before this handoff
+  /// returns. Stream-only consumers retain them through runtime shutdown.
+  final void Function(SpeechRuntimeEvent event)? onChunkReady;
+  final _unclaimedAudio = <AudioArtifactPin>[];
   final Set<Future<void>> _boundaryTasks = {};
   final StreamController<SpeechRuntimeEvent> _eventsController =
       StreamController<SpeechRuntimeEvent>.broadcast();
@@ -1116,6 +1123,8 @@ class SpeechRuntime {
     await _pipeline.shutdown();
     await _workerEventSubscription?.cancel();
     await Future.wait(_boundaryTasks.toList());
+    await Future.wait(_unclaimedAudio.map((pin) => pin.releaseAndDrain()));
+    _unclaimedAudio.clear();
     _state = SpeechRuntimeLifecycleState.disposed;
 
     _emit(
@@ -1347,10 +1356,12 @@ class SpeechRuntime {
     final isResumedChunk =
         workItem.chunk.isResumedChunk &&
         _predecessorRawArtifactIdentity == null;
+    AudioArtifactPin? correctedWav;
     try {
       final correction = await _boundaryCorrectionExecutor(<String, Object?>{
         'chunkId': workItem.chunk.chunkId,
         'wavFilePath': event.audioPath!,
+        if (event.ownsTemporaryWav) 'ownsTemporaryWav': true,
         'boundaryClass': workItem.chunk.boundaryClass.name,
         'isInitialChunk': isInitialChunk,
         'isResumedChunk': isResumedChunk,
@@ -1366,6 +1377,12 @@ class SpeechRuntime {
                   ?.inMilliseconds,
       });
 
+      if (correction['ownsTemporaryWav'] == true) {
+        correctedWav = AudioArtifactPins.adoptTemporary(
+          correction['audioPath']! as String,
+        );
+      }
+
       if (_activeSessionId != workItem.sessionId ||
           _activeGenerationId != workItem.generationId ||
           !identical(_pendingChunksById[event.chunkId], workItem)) {
@@ -1374,7 +1391,9 @@ class SpeechRuntime {
 
       _pendingChunksById.remove(event.chunkId);
       _lastArtifactByGenerationId[workItem.generationId] =
-          correction['audioPath'] as String? ?? event.audioPath!;
+          correction['artifactIdentity'] as String? ??
+          correction['audioPath'] as String? ??
+          event.audioPath!;
       final rawIdentity = correction['rawArtifactIdentity'] as String?;
       if (rawIdentity != null) {
         _lastRawArtifactByGenerationId[workItem.generationId] = rawIdentity;
@@ -1387,54 +1406,63 @@ class SpeechRuntime {
       _predecessorRawArtifactIdentity = null;
       _predecessorTrailingSilence = null;
 
-      _emit(
-        _runtimeEvent(
-          type: SpeechRuntimeEventType.chunkReady,
-          sessionId: workItem.sessionId,
-          generationId: workItem.generationId,
-          chunkId: workItem.chunk.chunkId,
-          voiceId: workItem.chunk.voiceId,
-          routeId: workItem.chunk.routeId,
-          castId: workItem.chunk.castId,
-          dialogueSpanId: workItem.chunk.dialogueSpanId,
-          audioPath: correction['audioPath'] as String? ?? event.audioPath,
-          renderProvenance: {
-            'rawAudioPath': event.audioPath,
-            'streamedPacketCount': event.streamedPacketCount,
-            'streamedFrameCount': event.streamedFrameCount,
-            'rawSampleRate': correction['rawSampleRate'],
-            'onsetTrimFrames': correction['onsetTrimFrames'],
-            'rawArtifactIdentity': correction['rawArtifactIdentity'],
-            'predecessorRawArtifactIdentity':
-                correction['predecessorRawArtifactIdentity'],
-            'boundaryPolicyVersion': correction['boundaryPolicyVersion'],
-          },
-          duration: Duration(
-            milliseconds: correction['durationMillis']! as int,
-          ),
-          boundaryClass: workItem.chunk.boundaryClass,
-          leadingSilenceBefore: Duration(
-            milliseconds: correction['leadingSilenceBeforeMs']! as int,
-          ),
-          leadingSilence: Duration(
-            milliseconds: correction['leadingSilenceAfterMs']! as int,
-          ),
-          trailingSilenceBefore: Duration(
-            milliseconds: correction['trailingSilenceBeforeMs']! as int,
-          ),
-          trailingSilence: trailingSilence,
-          joinSilenceBefore: Duration(
-            milliseconds: correction['joinSilenceBeforeMs']! as int,
-          ),
-          joinSilenceAfter: Duration(
-            milliseconds: correction['joinSilenceAfterMs']! as int,
-          ),
-          cacheHit: _cacheHitChunkIds.contains(event.chunkId),
-          boundaryCorrectionApplied: correction['applied']! as bool,
-          isInitialChunk: isInitialChunk,
-          isResumedChunk: isResumedChunk,
+      final ready = _runtimeEvent(
+        type: SpeechRuntimeEventType.chunkReady,
+        sessionId: workItem.sessionId,
+        generationId: workItem.generationId,
+        chunkId: workItem.chunk.chunkId,
+        voiceId: workItem.chunk.voiceId,
+        routeId: workItem.chunk.routeId,
+        castId: workItem.chunk.castId,
+        dialogueSpanId: workItem.chunk.dialogueSpanId,
+        audioPath: correction['audioPath'] as String? ?? event.audioPath,
+        renderProvenance: {
+          'rawAudioPath': event.audioPath,
+          'streamedPacketCount': event.streamedPacketCount,
+          'streamedFrameCount': event.streamedFrameCount,
+          'rawSampleRate': correction['rawSampleRate'],
+          'onsetTrimFrames': correction['onsetTrimFrames'],
+          'rawArtifactIdentity': correction['rawArtifactIdentity'],
+          'predecessorRawArtifactIdentity':
+              correction['predecessorRawArtifactIdentity'],
+          'boundaryPolicyVersion': correction['boundaryPolicyVersion'],
+        },
+        duration: Duration(milliseconds: correction['durationMillis']! as int),
+        boundaryClass: workItem.chunk.boundaryClass,
+        leadingSilenceBefore: Duration(
+          milliseconds: correction['leadingSilenceBeforeMs']! as int,
         ),
+        leadingSilence: Duration(
+          milliseconds: correction['leadingSilenceAfterMs']! as int,
+        ),
+        trailingSilenceBefore: Duration(
+          milliseconds: correction['trailingSilenceBeforeMs']! as int,
+        ),
+        trailingSilence: trailingSilence,
+        joinSilenceBefore: Duration(
+          milliseconds: correction['joinSilenceBeforeMs']! as int,
+        ),
+        joinSilenceAfter: Duration(
+          milliseconds: correction['joinSilenceAfterMs']! as int,
+        ),
+        cacheHit: _cacheHitChunkIds.contains(event.chunkId),
+        boundaryCorrectionApplied: correction['applied']! as bool,
+        isInitialChunk: isInitialChunk,
+        isResumedChunk: isResumedChunk,
       );
+      final consumer = onChunkReady;
+      if (consumer != null) {
+        consumer(ready);
+      } else {
+        if (event.ownsTemporaryWav) {
+          _unclaimedAudio.add(AudioArtifactPins.shared.pin(event.audioPath!));
+        }
+        if (correctedWav != null) {
+          _unclaimedAudio.add(correctedWav);
+          correctedWav = null;
+        }
+      }
+      _emit(ready);
     } catch (error) {
       if (_activeSessionId != workItem.sessionId ||
           _activeGenerationId != workItem.generationId ||
@@ -1462,6 +1490,8 @@ class SpeechRuntime {
           fatalForSession: false,
         ),
       );
+    } finally {
+      await correctedWav?.releaseAndDrain();
     }
   }
 
@@ -1661,30 +1691,63 @@ Future<Map<String, Object?>> _defaultBoundaryCorrectionExecutor(
   return compute(runSpeechRuntimeBoundaryCorrection, input);
 }
 
-Map<String, Object?> runSpeechRuntimeBoundaryCorrection(
+Future<Map<String, Object?>> runSpeechRuntimeBoundaryCorrection(
   Map<String, Object?> input,
-) {
+) async {
   final previousTrailingSilenceMs = input['previousTrailingSilenceMs'] as int?;
-  final outcome = const SynthesisBoundaryPolicy().correctWavFileSync(
-    chunkId: input['chunkId']! as String,
-    wavFilePath: input['wavFilePath']! as String,
-    boundaryClass: BreakClass.values.byName(input['boundaryClass']! as String),
-    isInitialChunk: input['isInitialChunk']! as bool,
-    isResumedChunk: input['isResumedChunk']! as bool,
-    previousArtifactIdentity: input['previousArtifactIdentity'] as String?,
-    previousTrailingSilence: previousTrailingSilenceMs == null
-        ? null
-        : Duration(milliseconds: previousTrailingSilenceMs),
+  final rawPath = input['wavFilePath']! as String;
+  final chunkId = input['chunkId']! as String;
+  final boundaryClass = BreakClass.values.byName(
+    input['boundaryClass']! as String,
   );
-  final rawBytes = File(input['wavFilePath']! as String).readAsBytesSync();
+  final isInitial = input['isInitialChunk']! as bool;
+  final isResumed = input['isResumedChunk']! as bool;
+  final previousIdentity = input['previousArtifactIdentity'] as String?;
+  final previousSilence = previousTrailingSilenceMs == null
+      ? null
+      : Duration(milliseconds: previousTrailingSilenceMs);
+  const policy = SynthesisBoundaryPolicy();
+  final rawBytes = await readGeneratedAudioWav(rawPath);
   final rawFormat = AudioArtifactStore.validateWav(rawBytes);
-  final finalFormat = AudioArtifactStore.validateWav(
-    File(outcome.audioPath!).readAsBytesSync(),
-  );
+  final BoundaryCorrectionOutcome outcome;
+  final int finalFrames;
+  String? identity;
+  var temporary = false;
+  if (isGeneratedFlacPath(rawPath) || input['ownsTemporaryWav'] == true) {
+    final result = await policy.correctGeneratedAudio(
+      chunkId: chunkId,
+      rawPath: rawPath,
+      rawWav: rawBytes,
+      boundaryClass: boundaryClass,
+      isInitialChunk: isInitial,
+      isResumedChunk: isResumed,
+      previousArtifactIdentity: previousIdentity,
+      previousTrailingSilence: previousSilence,
+    );
+    outcome = result.outcome;
+    finalFrames = result.artifact.frames;
+    identity = result.artifact.identity;
+    temporary = result.temporary;
+  } else {
+    outcome = policy.correctWavFileSync(
+      chunkId: chunkId,
+      wavFilePath: rawPath,
+      boundaryClass: boundaryClass,
+      isInitialChunk: isInitial,
+      isResumedChunk: isResumed,
+      previousArtifactIdentity: previousIdentity,
+      previousTrailingSilence: previousSilence,
+    );
+    finalFrames = AudioArtifactStore.validateWav(
+      File(outcome.audioPath!).readAsBytesSync(),
+    ).frames;
+  }
   return <String, Object?>{
     'rawSampleRate': rawFormat.sampleRate,
-    'onsetTrimFrames': rawFormat.frames - finalFormat.frames,
+    'onsetTrimFrames': rawFormat.frames - finalFrames,
     'audioPath': outcome.audioPath,
+    'artifactIdentity': ?identity,
+    if (temporary) 'ownsTemporaryWav': true,
     // This computation is already isolated. A content identity survives copying
     // the raw scene and never treats a local cache pathname as provenance.
     'rawArtifactIdentity': 'wav-sha256:${sha256.convert(rawBytes)}',

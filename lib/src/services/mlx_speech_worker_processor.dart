@@ -17,6 +17,7 @@ import 'package:path_provider/path_provider.dart';
 import '../models/prepared_voice_binding.dart';
 import '../models/voice_profile.dart';
 import 'audio_artifact_store.dart';
+import 'generated_audio_cache.dart';
 import 'speech_worker_pipeline.dart';
 import 'tts_engine.dart';
 import 'mlx_voice_library.dart';
@@ -79,27 +80,38 @@ String mlxRawAudioIdentity({
 
 // Keep isolate closures outside the processor's method context. Dart closures
 // can retain that entire context, including unsendable process completers.
-Future<AudioArtifact?> _lookupArtifact(String root, String identity) =>
-    Isolate.run(() => AudioArtifactStore(Directory(root)).lookup(identity));
+Future<AudioArtifact?> _lookupArtifact(
+  String root,
+  String identity,
+  Future<void> cancelled,
+) => _runCacheWork(
+  (checkpoint) => GeneratedAudioCache(
+    Directory(root),
+  ).lookup(identity, checkpoint: checkpoint),
+  cancelled,
+);
 
-Future<AudioArtifact> _publishArtifact(
+Future<({AudioArtifact artifact, bool temporary})> _publishArtifact(
   String root,
   String identity,
   String attemptPath,
   int expectedSampleRate,
   Map<String, dynamic> metadata,
   List<String> packetPaths,
-) => Isolate.run(() {
+  Future<void> cancelled,
+) => _runCacheWork((checkpoint) async {
   // Keep complete PCM reads and publication inside the worker. The immutable
   // attempt stays owned until this future drains, including on cancellation.
-  final wav = File(attemptPath).readAsBytesSync();
-  if (AudioArtifactStore.validateWav(wav).sampleRate != expectedSampleRate) {
+  final wav = await File(attemptPath).readAsBytes();
+  final format = AudioArtifactStore.validateWav(wav);
+  if (format.sampleRate != expectedSampleRate) {
     throw StateError('Model response and emitted WAV sample rates differ.');
   }
   if (packetPaths.isNotEmpty) {
     var offset = 44;
     for (final path in packetPaths) {
-      final packet = File(path).readAsBytesSync();
+      await checkpoint();
+      final packet = await File(path).readAsBytes();
       if (AudioArtifactStore.validateWav(packet).sampleRate !=
           expectedSampleRate) {
         throw const FormatException(
@@ -121,17 +133,65 @@ Future<AudioArtifact> _publishArtifact(
       throw const FormatException('Finalized scene has undelivered PCM.');
     }
   }
-  final artifact = AudioArtifactStore(
-    Directory(root),
-  ).publish(identity: identity, wav: wav, metadata: metadata);
-  if (packetPaths.isNotEmpty &&
-      sha256.convert(wav) !=
-          sha256.convert(File(artifact.audioPath).readAsBytesSync())) {
-    throw StateError(
-      'A concurrent cache publication differs from streamed PCM.',
-    );
+  final artifact = await GeneratedAudioCache(Directory(root)).publish(
+    identity: identity,
+    wav: wav,
+    metadata: metadata,
+    checkpoint: checkpoint,
+  );
+  if (artifact != null) return (artifact: artifact, temporary: false);
+  final temporary = await AudioArtifactPins.writeTemporaryWav(
+    wav,
+    metadata: {...metadata, 'artifactIdentity': identity},
+  );
+  return (
+    artifact: AudioArtifact(
+      temporary.path,
+      identity,
+      metadata,
+      format.frames,
+      format.sampleRate,
+    ),
+    temporary: true,
+  );
+}, cancelled);
+
+Future<T> _runCacheWork<T>(
+  Future<T> Function(GeneratedAudioCheckpoint) work,
+  Future<void> cancellation,
+) async {
+  final handshake = ReceivePort();
+  final subscription = handshake.listen((port) {
+    unawaited(cancellation.then((_) => (port as SendPort).send(null)));
+  });
+  try {
+    return await _spawnCacheWork(work, handshake.sendPort);
+  } finally {
+    await subscription.cancel();
+    handshake.close();
   }
-  return artifact;
+}
+
+Future<T> _spawnCacheWork<T>(
+  Future<T> Function(GeneratedAudioCheckpoint) work,
+  SendPort handshake,
+) => Isolate.run(() async {
+  final commands = ReceivePort();
+  var cancelled = false;
+  commands.listen((_) => cancelled = true);
+  handshake.send(commands.sendPort);
+  Future<void> checkpoint() async {
+    // Native block reads are synchronous. Yield so an already sent Stop can
+    // be observed before admitting the next block or publishing the stage.
+    await Future<void>.delayed(Duration.zero);
+    if (cancelled) throw const MlxTtsRequestCancelled();
+  }
+
+  try {
+    return await work(checkpoint);
+  } finally {
+    commands.close();
+  }
 });
 
 /// Invoked in an isolate: identity and cheap size checks precede PCM reads.
@@ -183,12 +243,14 @@ Future<SpeechAudioPacket> _validatePacket(Map<String, Object?> input) =>
     Isolate.run(() => validateMlxAudioPacket(input));
 
 Future<bool> _sameRenderedAudio(String attempt, String published) =>
-    Isolate.run(() {
+    Isolate.run(() async {
       try {
         return sha256.convert(File(attempt).readAsBytesSync()) ==
-            sha256.convert(File(published).readAsBytesSync());
+            sha256.convert(await readGeneratedAudioWav(published));
       } on FileSystemException {
         return false; // Unverifiable publication never authorizes removal.
+      } on FormatException {
+        return false;
       }
     });
 
@@ -205,23 +267,33 @@ class MlxSynthesisAttempt {
 
   static Future<MlxSynthesisAttempt> create(
     Directory store,
-    Map<String, Object?> metadata,
-  ) async {
-    final retained = Directory('${store.path}/incomplete');
+    Map<String, Object?> metadata, {
+    bool temporary = false,
+  }) async {
+    final retained = temporary
+        ? Directory.systemTemp
+        : Directory('${store.path}/incomplete');
     await retained.create(recursive: true);
-    final directory = await retained.createTemp('attempt-');
+    final directory = await retained.createTemp(
+      temporary ? 'readaloud-render-attempt-' : 'attempt-',
+    );
     await File(
       '${directory.path}/request.json',
     ).writeAsString(jsonEncode({...metadata, 'complete': false}), flush: true);
     return MlxSynthesisAttempt._(directory);
   }
 
-  Future<void> finish({String? publishedAudioPath}) async {
+  Future<void> finish({
+    String? publishedAudioPath,
+    bool exactFinalizedCopy = false,
+  }) async {
     if (!await directory.exists()) return;
     final exactCopyPublished =
-        publishedAudioPath != null &&
-        await audio.exists() &&
-        await _sameRenderedAudio(audio.path, publishedAudioPath);
+        exactFinalizedCopy ||
+        (publishedAudioPath != null &&
+            await audio.exists() &&
+            await _sameRenderedAudio(audio.path, publishedAudioPath));
+    if (exactFinalizedCopy) await audio.delete();
     await for (final entry in directory.list(followLinks: false)) {
       if (entry is File &&
           entry.path.endsWith('.wav') &&
@@ -251,7 +323,7 @@ class MlxSpeechWorkerChunkProcessor
     FishDramaCatalogStore? catalogStore,
     FishServiceClient? fishServiceClient,
     AudioArtifactStore? artifactStore,
-  }) : _store = artifactStore,
+  }) : _storeRoot = artifactStore?.directory,
        _catalogStore = catalogStore,
        _fishService = fishServiceClient ?? const FishServiceClient() {
     _activeInstance = this;
@@ -291,7 +363,7 @@ class MlxSpeechWorkerChunkProcessor
   Future<FishServiceLease>? _fishOpening;
   FishServiceRender? _fishRender;
   String? _fishRecoveryGeneration;
-  AudioArtifactStore? _store;
+  Directory? _storeRoot;
   MlxTtsPythonProcess? _process;
   FishDramaCatalogStore? _catalogStore;
   int _retainedPeakRuntimeBytes = 0;
@@ -326,6 +398,7 @@ class MlxSpeechWorkerChunkProcessor
   String? _lastFailedResource;
   final _failedVoiceResources = <String, String>{};
   final Set<String> _cancelledGenerations = <String>{};
+  Completer<void>? _activeCacheCancellation;
   final Map<String, PreparedVoiceBinding> _bindings =
       <String, PreparedVoiceBinding>{};
   final Map<String, String> _referencePaths = <String, String>{};
@@ -536,10 +609,8 @@ class MlxSpeechWorkerChunkProcessor
     }
     if (_usesSharedNative) {
       _modelRoot = mlxRoot.path;
-      _store ??= AudioArtifactStore(
-        Directory(
-          '${supportDirectory.path}/generated-audio/fish-native-raw-v1',
-        ),
+      _storeRoot ??= Directory(
+        '${supportDirectory.path}/generated-audio/fish-native-raw-v1',
       );
       await _prepareSharedModel(variant, operationId, epoch);
       return;
@@ -589,10 +660,8 @@ class MlxSpeechWorkerChunkProcessor
     _resolvedPythonPath = await _findPythonRuntime(mlxRoot, operationId, epoch);
 
     final support = await getApplicationSupportDirectory();
-    _store ??= AudioArtifactStore(
-      Directory(
-        '${support.path}${Platform.pathSeparator}generated-audio${Platform.pathSeparator}mlx-raw-v1',
-      ),
+    _storeRoot ??= Directory(
+      '${support.path}${Platform.pathSeparator}generated-audio${Platform.pathSeparator}mlx-raw-v1',
     );
     if (_closed) throw StateError('MLX inference owner is closed.');
     final worker = _process ??= MlxTtsPythonProcess(
@@ -947,6 +1016,10 @@ class MlxSpeechWorkerChunkProcessor
   void cancelGeneration(String generationId) {
     if (_activeGeneration != generationId) return;
     _cancelledGenerations.add(generationId);
+    final cacheCancellation = _activeCacheCancellation;
+    if (cacheCancellation != null && !cacheCancellation.isCompleted) {
+      cacheCancellation.complete();
+    }
     if (_fishRecoveryGeneration == generationId) {
       if (_fishSnapshot case final snapshot?) {
         _downloadChoice?.resolve(false);
@@ -990,6 +1063,7 @@ class MlxSpeechWorkerChunkProcessor
       int? elapsedMillis,
       int streamedPacketCount = 0,
       int streamedFrameCount = 0,
+      bool ownsTemporaryWav = false,
     }) {
       emit(
         SpeechWorkerEvent(
@@ -1005,11 +1079,13 @@ class MlxSpeechWorkerChunkProcessor
           elapsedMillis: elapsedMillis,
           streamedPacketCount: streamedPacketCount,
           streamedFrameCount: streamedFrameCount,
+          ownsTemporaryWav: ownsTemporaryWav,
         ),
       );
     }
 
     _activeGeneration = request.generationId;
+    final cacheCancellation = _activeCacheCancellation = Completer<void>();
     try {
       if (isCancelled()) {
         event(SpeechWorkerEventType.cancelled, stage: 'cancelled');
@@ -1098,8 +1174,8 @@ class MlxSpeechWorkerChunkProcessor
           for (final ref in references) _bindings[ref['voice']]!.voiceDigest,
         ],
       );
-      final store = _store;
-      if (store == null) {
+      final storeRoot = _storeRoot;
+      if (storeRoot == null) {
         event(
           SpeechWorkerEventType.failed,
           stage: 'cacheInitialization',
@@ -1107,8 +1183,18 @@ class MlxSpeechWorkerChunkProcessor
         );
         return;
       }
-      final storePath = store.directory.path;
-      final cached = await _lookupArtifact(storePath, identity);
+      final storePath = storeRoot.path;
+      final AudioArtifact? cached;
+      try {
+        cached = await _lookupArtifact(
+          storePath,
+          identity,
+          cacheCancellation.future,
+        );
+      } on MlxTtsRequestCancelled {
+        event(SpeechWorkerEventType.cancelled, stage: 'cancelled');
+        return;
+      }
       if (isCancelled()) return;
       if (cached != null) {
         event(
@@ -1136,9 +1222,10 @@ class MlxSpeechWorkerChunkProcessor
         'chunkId': request.chunkId,
         'synthesisIdentity': request.synthesisIdentity,
         'speakText': request.speakText,
-      });
+      }, temporary: true);
       final temporaryAudio = attempt.audio;
-      String? publishedAudioPath;
+      var exactFinalizedCopy = false;
+      String? unclaimedWav;
       final worker = _usesSharedNative
           ? null
           : _process ??= MlxTtsPythonProcess(
@@ -1277,15 +1364,18 @@ class MlxSpeechWorkerChunkProcessor
           'voiceId': request.voiceId,
           'speakText': request.speakText,
         };
-        final artifact = await _publishArtifact(
+        final result = await _publishArtifact(
           storePath,
           identity,
           temporaryAudio.path,
           sampleRate,
           metadata,
           packetPaths,
+          cacheCancellation.future,
         );
-        publishedAudioPath = artifact.audioPath;
+        final artifact = result.artifact;
+        exactFinalizedCopy = true;
+        if (result.temporary) unclaimedWav = artifact.audioPath;
         if (isCancelled()) return;
         stopwatch.stop();
         event(
@@ -1296,7 +1386,9 @@ class MlxSpeechWorkerChunkProcessor
           elapsedMillis: stopwatch.elapsedMilliseconds,
           streamedPacketCount: packetPaths.length,
           streamedFrameCount: streamedFrames,
+          ownsTemporaryWav: result.temporary,
         );
+        unclaimedWav = null;
       } on MlxTtsRequestCancelled {
         await worker?.reapCancelledProcess();
         event(SpeechWorkerEventType.cancelled, stage: 'cancelled');
@@ -1311,9 +1403,21 @@ class MlxSpeechWorkerChunkProcessor
           );
         }
       } finally {
-        await attempt.finish(publishedAudioPath: publishedAudioPath);
+        try {
+          await attempt.finish(exactFinalizedCopy: exactFinalizedCopy);
+        } finally {
+          if (unclaimedWav != null) {
+            await AudioArtifactPins.adoptTemporary(
+              unclaimedWav,
+            ).releaseAndDrain();
+          }
+        }
       }
     } finally {
+      if (!cacheCancellation.isCompleted) cacheCancellation.complete();
+      if (identical(_activeCacheCancellation, cacheCancellation)) {
+        _activeCacheCancellation = null;
+      }
       if (_activeGeneration == request.generationId) _activeGeneration = null;
       _cancelledGenerations.remove(request.generationId);
     }
@@ -1488,6 +1592,10 @@ class MlxSpeechWorkerChunkProcessor
   Future<void> _close() async {
     if (_closed) return;
     _closed = true;
+    final cacheCancellation = _activeCacheCancellation;
+    if (cacheCancellation != null && !cacheCancellation.isCompleted) {
+      cacheCancellation.complete();
+    }
     _downloadChoice?.resolve(false);
     if (!_closedSignal.isCompleted) _closedSignal.complete();
     _bindings.clear();

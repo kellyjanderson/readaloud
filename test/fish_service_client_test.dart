@@ -6,7 +6,10 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:read_aloud/src/models/speech_annotation.dart';
 import 'package:read_aloud/src/services/audio_artifact_store.dart';
 import 'package:read_aloud/src/services/fish_service_client.dart';
+import 'package:read_aloud/src/services/generated_audio_cache.dart';
 import 'package:read_aloud/src/services/mlx_speech_worker_processor.dart';
+import 'package:read_aloud/src/services/pcm_wav.dart';
+import 'package:read_aloud/src/services/radoc_flac_decoder.dart';
 import 'package:read_aloud/src/services/speech_audio_packet.dart';
 import 'package:read_aloud/src/services/speech_worker_pipeline.dart';
 
@@ -560,6 +563,23 @@ void main() {
             expectedBindingRevision: binding.bindingRevision,
             enableAudioPackets: true,
           );
+          final rawIdentity = mlxRawAudioIdentity(
+            request: request,
+            binding: binding,
+            engineId: engine,
+            engineVersion: processor.runtimeVersion,
+            modelIdentity: identity['modelIdentity'] as String?,
+            referenceDigests: preset ? [] : [binding.voiceDigest],
+          );
+          final legacyWav = encodePcmWavHeader(
+            PcmFormat(sampleRate: 24000, channelCount: 1, bitsPerSample: 16),
+            400,
+          );
+          final legacy = AudioArtifactStore(picture).publish(
+            identity: rawIdentity,
+            wav: Uint8List(legacyWav.length + 400)..setAll(0, legacyWav),
+            metadata: {'source': 'legacy'},
+          );
           await processor.processWithAudioPackets(
             request,
             events.add,
@@ -573,7 +593,7 @@ void main() {
           );
           expect(finalEvent.streamedPacketCount, 2);
           expect(packets.map((packet) => packet.frameStart), [0, 16384]);
-          final full = await File(finalEvent.audioPath!).readAsBytes();
+          final full = await readGeneratedAudioWav(finalEvent.audioPath!);
           expect(AudioArtifactStore.validateWav(full).frames, 16385);
           expect(full.sublist(44), [
             ...fixture,
@@ -583,6 +603,39 @@ void main() {
             12,
             0,
           ]);
+          expect(await File(legacy.audioPath).exists(), isTrue);
+          if (RadocFlacDecoder.isSupported) {
+            expect(isGeneratedFlacPath(finalEvent.audioPath!), isTrue);
+            expect(
+              (await GeneratedAudioCache(
+                picture,
+              ).lookup(rawIdentity))?.audioPath,
+              finalEvent.audioPath,
+            );
+            expect(
+              await File(
+                '${File(finalEvent.audioPath!).parent.path}/audio.wav',
+              ).exists(),
+              isFalse,
+            );
+            final warm = <SpeechWorkerEvent>[];
+            await processor.processWithAudioPackets(
+              request,
+              warm.add,
+              (packet) async => fail('A warm hit must not render packet PCM.'),
+            );
+            expect(warm.map((event) => event.type), [
+              SpeechWorkerEventType.cacheHit,
+              SpeechWorkerEventType.completed,
+            ]);
+            expect(warm.last.audioPath, finalEvent.audioPath);
+            expect(await readGeneratedAudioWav(warm.last.audioPath!), full);
+          } else {
+            expect(finalEvent.ownsTemporaryWav, isTrue);
+            await AudioArtifactPins.adoptTemporary(
+              finalEvent.audioPath!,
+            ).releaseAndDrain();
+          }
         }
         expect(priorities, ['playback', 'export']);
         expect(

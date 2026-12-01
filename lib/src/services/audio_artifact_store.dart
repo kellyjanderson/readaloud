@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 import 'dart:typed_data';
@@ -186,21 +187,88 @@ class WavFormat {
       Duration(milliseconds: (frames * 1000 / sampleRate).round());
 }
 
-/// Queue/export lifetime accounting. Pins never trigger deletion on release.
+/// Queue/export lifetime accounting. Only explicit private WAV owners clean
+/// their output on the last release. Durable artifact pins never evict files.
 class AudioArtifactPins {
   static final shared = AudioArtifactPins();
+  static final _temporary = <String, int>{};
+  static const _temporaryPrefix = 'readaloud-uncached-';
   final Map<String, int> _counts = {};
+
+  /// A worker writes WAV fallback into a unique operating-system temp folder.
+  /// The caller owns it until an acknowledged handoff or makes the file private
+  /// to the next drain by calling [adoptTemporary].
+  static Future<File> writeTemporaryWav(
+    Uint8List wav, {
+    Map<String, dynamic>? metadata,
+  }) async {
+    final directory = await Directory.systemTemp.createTemp(_temporaryPrefix);
+    final audio = File('${directory.path}/audio.wav');
+    try {
+      await audio.writeAsBytes(wav);
+      if (metadata != null) {
+        await File(
+          '${directory.path}/audio.json',
+        ).writeAsString(jsonEncode(metadata));
+      }
+      return audio;
+    } catch (_) {
+      await directory.delete(recursive: true);
+      rethrow;
+    }
+  }
+
+  static AudioArtifactPin adoptTemporary(String path) {
+    final file = File(path);
+    final directory = file.parent;
+    if (file.uri.pathSegments.last != 'audio.wav' ||
+        directory.parent.absolute.path != Directory.systemTemp.absolute.path ||
+        !directory.path
+            .split(Platform.pathSeparator)
+            .last
+            .startsWith(_temporaryPrefix)) {
+      throw ArgumentError.value(path, 'path', 'Expected owned temporary WAV');
+    }
+    if (_temporary.containsKey(path)) {
+      throw StateError('Temporary audio ownership was already transferred.');
+    }
+    _temporary[path] = 1;
+    return AudioArtifactPin._(() => _releaseTemporary(path));
+  }
+
+  static Future<void> _releaseTemporary(String path) async {
+    final remaining = _temporary[path]! - 1;
+    if (remaining > 0) {
+      _temporary[path] = remaining;
+      return;
+    }
+    _temporary.remove(path);
+    try {
+      await File(path).parent.delete(recursive: true);
+    } on FileSystemException catch (error) {
+      if (await File(path).parent.exists()) {
+        stderr.writeln('Could not remove drained temporary audio: $error');
+      }
+    }
+  }
+
   AudioArtifactPin pin(String path) {
     _counts.update(path, (n) => n + 1, ifAbsent: () => 1);
-    return AudioArtifactPin._(() {
+    final temporary = _temporary.containsKey(path);
+    if (temporary) _temporary[path] = _temporary[path]! + 1;
+    return AudioArtifactPin._(() async {
       final n = _counts[path]!;
       if (n == 1) {
         _counts.remove(path);
       } else {
         _counts[path] = n - 1;
       }
+      if (temporary) await _releaseTemporary(path);
     });
   }
+
+  AudioArtifactPin? pinTemporaryIfOwned(String path) =>
+      _temporary.containsKey(path) ? pin(path) : null;
 
   int pinCount(String path) => _counts[path] ?? 0;
   bool isPinned(String path) => pinCount(path) > 0;
@@ -208,10 +276,14 @@ class AudioArtifactPins {
 
 class AudioArtifactPin {
   AudioArtifactPin._(this._release);
-  void Function()? _release;
-  void release() {
+  Future<void> Function()? _release;
+  Future<void>? _drain;
+  void release() => unawaited(releaseAndDrain());
+
+  Future<void> releaseAndDrain() {
+    if (_drain case final drain?) return drain;
     final release = _release;
     _release = null;
-    release?.call();
+    return _drain = release?.call() ?? Future<void>.value();
   }
 }

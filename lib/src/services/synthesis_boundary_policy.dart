@@ -6,6 +6,7 @@ import 'package:crypto/crypto.dart';
 
 import '../models/speech_annotation.dart';
 import 'audio_artifact_store.dart';
+import 'generated_audio_cache.dart';
 import 'pcm_wav.dart';
 
 class BoundaryCandidateMetadata {
@@ -130,36 +131,16 @@ class SynthesisBoundaryPolicy {
     final source = File(wavFilePath);
     final bytes = source.readAsBytesSync();
     AudioArtifactStore.validateWav(bytes);
-    final sidecar = File(wavFilePath.replaceFirst(RegExp(r'\.wav$'), '.json'));
-    final rawMetadata = sidecar.existsSync()
-        ? Map<String, dynamic>.from(
-            jsonDecode(sidecar.readAsStringSync()) as Map,
-          )
-        : <String, dynamic>{};
-    final identity = artifactIdentity({
-      'kind': version,
-      'rawPcm': sha256.convert(bytes).toString(),
-      'rawIdentity': rawMetadata['artifactIdentity'],
-      'policy': {
-        'openingUs': initialOpeningCap.inMicroseconds,
-        'pathologicalUs': pathologicalLeadingSilence.inMicroseconds,
-        'minimumUs': _minimumRetainedLeadingSilence.inMicroseconds,
-        'threshold': _silenceAmplitudeThreshold,
-        'capsUs': {
-          for (final c in BreakClass.values)
-            c.name: _combinedJoinCap(c).inMicroseconds,
-        },
-      },
-      'boundary': boundaryClass.name,
-      'initial': isInitialChunk,
-      'resumed': isResumedChunk,
-      'previousTrailingUs': (isInitialChunk || isResumedChunk)
-          ? null
-          : previousTrailingSilence?.inMicroseconds,
-      'previousArtifactIdentity': (isInitialChunk || isResumedChunk)
-          ? null
-          : previousArtifactIdentity,
-    });
+    final rawMetadata = _readArtifactSidecar(wavFilePath);
+    final identity = _derivativeIdentity(
+      bytes,
+      rawMetadata,
+      boundaryClass,
+      isInitialChunk,
+      isResumedChunk,
+      previousTrailingSilence,
+      previousArtifactIdentity,
+    );
     final store = AudioArtifactStore(
       Directory('${source.parent.path}/boundary-derivatives'),
     );
@@ -197,6 +178,162 @@ class SynthesisBoundaryPolicy {
         if (stage.existsSync()) stage.deleteSync(recursive: true);
       }
     }
+    return _artifactOutcome(
+      artifact,
+      chunkId,
+      boundaryClass,
+      isInitialChunk,
+      isResumedChunk,
+    );
+  }
+
+  /// Production generated audio keeps the durable derivative in FLAC. The
+  /// existing WAV DSP sees only a private working copy. An unsupported result
+  /// transfers a WAV owner to the runtime after correction drains.
+  Future<
+    ({
+      BoundaryCorrectionOutcome outcome,
+      AudioArtifact artifact,
+      bool temporary,
+    })
+  >
+  correctGeneratedAudio({
+    required String chunkId,
+    required String rawPath,
+    required Uint8List rawWav,
+    required BreakClass boundaryClass,
+    required bool isInitialChunk,
+    required bool isResumedChunk,
+    Duration? previousTrailingSilence,
+    String? previousArtifactIdentity,
+  }) async {
+    final rawMetadata = _readArtifactSidecar(rawPath);
+    final identity = _derivativeIdentity(
+      rawWav,
+      rawMetadata,
+      boundaryClass,
+      isInitialChunk,
+      isResumedChunk,
+      previousTrailingSilence,
+      previousArtifactIdentity,
+    );
+    final store = isGeneratedFlacPath(rawPath)
+        ? GeneratedAudioCache(
+            Directory(
+              '${File(rawPath).parent.parent.parent.path}/boundary-derivatives',
+            ),
+          )
+        : null;
+    var artifact = await store?.lookup(identity);
+    var temporary = false;
+    if (artifact == null) {
+      final stage = await Directory.systemTemp.createTemp(
+        'readaloud-correction-',
+      );
+      try {
+        final copy = File('${stage.path}/audio.wav')..writeAsBytesSync(rawWav);
+        final sidecar = File('${stage.path}/audio.json')
+          ..writeAsStringSync(jsonEncode(rawMetadata));
+        final corrected = _correctPrivateWavFileSync(
+          chunkId: chunkId,
+          wavFilePath: copy.path,
+          boundaryClass: boundaryClass,
+          isInitialChunk: isInitialChunk,
+          isResumedChunk: isResumedChunk,
+          previousTrailingSilence: previousTrailingSilence,
+        );
+        final metadata =
+            jsonDecode(sidecar.readAsStringSync()) as Map<String, dynamic>;
+        metadata['rawArtifactIdentity'] = rawMetadata['artifactIdentity'];
+        metadata['previousArtifactIdentity'] = previousArtifactIdentity;
+        metadata['durationMillis'] = corrected.duration.inMilliseconds;
+        final wav = copy.readAsBytesSync();
+        artifact = await store?.publish(
+          identity: identity,
+          wav: wav,
+          metadata: metadata,
+        );
+        if (artifact == null) {
+          final format = AudioArtifactStore.validateWav(wav);
+          final output = await AudioArtifactPins.writeTemporaryWav(
+            wav,
+            metadata: metadata,
+          );
+          artifact = AudioArtifact(
+            output.path,
+            identity,
+            metadata,
+            format.frames,
+            format.sampleRate,
+          );
+          temporary = true;
+        }
+      } finally {
+        await stage.delete(recursive: true);
+      }
+    }
+    return (
+      outcome: _artifactOutcome(
+        artifact,
+        chunkId,
+        boundaryClass,
+        isInitialChunk,
+        isResumedChunk,
+      ),
+      artifact: artifact,
+      temporary: temporary,
+    );
+  }
+
+  Map<String, dynamic> _readArtifactSidecar(String path) {
+    final sidecar = File(path.replaceFirst(RegExp(r'\.(wav|flac)$'), '.json'));
+    return sidecar.existsSync()
+        ? Map<String, dynamic>.from(
+            jsonDecode(sidecar.readAsStringSync()) as Map,
+          )
+        : <String, dynamic>{};
+  }
+
+  String _derivativeIdentity(
+    Uint8List wav,
+    Map<String, dynamic> rawMetadata,
+    BreakClass boundaryClass,
+    bool isInitialChunk,
+    bool isResumedChunk,
+    Duration? previousTrailingSilence,
+    String? previousArtifactIdentity,
+  ) => artifactIdentity({
+    'kind': version,
+    'rawPcm': sha256.convert(wav).toString(),
+    'rawIdentity': rawMetadata['artifactIdentity'],
+    'policy': {
+      'openingUs': initialOpeningCap.inMicroseconds,
+      'pathologicalUs': pathologicalLeadingSilence.inMicroseconds,
+      'minimumUs': _minimumRetainedLeadingSilence.inMicroseconds,
+      'threshold': _silenceAmplitudeThreshold,
+      'capsUs': {
+        for (final c in BreakClass.values)
+          c.name: _combinedJoinCap(c).inMicroseconds,
+      },
+    },
+    'boundary': boundaryClass.name,
+    'initial': isInitialChunk,
+    'resumed': isResumedChunk,
+    'previousTrailingUs': (isInitialChunk || isResumedChunk)
+        ? null
+        : previousTrailingSilence?.inMicroseconds,
+    'previousArtifactIdentity': (isInitialChunk || isResumedChunk)
+        ? null
+        : previousArtifactIdentity,
+  });
+
+  BoundaryCorrectionOutcome _artifactOutcome(
+    AudioArtifact artifact,
+    String chunkId,
+    BreakClass boundaryClass,
+    bool isInitialChunk,
+    bool isResumedChunk,
+  ) {
     final m = artifact.metadata;
     Duration duration(String key) => Duration(milliseconds: m[key] as int);
     return BoundaryCorrectionOutcome(

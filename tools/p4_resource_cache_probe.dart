@@ -15,6 +15,7 @@ import 'package:kokoro_tts_flutter/kokoro_tts_flutter.dart';
 import 'package:read_aloud/src/models/prepared_voice_binding.dart';
 import 'package:read_aloud/src/models/speech_annotation.dart';
 import 'package:read_aloud/src/services/audio_artifact_store.dart';
+import 'package:read_aloud/src/services/generated_audio_cache.dart';
 import 'package:read_aloud/src/services/kokoro_audio_identity.dart';
 import 'package:read_aloud/src/services/kokoro_speech_worker_processor.dart';
 import 'package:read_aloud/src/services/speech_worker_pipeline.dart';
@@ -168,7 +169,10 @@ Future<void> main(List<String> args) async {
       final path = events
           .singleWhere((e) => e.type == SpeechWorkerEventType.completed)
           .audioPath!;
-      final wav = await File(path).readAsBytes();
+      final wav = await readGeneratedAudioWav(path);
+      if (!isGeneratedFlacPath(path)) {
+        throw StateError('Expected FLAC cache: $id');
+      }
       final format = AudioArtifactStore.validateWav(wav);
       if (wav.sublist(44).every((v) => v == 0)) {
         throw StateError('Silent PCM $id');
@@ -185,7 +189,31 @@ Future<void> main(List<String> args) async {
     }
 
     final a = await prepare(1);
+    final legacyIdentity = kokoroRawAudioIdentity(
+      request(a, 'A-cold'),
+      a,
+      'kokoro',
+      'p4-resource-probe-v1',
+    );
+    final cacheRoot = Directory('$audio/raw-v1');
+    final legacy = AudioArtifactStore(cacheRoot).publish(
+      identity: legacyIdentity,
+      wav: encodeKokoroWav(List.filled(600, 0.1), 24000),
+      metadata: {'kind': 'p4-legacy-cache-control'},
+    );
+    final store = GeneratedAudioCache(cacheRoot);
+    if (await store.lookup(legacyIdentity) != null) {
+      throw StateError('Schema-1 WAV was admitted to FLAC reuse');
+    }
+    record('legacyWavMiss', {
+      'identity': legacyIdentity,
+      ...await fingerprint(legacy.audioPath),
+    });
     final firstPath = await render(a, 'A-cold', hit: false);
+    final generation = File(firstPath).parent;
+    if (await File('${generation.path}/audio.wav').exists()) {
+      throw StateError('Unexpected durable compatibility WAV');
+    }
     final b = await prepare(2);
     if (a.fingerprint != b.fingerprint) {
       throw StateError('Revision changed content identity');
@@ -254,9 +282,11 @@ Future<void> main(List<String> args) async {
     );
     final partialDir = Directory('$audio/raw-v1/$identity/incomplete')
       ..createSync(recursive: true);
-    await File(firstPath).copy('${partialDir.path}/audio.wav');
-    final store = AudioArtifactStore(Directory('$audio/raw-v1'));
-    if (store.lookup(identity) != null) {
+    await materializeGeneratedAudioWav(
+      firstPath,
+      File('${partialDir.path}/audio.wav'),
+    );
+    if (await store.lookup(identity) != null) {
       throw StateError('Partial artifact reused');
     }
     final partialEvents = <SpeechWorkerEvent>[];
@@ -268,17 +298,17 @@ Future<void> main(List<String> args) async {
         !partialEvents.any(
           (e) => e.type == SpeechWorkerEventType.inferencing,
         ) ||
-        store.lookup(identity) == null) {
+        await store.lookup(identity) == null) {
       throw StateError('Incomplete artifact not regenerated');
     }
-    final complete = store.lookup(identity)!;
+    final complete = (await store.lookup(identity))!;
     final manifest = File(
       '${File(complete.audioPath).parent.path}/manifest.json',
     );
     final contents = jsonDecode(await manifest.readAsString()) as Map;
-    contents['wavSha256'] = 'corrupt';
+    contents['flacSha256'] = 'corrupt';
     await manifest.writeAsString(jsonEncode(contents));
-    if (store.lookup(identity) != null) {
+    if (await store.lookup(identity) != null) {
       throw StateError('Corrupted manifest reused');
     }
     record('corruptPublicationRejected', {
