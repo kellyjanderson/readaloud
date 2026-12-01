@@ -8,6 +8,7 @@ private struct Command: Decodable, Sendable {
     let op: String
     let modelId: String?
     let checkpoint: String?
+    let quantizationBits: Int?
     let modelDirectory: String?
     let memoryLimitBytes: Int?
     let reportProgress: Bool?
@@ -64,24 +65,29 @@ private final class ResidentWorker: @unchecked Sendable {
             }
             idle.enter()
             current = (command.renderToken, Task.detached { [self] in
-                let failure: String?
+                let result: Result<[String: Any], Error>
                 do {
                     if command.op == "load" {
-                        try await load(command)
+                        result = .success(try await load(command))
                     } else {
                         try render(command)
+                        result = .success([:])
                     }
-                    failure = nil
                 } catch {
-                    failure = error.localizedDescription
+                    result = .failure(error)
                 }
                 state.withLock {
                     if Task.isCancelled {
                         send(["ok": false, "message": "Cancelled"])
-                    } else if let failure {
-                        send(["ok": false, "message": failure])
                     } else {
-                        send(["ok": true, "peakMemoryBytes": Memory.peakMemory])
+                        switch result {
+                        case .success(var fields):
+                            fields["ok"] = true
+                            fields["peakMemoryBytes"] = Memory.peakMemory
+                            send(fields)
+                        case .failure(let error):
+                            send(["ok": false, "message": error.localizedDescription])
+                        }
                     }
                     current = nil
                     idle.leave()
@@ -91,13 +97,16 @@ private final class ResidentWorker: @unchecked Sendable {
         }
     }
 
-    private func load(_ command: Command) async throws {
+    private func load(_ command: Command) async throws -> [String: Any] {
         let profile = VoxtralFullNativeProfile.self
-        guard model == nil, command.modelId == profile.modelID,
+        let fast = command.modelId == VoxtralFastNativeProfile.modelID
+        let bits = fast ? VoxtralFastNativeProfile.bits : 0
+        guard model == nil, command.modelId == profile.modelID || fast,
+              (command.quantizationBits ?? bits) == bits,
               command.checkpoint == profile.checkpoint || command.checkpoint == profile.revision,
               let path = command.modelDirectory, path.hasPrefix("/"),
               let limit = command.memoryLimitBytes, (1...100_000_000_000).contains(limit) else {
-            throw VoxtralWorkerError("Expected the verified Voxtral full checkpoint and an admitted memory limit.")
+            throw VoxtralWorkerError("Expected a supported Voxtral profile, its verified checkpoint and an admitted memory limit.")
         }
         let scratch = URL(fileURLWithPath: FileManager.default.currentDirectoryPath, isDirectory: true)
         let directory = try VoxtralFullSnapshot.stage(
@@ -120,7 +129,21 @@ private final class ResidentWorker: @unchecked Sendable {
         }
         try loaded.prepareReadAloudPresets()
         try Task.checkCancellation()
+        var diagnostics: [String: Any] = ["quantizationBits": bits]
+        if fast {
+            let layers = try VoxtralFastQuantization.apply(to: loaded) { complete, total in
+                if command.reportProgress == true {
+                    send(["type": "progress", "stage": "modelQuantization",
+                          "completedUnits": complete, "totalUnits": total])
+                }
+            }
+            diagnostics["quantizationGroupSize"] = VoxtralFastNativeProfile.groupSize
+            diagnostics["quantizationMode"] = "affine"
+            diagnostics["quantizedModules"] = layers
+        }
+        diagnostics["activeMemoryBytes"] = Memory.activeMemory
         model = loaded
+        return diagnostics
     }
 
     private func render(_ command: Command) throws {
