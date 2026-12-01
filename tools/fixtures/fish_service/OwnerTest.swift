@@ -162,7 +162,8 @@ private final class Client {
             workers: [FishModel(backend: .native, profile: .fourBit): fixture,
                       FishModel(backend: .native, profile: .eightBit): fixture,
                       FishModel(backend: .native, profile: .qwenBase): fixture,
-                      FishModel(backend: .native, profile: .qwenCustomVoice): fixture],
+                      FishModel(backend: .native, profile: .qwenCustomVoice): fixture,
+                      FishModel(backend: .native, profile: .voxtralFull): fixture],
             scratch: scratch, reservePerLease: 32_000_000, idleSeconds: 0.1,
             contentionSeconds: 3, loadSeconds: 3, renderSeconds: 8, measure: { roots in
                 let actual = try FishMemorySample.measure(roots: roots)
@@ -279,7 +280,6 @@ private final class Client {
         let qwen = try ready(c)
         _ = try c.call("close")
         _ = try wait { ["exited": exited(qwen["workerPID"] as! Int)] } where: { $0["exited"] as? Bool == true }
-
         _ = try c.open(profile: .qwenCustomVoice)
         let customVoice = try ready(c)
         check(customVoice["modelIdentity"] as? String != qwen["modelIdentity"] as? String,
@@ -296,7 +296,23 @@ private final class Client {
         try drain(c, id: "preset", marker: Character("v").asciiValue!)
         _ = try c.call("close")
         _ = try wait { ["exited": exited(customVoice["workerPID"] as! Int)] } where: { $0["exited"] as? Bool == true }
-        print("Fish profile fixtures: exact pins, 8-bit warm join, FIFO switching, wait cancellation, refusal, recovery, and Qwen preset routing passed.")
+
+        let voxtralLease = try c.open(profile: .voxtralFull)
+        check(voxtralLease["modelIdentity"] as? String ==
+              "fish-service-v1/native/voxtral_4b@\(VoxtralFullNativeProfile.revision)",
+              "Voxtral full lease pins the exact preset profile")
+        let voxtral = try ready(c)
+        let voxtralPreset: [String: Any] = ["requestId": "preset", "revision": 1, "text": "Voxtral full",
+                                           "voiceId": "casual_male", "priority": "playback"]
+        check(try c.call("submit", voxtralPreset.merging(["voiceId": "unknown"]) { _, new in new })["errorCode"] as? String ==
+              "invalid_request", "Voxtral full rejects unknown presets")
+        check(try c.call("submit", voxtralPreset.merging(["referenceText": "reference"]) { _, new in new })["errorCode"] as? String ==
+              "invalid_request", "Voxtral full rejects reference conditioning")
+        check(try c.call("submit", voxtralPreset)["status"] as? String == "queued", "Voxtral full accepts preset-only render")
+        try drain(c, id: "preset", marker: Character("V").asciiValue!)
+        _ = try c.call("close")
+        _ = try wait { ["exited": exited(voxtral["workerPID"] as! Int)] } where: { $0["exited"] as? Bool == true }
+        print("Fish profile fixtures: exact pins, warm join, FIFO switching, wait cancellation, refusal, recovery, Qwen and Voxtral preset routing passed.")
     }
 
     private static func ready(_ client: Client) throws -> [String: Any] {

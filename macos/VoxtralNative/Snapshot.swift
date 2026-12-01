@@ -51,12 +51,6 @@ enum VoxtralFullSnapshot {
         .init("voice_embedding/pt_male.safetensors", 884_824, "4ccd63a39d35f483c89485112d35a8a2121cbb0e6d5d124e403e40d03e0c0e82"),
     ]
 
-    static var voices: [String] {
-        entries.filter { $0.path.hasPrefix("voice_embedding/") }.map {
-            URL(fileURLWithPath: $0.path).deletingPathExtension().lastPathComponent
-        }.sorted()
-    }
-
     /// The service supplies the authorized source. The verified copies outlive
     /// model load because the SDK reads preset embeddings on first use.
     static func stage(

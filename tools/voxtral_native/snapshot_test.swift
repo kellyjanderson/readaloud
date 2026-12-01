@@ -40,8 +40,11 @@ enum SnapshotTests {
             _ = try VoxtralFullSnapshot.stage(from: directory, in: directory) { progress.append(($0, $1)) }
         }
         let after = try Set(fm.contentsOfDirectory(atPath: directory.path))
-        guard before == after, progress.count == 1, progress[0] == (0, 8037603763),
-              VoxtralFullSnapshot.voices.count == 20 else {
+        let pinnedVoices = Set(VoxtralFullSnapshot.entries.filter { $0.path.hasPrefix("voice_embedding/") }.map {
+            URL(fileURLWithPath: $0.path).deletingPathExtension().lastPathComponent
+        })
+        guard before == after, progress.count == 1, progress[0] == (0, 8_037_603_763),
+              pinnedVoices == VoxtralFullNativeProfile.presetVoices else {
             throw CheckFailure.invalidFixture
         }
         print("Verified file copy, symlink refusal, same-size corruption refusal and incomplete stage cleanup.")

@@ -32,6 +32,7 @@ import Foundation
                     "qwen3_tts_1_7b": "mlx-community/Qwen3-TTS-12Hz-1.7B-CustomVoice-bf16@52f4770fd9726457eae3d3b6aa92047a25a10776",
                     "fish_drama3_4bit": "mlx-community/fish-audio-drama-3-4bit@2b0c8028998533972e77359cce56b8bf1c5d6d4a",
                     "fish_drama3_8bit": "mlx-community/fish-audio-drama-3-8bit@fedc7cc92bab5a180709cbaae6208d10b390bb97",
+                    "voxtral_4b": "mlx-community/Voxtral-4B-TTS-2603-mlx-bf16@dd85c02adbae551f5bb29ded35ee60ccdfb90927",
                 ]
                 guard resident == nil, let pin = pins[model], command["checkpoint"] as? String == pin else {
                     try emit(["ok": false, "message": "Wrong fixture identity."])
@@ -53,6 +54,11 @@ import Foundation
                         try emit(["ok": false, "message": "Wrong fixture preset."])
                         continue
                     }
+                }
+                if resident == "voxtral_4b",
+                   command["referenceAudioPath"] != nil || command["referenceText"] != nil {
+                    try emit(["ok": false, "message": "Voxtral can only receive a preset."])
+                    continue
                 }
                 let requestToken = command["renderToken"] as! String
                 let text = command["text"] as! String

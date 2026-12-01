@@ -10,8 +10,17 @@ enum FishProfile: String, Hashable {
     case bf16 = "fish_drama3"
     case qwenBase = "qwen3_tts_base_1_7b"
     case qwenCustomVoice = "qwen3_tts_1_7b"
+    case voxtralFull = "voxtral_4b"
 
     var qwen: QwenNativeProfile? { QwenNativeProfile(rawValue: rawValue) }
+    var workerVerifiedName: String? { qwen?.name ?? (self == .voxtralFull ? "Voxtral full" : nil) }
+    var presetVoices: Set<String>? {
+        switch self {
+        case .qwenCustomVoice: QwenNativeProfile.customSpeakers
+        case .voxtralFull: VoxtralFullNativeProfile.presetVoices
+        default: nil
+        }
+    }
 
     var revision: String {
         switch self {
@@ -19,6 +28,7 @@ enum FishProfile: String, Hashable {
         case .eightBit: "fedc7cc92bab5a180709cbaae6208d10b390bb97"
         case .qwenBase: QwenNativeProfile.base.revision
         case .qwenCustomVoice: QwenNativeProfile.customVoice.revision
+        case .voxtralFull: VoxtralFullNativeProfile.revision
         case .bf16: "8c5496f9af370bb9342ab98130b27b5389d1b1cb"
         }
     }
@@ -29,6 +39,7 @@ enum FishProfile: String, Hashable {
         case .eightBit: "mlx-community/fish-audio-drama-3-8bit"
         case .qwenBase: QwenNativeProfile.base.repository
         case .qwenCustomVoice: QwenNativeProfile.customVoice.repository
+        case .voxtralFull: VoxtralFullNativeProfile.repository
         case .bf16: "mlx-community/fish-audio-drama-3-bf16"
         }
     }
@@ -42,6 +53,7 @@ enum FishProfile: String, Hashable {
         case .eightBit: 57_000_000_000
         case .bf16: 95_000_000_000
         case .qwenBase, .qwenCustomVoice: 14_000_000_000
+        case .voxtralFull: 24_000_000_000
         }
     }
 }
@@ -162,10 +174,10 @@ private final class FishRender {
               let priority = fields["priority"] as? String, ["playback", "export"].contains(priority) else {
             throw FishServiceFailure("invalid_request", "Speech rendering needs bounded text, a voice and a valid priority.")
         }
-        if profile == .qwenCustomVoice {
-            guard QwenNativeProfile.customSpeakers.contains(voice),
+        if let presets = profile.presetVoices {
+            guard presets.contains(voice),
                   fields["referenceAudio"] == nil, fields["referenceText"] == nil else {
-                throw FishServiceFailure("invalid_request", "Qwen CustomVoice requires a known preset with no reference recording or transcript.")
+                throw FishServiceFailure("invalid_request", "The selected model requires a known preset voice without reference audio or transcript.")
             }
             reference = nil
         } else {
@@ -529,11 +541,11 @@ final class FishService: NSObject, NSXPCListenerDelegate {
                 }
                 var previous = 0
                 var verificationTotal: Int?
-                let qwen = requested.profile.qwen
+                let modelName = requested.profile.workerVerifiedName
                 try worker.exchange(["op": "load", "modelId": requested.profile.rawValue,
-                    "checkpoint": requested.profile.checkpoint, "reportProgress": qwen != nil,
+                    "checkpoint": requested.profile.checkpoint, "reportProgress": modelName != nil,
                     "modelDirectory": directory.path, "memoryLimitBytes": limit], receive: { frame in
-                    guard let qwen, frame["type"] as? String == "progress",
+                    guard let modelName, frame["type"] as? String == "progress",
                           let stage = frame["stage"] as? String else { throw self.invalid }
                     var detail: [String: Any] = ["stage": stage]
                     switch stage {
@@ -547,7 +559,7 @@ final class FishService: NSObject, NSXPCListenerDelegate {
                         detail["completedUnits"] = completed
                         detail["totalUnits"] = total
                     case "modelLoading":
-                        detail["message"] = "Loading the verified \(qwen.name) model…"
+                        detail["message"] = "Loading the verified \(modelName) model…"
                     default:
                         throw self.invalid
                     }

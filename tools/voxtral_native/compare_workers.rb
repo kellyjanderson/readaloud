@@ -9,6 +9,7 @@ require 'timeout'
 ROOT = File.expand_path('../..', __dir__)
 MODEL_ID = 'voxtral_4b'
 CHECKPOINT = 'mlx-community/Voxtral-4B-TTS-2603-mlx-bf16@dd85c02adbae551f5bb29ded35ee60ccdfb90927'
+FIXTURE_SHA256 = 'fb607a8922998e2686611c5afb49b87e17f567b5a638e688f6dc5cbbbd1ebaa7'
 PRESETS = { 'audrey' => 'casual_female', 'ben' => 'casual_male' }.freeze
 SANDBOX = '(version 1) (allow default) (deny network*) (deny file-write* (subpath (param "MODEL_PATH")))'
 MEMORY_LIMIT = 24_000_000_000
@@ -141,12 +142,11 @@ abort 'usage: compare_workers.rb NATIVE_WORKER MLX_PYTHON MODEL_DIRECTORY N01_FI
 worker, python, model, fixture_path, output = ARGV.map { |item| File.absolute_path(item) }
 model = File.realpath(model)
 abort 'Output must be outside the protected model directory.' if output == model || output.start_with?("#{model}/")
+abort 'Expected the original N01 reference fixture bytes.' unless Digest::SHA256.file(fixture_path).hexdigest == FIXTURE_SHA256
 fixture = JSON.parse(File.read(fixture_path)).map { |voice, text| [PRESETS.fetch(voice), text] }
-abort 'Expected the original narrator/dialogue/narrator fixture.' unless fixture.map(&:first) ==
-                                                                    %w[casual_female casual_male casual_female]
 Dir.mkdir(output, 0o700)
 report_path = File.join(output, 'comparison.json')
-report = { 'checkpoint' => CHECKPOINT, 'fixtureSHA256' => Digest::SHA256.file(fixture_path).hexdigest,
+report = { 'checkpoint' => CHECKPOINT, 'fixtureSHA256' => FIXTURE_SHA256,
            'memoryLimitBytes' => MEMORY_LIMIT, 'presets' => PRESETS }
 [['native', [worker]], ['python', [python, File.join(ROOT, 'assets/mlx_tts_worker.py')]]].each do |name, command|
   report[name] = compare_worker(name, command, model, output, fixture)

@@ -334,6 +334,21 @@ void main() {
     },
   );
 
+  test('Voxtral full opt-in preserves the Python Fast runtime identity', () {
+    expect(
+      sharedNativeRuntimeFor(nativeVoxtralEngineId),
+      nativeVoxtralFullSelected ? nativeVoxtralFullRuntime : null,
+    );
+    expect(
+      sharedNativeLocalProfileFor(nativeVoxtralEngineId, quantizationBits: 4),
+      isNull,
+    );
+    expect(
+      mlxTtsVersionFor(4, engineId: nativeVoxtralEngineId),
+      '$mlxTtsModelVersion-q4',
+    );
+  });
+
   for (final (engine, repo, pin) in [
     (sharedNativeFishEngineId, repository, checkpoint),
     (
@@ -359,12 +374,22 @@ void main() {
         'mlx-community/Qwen3-TTS-12Hz-1.7B-CustomVoice-bf16',
         nativeQwenCustomVoiceRevision,
       ),
+    if (nativeVoxtralFullSelected)
+      (
+        nativeVoxtralEngineId,
+        'mlx-community/Voxtral-4B-TTS-2603-mlx-bf16',
+        nativeVoxtralFullRevision,
+      ),
   ]) {
     test(
       'ordinary $engine resource and raw PCM publication use only the shared service',
       () async {
-        final preset = engine == nativeQwenCustomVoiceEngineId;
-        final voiceId = preset ? 'Vivian' : 'library_ava';
+        final voiceId = switch (engine) {
+          nativeQwenCustomVoiceEngineId => 'Vivian',
+          nativeVoxtralEngineId => 'casual_female',
+          _ => 'library_ava',
+        };
+        final preset = !usesReferenceVoiceLibrary(engine);
         final identity = {
           ...leaseIdentity,
           'modelIdentity': 'fish-service-v1/native/$engine@$pin',
@@ -385,7 +410,7 @@ void main() {
               call.method == 'endSpeechWork') {
             return null;
           }
-          expect(nativeQwenRevisionFor(engine), isNull);
+          expect(sharedNativeLocalProfileFor(engine), isNull);
           expect(call.method, 'resolveFishSnapshot');
           final args = arguments(call);
           return {

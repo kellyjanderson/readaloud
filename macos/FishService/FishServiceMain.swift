@@ -7,11 +7,13 @@ private struct ServiceLocation {
     let catalog: URL
     let store: URL
     let qwenHub: URL
+    let voxtralModel: URL
     let workers: [FishModel: FishWorkerCommand]
 
     init(arguments: [String]) throws {
         let defaultHub = FileManager.default.homeDirectoryForCurrentUser
             .appendingPathComponent(".cache/huggingface/hub", isDirectory: true)
+        let defaultVoxtral = VoxtralFullNativeProfile.localDirectory(in: FileManager.default.homeDirectoryForCurrentUser)
         if arguments == ["--bundled"] {
             guard let executable = Self.executableURL() else {
                 throw FishServiceFailure("installation_invalid", "Could not locate the bundled Fish service.")
@@ -27,6 +29,7 @@ private struct ServiceLocation {
             self.name = name
             self.requirement = requirement
             qwenHub = defaultHub
+            voxtralModel = defaultVoxtral
             catalog = contents.appendingPathComponent("Resources/fish-service", isDirectory: true)
             if let override = app.object(forInfoDictionaryKey: "ReadAloudFishServiceStore") as? String,
                override.hasPrefix("/") {
@@ -63,13 +66,24 @@ private struct ServiceLocation {
                 commands[FishModel(backend: .native, profile: .qwenBase)] = command
                 commands[FishModel(backend: .native, profile: .qwenCustomVoice)] = command
             }
+            let voxtral = contents.appendingPathComponent("Helpers/VoxtralNative.app/Contents/MacOS/VoxtralNativeWorker")
+            if FileManager.default.isExecutableFile(atPath: voxtral.path) {
+                if let team = FishServiceSigning.currentTeam() {
+                    guard let requirement = FishServiceSigning.requirement(
+                        identifier: "com.kellyjanderson.readAloud.VoxtralNativeWorker", team: team),
+                        FishServiceSigning.satisfies(requirement, at: voxtral) else {
+                        throw FishServiceFailure("installation_invalid", "The packaged Voxtral worker signature is invalid.")
+                    }
+                }
+                commands[FishModel(backend: .native, profile: .voxtralFull)] = try Self.command(voxtral.path)
+            }
             workers = commands
         } else {
             guard arguments.count.isMultiple(of: 2) else { throw Self.invalidArguments }
             var options: [String: String] = [:]
             let keys = ["--mach-service", "--client-requirement", "--catalog", "--store",
                         "--native-worker", "--native-bf16", "--qwen-worker", "--qwen-hub", "--python-executable", "--python-script",
-                        "--mlx-worker-directory"]
+                        "--mlx-worker-directory", "--voxtral-worker", "--voxtral-model"]
             for index in stride(from: 0, to: arguments.count, by: 2) {
                 let key = arguments[index]
                 guard keys.contains(key), options[key] == nil else { throw Self.invalidArguments }
@@ -93,6 +107,12 @@ private struct ServiceLocation {
             } else {
                 qwenHub = defaultHub
             }
+            if let model = options["--voxtral-model"] {
+                guard options["--voxtral-worker"] != nil, model.hasPrefix("/") else { throw Self.invalidArguments }
+                voxtralModel = Self.directory(model)
+            } else {
+                voxtralModel = defaultVoxtral
+            }
             var workers: [FishModel: FishWorkerCommand] = [:]
             guard options["--native-bf16"] == nil ||
                     options["--native-bf16"] == "yes" && options["--native-worker"] != nil else {
@@ -110,6 +130,9 @@ private struct ServiceLocation {
                 let command = try Self.command(qwen)
                 workers[FishModel(backend: .native, profile: .qwenBase)] = command
                 workers[FishModel(backend: .native, profile: .qwenCustomVoice)] = command
+            }
+            if let voxtral = options["--voxtral-worker"] {
+                workers[FishModel(backend: .native, profile: .voxtralFull)] = try Self.command(voxtral)
             }
             if let python = options["--python-executable"], let script = options["--python-script"],
                let directory = options["--mlx-worker-directory"], script.hasPrefix("/"), directory.hasPrefix("/") {
@@ -185,7 +208,7 @@ private struct ServiceLocation {
             let catalog = try Data(contentsOf: location.catalog.appendingPathComponent("fish_drama_models.json"))
             let checksums = try Data(contentsOf: location.catalog.appendingPathComponent("fish_drama_model_checksums.json"))
             var manifests: [FishProfile: FishStoreManifest] = [:]
-            for profile in Set(location.workers.keys.map(\.profile)) where profile.qwen == nil {
+            for profile in Set(location.workers.keys.map(\.profile)) where profile.workerVerifiedName == nil {
                 let manifest = try FishStoreManifest(modelID: profile.rawValue, models: catalog, checksums: checksums)
                 guard manifest.repo == profile.repository, manifest.revision == profile.revision else {
                     throw FishServiceFailure("installation_invalid", "Fish service and packaged checkpoint catalog identities differ.")
@@ -203,6 +226,13 @@ private struct ServiceLocation {
                         }
                         report(["stage": "modelVerification", "message": "Verifying the pinned \(qwen.name) files before loading."])
                         return snapshot
+                    }
+                    if model.profile == .voxtralFull {
+                        guard FileManager.default.isReadableFile(atPath: location.voxtralModel.path) else {
+                            throw FishServiceFailure("model_missing", "Install the pinned Voxtral full folder at \(location.voxtralModel.path) and retry.")
+                        }
+                        report(["stage": "modelVerification", "message": "Verifying the pinned Voxtral full files before loading."])
+                        return location.voxtralModel
                     }
                     guard let manifest = manifests[model.profile] else {
                         throw FishServiceFailure("installation_invalid", "The requested Fish checkpoint catalog is missing.")

@@ -8,16 +8,20 @@ dest="$(cd "$dest" && pwd)"
 source_repo="${READALOUD_MLX_AUDIO_SWIFT_SOURCE:-$dest/mlx-audio-swift}"
 package="$dest/worker"
 source_revision=c7755e2504181a771941bb6f9f26ea79b3cdfce3
-if [[ ! -d "$source_repo/.git" ]]; then
-  git init --quiet "$source_repo"
-  git -C "$source_repo" fetch --quiet --depth 1 https://github.com/Neywa-Labs/mlx-audio-swift.git "$source_revision"
+if [[ -z "${READALOUD_MLX_AUDIO_SWIFT_SOURCE:-}" ]]; then
+  if [[ ! -d "$source_repo/.git" ]]; then
+    git init --quiet "$source_repo"
+  fi
+  if ! git -C "$source_repo" cat-file -e "$source_revision^{commit}" 2>/dev/null; then
+    git -C "$source_repo" fetch --quiet --depth 1 https://github.com/Neywa-Labs/mlx-audio-swift.git "$source_revision"
+  fi
 fi
 mkdir -p "$package/Sources/VoxtralNativeWorker"
 git -C "$source_repo" archive "$source_revision" LICENSE Sources/MLXAudioCore \
   Sources/MLXAudioTTS/Generation.swift Sources/MLXAudioTTS/Models/VoxtralTTS | tar -xf - -C "$package"
 git -C "$package" apply "$root/macos/VoxtralNative/Streaming.patch"
 cp -p "$root/macos/VoxtralNative/Package.swift" "$root/macos/QwenNative/Package.resolved" "$package/"
-cp -p "$root/macos/VoxtralNative/"{Profile,Snapshot,Worker}.swift "$package/Sources/VoxtralNativeWorker/"
+cp -p "$root/macos/VoxtralNative/"{VoxtralFullNativeProfile,Snapshot,Worker}.swift "$package/Sources/VoxtralNativeWorker/"
 swift build --package-path "$package" --only-use-versions-from-resolved-file --arch arm64 \
   --jobs 4 --configuration release --product VoxtralNativeWorker
 release="$package/.build/release"

@@ -115,7 +115,7 @@ private final class ResidentWorker: @unchecked Sendable {
         }
         Memory.memoryLimit = limit
         let loaded = try await VoxtralTTSModel.fromModelDirectory(directory)
-        guard loaded.sampleRate == profile.sampleRate, loaded.availableVoices == VoxtralFullSnapshot.voices else {
+        guard loaded.sampleRate == profile.sampleRate, Set(loaded.availableVoices) == profile.presetVoices else {
             throw VoxtralWorkerError("The loaded Voxtral checkpoint has an unexpected sample rate or preset catalog.")
         }
         try loaded.prepareReadAloudPresets()

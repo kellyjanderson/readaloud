@@ -48,6 +48,10 @@ final class FishServiceBridge {
                     models.append("qwen3_tts_base_1_7b")
                     models.append("qwen3_tts_1_7b")
                 }
+                if installed && FileManager.default.isExecutableFile(atPath: helpers
+                    .appendingPathComponent("VoxtralNative.app/Contents/MacOS/VoxtralNativeWorker").path) {
+                    models.append("voxtral_4b")
+                }
                 result(["protocolVersion": 1, "nativeModels": models, "native4Bit": installed,
                         "message": installed ? "" : "Install a reader build containing the native Fish helpers."])
                 return
