@@ -307,11 +307,33 @@ The request closes the native and file handles and removes its temporary stage
 before draining. Window reads verify the compressed asset and the requested
 range. The full-stream PCM checksum is verified on WAV materialization.
 
-The fixture checks exact mono PCM, scene materialization, local seek, corruption,
-cancellation, and D03 canonical saved-range reads. The v5 writer remains the
-publication route. Writing and republishing the FLAC draft are C03 work.
-Signed application playback, emitted continuity and listening still need
-separate evidence. [C02](https://github.com/kellyjanderson/readaloud/issues/196) ·
+The C03 package writer accepts explicit v6 manifests. Scenes marked FLAC take
+finalized canonical mono 24 kHz PCM16 WAV inputs. Staging encodes those samples
+without another placement, pause or rate-conversion pass. Unmarked scene WAVs,
+raw WAVs and non-audio members keep their existing codecs. A caller can
+republish a v6 scene from the verified WAV returned by member materialization.
+The manifest retains its prepared coverage, directions, intent and scene
+provenance. Hashes and sizes describe the actual staged ZIP members.
+
+The package export isolate owns encoding and verification within the existing
+single admitted request. It uses the system AudioToolbox encoder with a
+4,096-frame packet cap, two bounded passes and no extra queue. The encoder needs
+one full packet to finalize, so inputs shorter than 4,096 frames use a smaller
+packet down to 192 frames. For shorter assets the caller can declare WAV in the
+same v6 manifest. An explicitly marked FLAC refuses unsupported input. The
+worker compares each decoded PCM byte with the finalized WAV and checks the
+STREAMINFO PCM checksum and EOF before hashing the compressed member. Progress
+reports encoded and verified frames independently. Cancellation is checked
+between blocks and before the existing revision-gated atomic replacement.
+The service drains native handles and removes private staging on failure or
+cancellation, so a retry can publish to the same destination.
+
+The existing File → Save Audio Book flow still requests v5. C02 checks exact
+mono PCM, scene materialization, local seek, corruption and D03 canonical
+saved-range reads. C03 checks v6 export, offline reopen and republish with the
+A04 placed PCM, explicit WAV, interruption and retry. Signed application
+playback, emitted continuity and listening still need separate evidence.
+[C02](https://github.com/kellyjanderson/readaloud/issues/196) ·
 [C03](https://github.com/kellyjanderson/readaloud/issues/197)
 
 Book publishing discovers the durable scene repository even in a cold plain-text
