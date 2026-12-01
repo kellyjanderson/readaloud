@@ -8,6 +8,7 @@ import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 import 'dart:isolate';
+import 'dart:typed_data';
 
 import 'package:crypto/crypto.dart';
 import 'package:flutter/services.dart';
@@ -22,6 +23,9 @@ import 'mlx_voice_library.dart';
 import 'packaged_python_runtime.dart';
 import 'fish_drama_catalog_store.dart';
 import 'fish_download_choice.dart';
+import 'fish_service_client.dart';
+import 'fish_snapshot_client.dart';
+import 'pcm_wav.dart';
 import 'qualified_engine_selection_service.dart';
 
 const String mlxTtsModelVersion = 'mlx-audio-0.6.3-mlx-0.32.4-complete-v3';
@@ -29,8 +33,9 @@ String mlxTtsVersionFor(
   int bits, {
   String? engineId,
   bool nativeScenes = true,
-}) =>
-    '$mlxTtsModelVersion-q$bits${isDramaEngine(engineId ?? '') ? (engineId == 'fish_drama3' && bits == 0 && nativeScenes ? '-native-scene-v2' : '-native-cast-v1') : ''}';
+}) => engineId == sharedNativeFishEngineId
+    ? 'fish-drama3-q4-shared-native-v1'
+    : '$mlxTtsModelVersion-q$bits${isDramaEngine(engineId ?? '') ? (engineId == 'fish_drama3' && bits == 0 && nativeScenes ? '-native-scene-v2' : '-native-cast-v1') : ''}';
 const MethodChannel _mlxLifecycleChannel = MethodChannel(
   'read_aloud/mlx_tts_lifecycle',
 );
@@ -228,8 +233,8 @@ class MlxSynthesisAttempt {
   }
 }
 
-/// Owns one persistent Python process. Inference runs outside the Flutter
-/// isolate; the existing Dart pipeline retains cache, admission and playback.
+/// Owns one synthesis backend lease. The Flutter isolate retains request
+/// admission, voice bindings, artifact publication and playback routing.
 class MlxSpeechWorkerChunkProcessor
     implements
         SpeechWorkerResourceOwner,
@@ -244,15 +249,19 @@ class MlxSpeechWorkerChunkProcessor
     this.onResourceProgress,
     this.runtimeMemorySampler,
     FishDramaCatalogStore? catalogStore,
+    FishServiceClient? fishServiceClient,
     AudioArtifactStore? artifactStore,
   }) : _store = artifactStore,
-       _catalogStore = catalogStore {
+       _catalogStore = catalogStore,
+       _fishService = fishServiceClient ?? const FishServiceClient() {
     _activeInstance = this;
     if (!_lifecycleInstalled) {
       _lifecycleInstalled = true;
       _mlxLifecycleChannel.setMethodCallHandler((call) async {
         if (call.method == 'shutdown') {
           await _activeInstance?._shutdownForApplicationTermination();
+        } else if (call.method == 'fishStoreProgress') {
+          _activeInstance?._fishSnapshot?.acceptProgress(call.arguments);
         }
       });
     }
@@ -269,6 +278,13 @@ class MlxSpeechWorkerChunkProcessor
   final void Function(String? message)? onStatus;
   final void Function(TtsResourceProgress? progress)? onResourceProgress;
   final Future<RuntimeMemorySnapshot> Function()? runtimeMemorySampler;
+  bool get _usesSharedNativeFish => engineId == sharedNativeFishEngineId;
+  final FishServiceClient _fishService;
+  FishSnapshotRequest? _fishSnapshot;
+  FishServiceLease? _fishLease;
+  Future<FishServiceLease>? _fishOpening;
+  FishServiceRender? _fishRender;
+  String? _fishRecoveryGeneration;
   AudioArtifactStore? _store;
   MlxTtsPythonProcess? _process;
   FishDramaCatalogStore? _catalogStore;
@@ -410,7 +426,8 @@ class MlxSpeechWorkerChunkProcessor
 
   Future<void> prepareModel() async {
     if (_closed) throw StateError('MLX inference owner is closed.');
-    if (_modelIdentity != null) return;
+    if (_modelIdentity != null && !_usesSharedNativeFish) return;
+    if (_fishLease != null) return;
     // Runtime acquisition and verification precede the Python request. Keep
     // their native scheduling activity owned until all preparation drains too.
     final activity = await NativeSpeechWorkActivity.begin();
@@ -441,7 +458,10 @@ class MlxSpeechWorkerChunkProcessor
       );
       _lastFailedResource = null;
     } catch (error) {
-      final cancelled = _closed || error is MlxTtsRequestCancelled;
+      final cancelled =
+          _closed ||
+          error is MlxTtsRequestCancelled ||
+          error is FishServiceCancelled;
       if (!cancelled) _lastFailedResource = operationId;
       onResourceProgress?.call(
         TtsResourceProgress(
@@ -506,6 +526,16 @@ class MlxSpeechWorkerChunkProcessor
           }
         }),
       );
+    }
+    if (_usesSharedNativeFish) {
+      _modelRoot = mlxRoot.path;
+      _store ??= AudioArtifactStore(
+        Directory(
+          '${supportDirectory.path}/generated-audio/fish-native-raw-v1',
+        ),
+      );
+      await _prepareSharedFishModel(variant!, operationId, epoch);
+      return;
     }
     // Explicit developer folders retain their unqualified provenance. Normal
     // installed/cache discovery must establish the exact pinned bytes before
@@ -651,6 +681,136 @@ class MlxSpeechWorkerChunkProcessor
     }
   }
 
+  Future<void> _prepareSharedFishModel(
+    FishDramaVariantDescriptor variant,
+    String operationId,
+    int epoch,
+  ) async {
+    if (variant.integrityManifest == null) {
+      throw StateError('No pinned Fish 4-bit integrity manifest is available.');
+    }
+    if (modelPath.isNotEmpty) {
+      throw StateError(
+        'Choose a verified Fish 4-bit snapshot in Settings to import it.',
+      );
+    }
+    bool current() =>
+        !_closed && !_cancelledGenerations.contains(_fishRecoveryGeneration);
+
+    void requireCurrent() {
+      if (!current()) throw const FishServiceCancelled();
+    }
+
+    FishServiceProgress? previous;
+    void progress(FishServiceProgress update) {
+      if (!current() ||
+          (previous?.stage == update.stage &&
+              previous?.message == update.message &&
+              previous?.completed == update.completed &&
+              previous?.total == update.total)) {
+        return;
+      }
+      previous = update;
+      final stage = update.stage == 'waiting' ? 'modelLoad' : update.stage;
+      final message =
+          update.message ??
+          switch (stage) {
+            'modelCache' => 'Checking the shared Fish model cache…',
+            'modelVerification' => 'Verifying the shared Fish model files…',
+            'modelImport' => 'Importing the verified Fish model files…',
+            'modelDownload' => 'Downloading missing Fish model files…',
+            'memoryAdmissionWait' =>
+              'Waiting for memory for the shared Fish model…',
+            _ => 'Preparing the shared Fish model…',
+          };
+      onResourceProgress?.call(
+        TtsResourceProgress(
+          operationId: operationId,
+          ownerEpoch: epoch,
+          stage: stage,
+          message: message,
+          completed: update.completed,
+          total: update.total,
+          unit: update.unit ?? 'files',
+          state: stage == 'memoryAdmissionWait' || update.completed == null
+              ? OperationState.waiting
+              : update.completed == update.total
+              ? OperationState.finalizing
+              : OperationState.running,
+        ),
+      );
+    }
+
+    final snapshot = _fishSnapshot = FishSnapshotRequest(
+      channel: _mlxLifecycleChannel,
+      variant: variant,
+      offline: Platform.environment['HF_HUB_OFFLINE'] == '1',
+      requestId: operationId,
+      revision: epoch.toString(),
+      onProgress: progress,
+      onDownloadChoice: (choice) async {
+        if (!current()) return false;
+        _downloadChoice = choice;
+        progress(FishServiceProgress(stage: 'modelCache', message: '$choice'));
+        try {
+          return await choice.ask();
+        } finally {
+          _downloadChoice = null;
+        }
+      },
+    );
+    FishServiceLease? lease;
+    try {
+      await snapshot.resolve();
+      if (identical(_fishSnapshot, snapshot)) _fishSnapshot = null;
+      requireCurrent();
+      progress(const FishServiceProgress(stage: 'modelLoad'));
+      final opening = _fishOpening = _fishService.open(
+        backend: FishServiceBackend.native,
+        modelId: variant.engineId,
+        checkpoint: variant.revision,
+      );
+      try {
+        lease = await opening;
+      } finally {
+        _fishOpening = null;
+      }
+      requireCurrent();
+      _fishLease = lease;
+      await lease.waitUntilReady(progress);
+      requireCurrent();
+      if (_modelIdentity case final previous?
+          when previous != lease.modelIdentity) {
+        throw StateError(
+          'The Fish model identity changed. Reselect it to rebind voices.',
+        );
+      }
+      _modelIdentity = lease.modelIdentity;
+    } catch (_) {
+      if (lease != null) await _retireFishLease(lease);
+      rethrow;
+    } finally {
+      if (identical(_fishSnapshot, snapshot)) _fishSnapshot = null;
+    }
+  }
+
+  Future<void> _cancelFishSnapshot(FishSnapshotRequest snapshot) async {
+    try {
+      await snapshot.cancel();
+    } on Object catch (error) {
+      stderr.writeln('Fish cache cancellation acknowledgement failed: $error');
+    }
+  }
+
+  Future<void> _retireFishLease(FishServiceLease lease) async {
+    if (identical(_fishLease, lease)) _fishLease = null;
+    try {
+      await lease.close();
+    } on FishServiceFailure {
+      // A native disconnection retires the lease at the service boundary.
+    }
+  }
+
   Future<Directory?> _findInstalledModelDirectory(Directory mlxRoot) async {
     if (modelPath.isNotEmpty) {
       final explicit = Directory(modelPath);
@@ -764,6 +924,17 @@ class MlxSpeechWorkerChunkProcessor
   void cancelGeneration(String generationId) {
     if (_activeGeneration != generationId) return;
     _cancelledGenerations.add(generationId);
+    if (_fishRecoveryGeneration == generationId) {
+      if (_fishSnapshot case final snapshot?) {
+        _downloadChoice?.resolve(false);
+        unawaited(_cancelFishSnapshot(snapshot));
+      }
+      if (_fishLease case final lease?) unawaited(_retireFishLease(lease));
+    }
+    final fishRender = _fishRender;
+    if (fishRender != null) {
+      unawaited(fishRender.cancel().then<void>((_) {}, onError: (Object _) {}));
+    }
     _process?.cancelActiveRequest();
   }
 
@@ -857,7 +1028,9 @@ class MlxSpeechWorkerChunkProcessor
           nextWord = turn.endWord;
         }
       }
-      final referenceIds = request.sceneTurns.isNotEmpty
+      final referenceIds = _usesSharedNativeFish
+          ? [request.voiceId]
+          : request.sceneTurns.isNotEmpty
           ? (request.sceneTurns.map((t) => t.voiceId).toSet().toList()..sort())
           : isDramaEngine(engineId)
           ? (_bindings.values
@@ -942,15 +1115,17 @@ class MlxSpeechWorkerChunkProcessor
       });
       final temporaryAudio = attempt.audio;
       String? publishedAudioPath;
-      final worker = _process ??= MlxTtsPythonProcess(
-        runtimeMemorySampler: runtimeMemorySampler,
-        pythonPath: _resolvedPythonPath ?? pythonPath,
-        pythonHome: _resolvedPythonHome,
-        helperPath: _helperPath ?? '',
-        privateCacheDirectory: Directory(
-          '${_modelRoot ?? ''}${Platform.pathSeparator}runtime-cache',
-        ),
-      );
+      final worker = _usesSharedNativeFish
+          ? null
+          : _process ??= MlxTtsPythonProcess(
+              runtimeMemorySampler: runtimeMemorySampler,
+              pythonPath: _resolvedPythonPath ?? pythonPath,
+              pythonHome: _resolvedPythonHome,
+              helperPath: _helperPath ?? '',
+              privateCacheDirectory: Directory(
+                '${_modelRoot ?? ''}${Platform.pathSeparator}runtime-cache',
+              ),
+            );
       final stopwatch = Stopwatch()..start();
       final packetPaths = <String>[];
       var streamedFrames = 0;
@@ -958,80 +1133,118 @@ class MlxSpeechWorkerChunkProcessor
       final streaming = request.enableAudioPackets && onAudioPacket != null;
       try {
         event(SpeechWorkerEventType.inferencing, stage: 'inferencing');
-        final response = await worker.synthesize(
-          requestId: request.synthesisIdentity,
-          modelId: engineId,
-          sessionId: request.sessionId,
-          generationId: request.generationId,
-          chunkId: request.chunkId,
-          bindingFingerprint: request.expectedBindingFingerprint ?? '',
-          bindingRevision: request.expectedBindingRevision ?? -1,
-          text: request.speakText,
-          voice: _nativeVoice(engineId, request.voiceId),
-          referenceAudioPath: _referencePaths[request.voiceId],
-          references: references.isEmpty ? null : references,
-          sceneTurns: request.sceneTurns.isEmpty
-              ? null
-              : request.sceneTurns.map((t) => t.toMap()).toList(),
-          referenceText: usesReferenceVoiceLibrary(engineId)
-              ? MlxVoiceLibrary.voice(request.voiceId).rawValue['referenceText']
-                    as String
-              : null,
-          language: _nativeLanguage(request.languageTag),
-          outputPath: temporaryAudio.path,
-          enableAudioPackets: streaming,
-          onAudioPacket: streaming
-              ? (response) async {
-                  if (isCancelled()) return;
-                  final packet = await _validatePacket({
-                    'response': response,
-                    'attemptPath': attempt.directory.path,
-                    'sessionId': request.sessionId,
-                    'generationId': request.generationId,
-                    'chunkId': request.chunkId,
-                    'synthesisIdentity': request.synthesisIdentity,
-                    'bindingFingerprint': binding.fingerprint,
-                    'bindingRevision': binding.bindingRevision,
-                    'packetIndex': packetPaths.length,
-                    'frameStart': streamedFrames,
-                    'sampleRate': packetRate,
-                  });
-                  if (isCancelled()) return;
-                  packetPaths.add(packet.audioPath);
-                  streamedFrames = packet.frameEnd;
-                  packetRate = packet.sampleRate;
-                  await onAudioPacket(packet);
-                }
-              : null,
-          onProgress: (progress) {
-            if (isCancelled()) return;
-            event(
-              SpeechWorkerEventType.inferencing,
-              stage: progress['stage'] as String? ?? 'inferencing',
-              elapsedMillis: stopwatch.elapsedMilliseconds,
-            );
-          },
-        );
+        final int sampleRate;
+        if (worker == null) {
+          sampleRate = await _synthesizeSharedFish(
+            request,
+            attempt,
+            current: () => !isCancelled(),
+            onWaiting: (progress) {
+              if (isCancelled()) return;
+              event(
+                SpeechWorkerEventType.inferencing,
+                stage: progress.stage,
+                message:
+                    progress.message ??
+                    switch (progress.stage) {
+                      'synthesis' => 'Generating speech with Fish…',
+                      _ => 'Waiting for the shared Fish renderer…',
+                    },
+                elapsedMillis: stopwatch.elapsedMilliseconds,
+              );
+            },
+            onPcm: streaming
+                ? (packet) async {
+                    if (isCancelled()) return;
+                    packetPaths.add(packet.audioPath);
+                    streamedFrames = packet.frameEnd;
+                    await onAudioPacket(packet);
+                  }
+                : null,
+          );
+        } else {
+          final response = await worker.synthesize(
+            requestId: request.synthesisIdentity,
+            modelId: engineId,
+            sessionId: request.sessionId,
+            generationId: request.generationId,
+            chunkId: request.chunkId,
+            bindingFingerprint: request.expectedBindingFingerprint ?? '',
+            bindingRevision: request.expectedBindingRevision ?? -1,
+            text: request.speakText,
+            voice: _nativeVoice(engineId, request.voiceId),
+            referenceAudioPath: _referencePaths[request.voiceId],
+            references: references.isEmpty ? null : references,
+            sceneTurns: request.sceneTurns.isEmpty
+                ? null
+                : request.sceneTurns.map((t) => t.toMap()).toList(),
+            referenceText: usesReferenceVoiceLibrary(engineId)
+                ? MlxVoiceLibrary.voice(
+                        request.voiceId,
+                      ).rawValue['referenceText']
+                      as String
+                : null,
+            language: _nativeLanguage(request.languageTag),
+            outputPath: temporaryAudio.path,
+            enableAudioPackets: streaming,
+            onAudioPacket: streaming
+                ? (response) async {
+                    if (isCancelled()) return;
+                    final packet = await _validatePacket({
+                      'response': response,
+                      'attemptPath': attempt.directory.path,
+                      'sessionId': request.sessionId,
+                      'generationId': request.generationId,
+                      'chunkId': request.chunkId,
+                      'synthesisIdentity': request.synthesisIdentity,
+                      'bindingFingerprint': binding.fingerprint,
+                      'bindingRevision': binding.bindingRevision,
+                      'packetIndex': packetPaths.length,
+                      'frameStart': streamedFrames,
+                      'sampleRate': packetRate,
+                    });
+                    if (isCancelled()) return;
+                    packetPaths.add(packet.audioPath);
+                    streamedFrames = packet.frameEnd;
+                    packetRate = packet.sampleRate;
+                    await onAudioPacket(packet);
+                  }
+                : null,
+            onProgress: (progress) {
+              if (isCancelled()) return;
+              event(
+                SpeechWorkerEventType.inferencing,
+                stage: progress['stage'] as String? ?? 'inferencing',
+                elapsedMillis: stopwatch.elapsedMilliseconds,
+              );
+            },
+          );
+          if (isCancelled()) {
+            event(SpeechWorkerEventType.cancelled, stage: 'cancelled');
+            return;
+          }
+          if (response['audioPath'] != temporaryAudio.path ||
+              response['sampleRate'] is! int ||
+              (response['sampleRate'] as int) <= 0 ||
+              response['synthesisIdentity'] != request.synthesisIdentity ||
+              response['sessionId'] != request.sessionId ||
+              response['generationId'] != request.generationId ||
+              response['chunkId'] != request.chunkId ||
+              response['bindingFingerprint'] != binding.fingerprint ||
+              response['bindingRevision'] != binding.bindingRevision ||
+              (streaming &&
+                  (response['streamedPacketCount'] != packetPaths.length ||
+                      response['streamedFrameCount'] != streamedFrames ||
+                      packetPaths.isEmpty ||
+                      response['sampleRate'] != packetRate)) ||
+              !await temporaryAudio.exists()) {
+            throw StateError('MLX response identity or WAV validation failed.');
+          }
+          sampleRate = response['sampleRate'] as int;
+        }
         if (isCancelled()) {
           event(SpeechWorkerEventType.cancelled, stage: 'cancelled');
           return;
-        }
-        if (response['audioPath'] != temporaryAudio.path ||
-            response['sampleRate'] is! int ||
-            (response['sampleRate'] as int) <= 0 ||
-            response['synthesisIdentity'] != request.synthesisIdentity ||
-            response['sessionId'] != request.sessionId ||
-            response['generationId'] != request.generationId ||
-            response['chunkId'] != request.chunkId ||
-            response['bindingFingerprint'] != binding.fingerprint ||
-            response['bindingRevision'] != binding.bindingRevision ||
-            (streaming &&
-                (response['streamedPacketCount'] != packetPaths.length ||
-                    response['streamedFrameCount'] != streamedFrames ||
-                    packetPaths.isEmpty ||
-                    response['sampleRate'] != packetRate)) ||
-            !await temporaryAudio.exists()) {
-          throw StateError('MLX response identity or WAV validation failed.');
         }
         event(SpeechWorkerEventType.serializing, stage: 'serializing');
         final metadata = <String, dynamic>{
@@ -1044,7 +1257,7 @@ class MlxSpeechWorkerChunkProcessor
           storePath,
           identity,
           temporaryAudio.path,
-          response['sampleRate'] as int,
+          sampleRate,
           metadata,
           packetPaths,
         );
@@ -1061,7 +1274,7 @@ class MlxSpeechWorkerChunkProcessor
           streamedFrameCount: streamedFrames,
         );
       } on MlxTtsRequestCancelled {
-        await worker.reapCancelledProcess();
+        await worker?.reapCancelledProcess();
         event(SpeechWorkerEventType.cancelled, stage: 'cancelled');
       } catch (error) {
         if (isCancelled()) {
@@ -1082,6 +1295,160 @@ class MlxSpeechWorkerChunkProcessor
     }
   }
 
+  Future<int> _synthesizeSharedFish(
+    SpeechWorkerChunkRequest request,
+    MlxSynthesisAttempt attempt, {
+    required bool Function() current,
+    required void Function(FishServiceProgress) onWaiting,
+    required Future<void> Function(SpeechAudioPacket)? onPcm,
+  }) async {
+    void requireCurrent() {
+      if (!current()) throw const FishServiceCancelled();
+    }
+
+    if (_fishLease == null) {
+      _fishRecoveryGeneration = request.generationId;
+      try {
+        await prepareModel();
+      } finally {
+        _fishRecoveryGeneration = null;
+      }
+    }
+    requireCurrent();
+    final lease = _fishLease!;
+    final reference = File(_referencePaths[request.voiceId]!);
+    if (await reference.length() > fishServiceMaxReferenceBytes) {
+      throw StateError('The Fish reference recording exceeds 2 MiB.');
+    }
+    final audio = await reference.readAsBytes();
+    requireCurrent();
+    final render = _fishRender = lease.render(
+      priority: request.forExport
+          ? FishServicePriority.export
+          : FishServicePriority.playback,
+      text: request.speakText,
+      voiceId: request.voiceId,
+      referenceAudio: audio,
+      referenceText:
+          MlxVoiceLibrary.voice(request.voiceId).rawValue['referenceText']
+              as String,
+    );
+    try {
+      return await _writeFishAudio(
+        render,
+        request,
+        attempt,
+        requireCurrent: requireCurrent,
+        onWaiting: onWaiting,
+        onPcm: onPcm,
+      );
+    } on FishServiceFailure catch (error) {
+      if (error.invalidatesSession) await _retireFishLease(lease);
+      rethrow;
+    } finally {
+      if (!render.started) await render.cancel();
+      _fishRender = null;
+      if (lease.closed && identical(_fishLease, lease)) _fishLease = null;
+    }
+  }
+
+  Future<int> _writeFishAudio(
+    FishServiceRender render,
+    SpeechWorkerChunkRequest request,
+    MlxSynthesisAttempt attempt, {
+    required void Function() requireCurrent,
+    required void Function(FishServiceProgress) onWaiting,
+    required Future<void> Function(SpeechAudioPacket)? onPcm,
+  }) async {
+    final output = await attempt.audio.open(mode: FileMode.write);
+    final packetPcm = BytesBuilder(copy: false);
+    int? sampleRate;
+    PcmFormat? format;
+    var writtenFrames = 0;
+    var packetIndex = 0;
+    var packetStart = 0;
+    String? waitingStage;
+
+    Future<void> deliverPacket() async {
+      final pcm = packetPcm.takeBytes();
+      final path =
+          '${attempt.directory.path}/packet-${packetIndex.toString().padLeft(4, '0')}.wav';
+      final packet = SpeechAudioPacket(
+        sessionId: request.sessionId,
+        generationId: request.generationId,
+        chunkId: request.chunkId,
+        audioPath: path,
+        packetIndex: packetIndex++,
+        frameStart: packetStart,
+        frameCount: pcm.lengthInBytes ~/ 2,
+        sampleRate: sampleRate!,
+      );
+      final segment = await File(path).open(mode: FileMode.write);
+      try {
+        await segment.writeFrom(encodePcmWavHeader(format!, pcm.lengthInBytes));
+        await segment.writeFrom(pcm);
+      } finally {
+        await segment.close();
+      }
+      requireCurrent();
+      packetStart = packet.frameEnd;
+      await onPcm!(packet);
+    }
+
+    try {
+      await render.receive(
+        onWaiting: (progress) {
+          if (waitingStage == progress.stage) return;
+          waitingStage = progress.stage;
+          onWaiting(progress);
+        },
+        onPcm: (block) async {
+          requireCurrent();
+          if (format == null) {
+            sampleRate = block.sampleRate;
+            format = PcmFormat(
+              sampleRate: block.sampleRate,
+              channelCount: 1,
+              bitsPerSample: 16,
+            );
+            await output.writeFrom(encodePcmWavHeader(format!, 0));
+          }
+          waitingStage = null;
+          if (writtenFrames + block.frames >
+              block.sampleRate * SpeechAudioPacket.maxSceneSeconds) {
+            throw StateError('The Fish render exceeded its audio bound.');
+          }
+          await output.writeFrom(block.pcm);
+          writtenFrames += block.frames;
+          if (onPcm != null) {
+            packetPcm.add(block.pcm);
+            // Each wire pull grants only 4096 frames. Coalesce up to four
+            // blocks before the ordered player/assembler handoff.
+            if (packetPcm.length >= fishServicePacketFrames * 8) {
+              await deliverPacket();
+            }
+          }
+        },
+      );
+      requireCurrent();
+      if (packetPcm.isNotEmpty) await deliverPacket();
+      return sampleRate!;
+    } finally {
+      try {
+        if (format != null) {
+          await output.setPosition(0);
+          await output.writeFrom(
+            encodePcmWavHeader(format!, writtenFrames * 2),
+          );
+          await output.truncate(44 + writtenFrames * 2);
+        }
+      } finally {
+        await output.close();
+      }
+      if (writtenFrames == 0) await attempt.audio.delete();
+    }
+  }
+
   @override
   Future<void> dispose() => _shutdownForApplicationTermination();
 
@@ -1092,6 +1459,14 @@ class MlxSpeechWorkerChunkProcessor
     _downloadChoice?.resolve(false);
     if (!_closedSignal.isCompleted) _closedSignal.complete();
     _bindings.clear();
+    final snapshot = _fishSnapshot;
+    if (snapshot != null) await _cancelFishSnapshot(snapshot);
+    try {
+      final lease = _fishLease ?? await _fishOpening;
+      if (lease != null) await _retireFishLease(lease);
+    } on FishServiceFailure {
+      // An unsuccessful open leaves no current lease.
+    }
     await _catalogStore?.close();
     await _runtimeLease?.cancelAndDrain();
     await _process?.shutdown();

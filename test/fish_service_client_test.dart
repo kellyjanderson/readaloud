@@ -1,0 +1,399 @@
+import 'dart:async';
+import 'dart:io';
+
+import 'package:flutter/services.dart';
+import 'package:flutter_test/flutter_test.dart';
+import 'package:read_aloud/src/models/speech_annotation.dart';
+import 'package:read_aloud/src/services/audio_artifact_store.dart';
+import 'package:read_aloud/src/services/fish_service_client.dart';
+import 'package:read_aloud/src/services/mlx_speech_worker_processor.dart';
+import 'package:read_aloud/src/services/speech_audio_packet.dart';
+import 'package:read_aloud/src/services/speech_worker_pipeline.dart';
+
+const serviceChannel = MethodChannel('readaloud/fish_service');
+const lifecycleChannel = MethodChannel('read_aloud/mlx_tts_lifecycle');
+const checkpoint = '2b0c8028998533972e77359cce56b8bf1c5d6d4a';
+const repository = 'mlx-community/fish-audio-drama-3-4bit';
+const client = FishServiceClient(pollInterval: Duration.zero);
+const leaseIdentity = <String, Object>{
+  'sessionId': 'client-a',
+  'generation': 'service-generation-a',
+  'modelIdentity': '$repository@$checkpoint',
+};
+
+Map<String, Object?> arguments(MethodCall call) =>
+    Map<String, Object?>.from(call.arguments as Map);
+
+Map<String, Object?> requestReply(MethodCall call, String status) {
+  final args = arguments(call);
+  return {
+    ...leaseIdentity,
+    'revision': args['revision'],
+    'requestId': args['requestId'],
+    'status': status,
+  };
+}
+
+Map<String, Object?> pcm(MethodCall call, int index, Uint8List bytes) => {
+  ...requestReply(call, 'pcm'),
+  'packetIndex': index,
+  'channels': 1,
+  'sampleRate': 44100,
+  'pcm': bytes,
+};
+
+Future<FishServiceLease> open() => client.open(
+  backend: FishServiceBackend.native,
+  modelId: sharedNativeFishEngineId,
+  checkpoint: checkpoint,
+);
+
+FishServiceRender render(FishServiceLease lease) => lease.render(
+  priority: FishServicePriority.playback,
+  text: 'A specific passage.',
+  voiceId: 'library_ava',
+  referenceAudio: Uint8List.fromList([82, 73, 70, 70]),
+  referenceText: 'The reference voice transcript.',
+);
+
+void main() {
+  final messenger =
+      TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
+  tearDown(() {
+    messenger.setMockMethodCallHandler(serviceChannel, null);
+    messenger.setMockMethodCallHandler(lifecycleChannel, null);
+  });
+
+  test('held consumer withholds the next pull and ordered EOF', () async {
+    var pulls = 0;
+    final arrived = Completer<void>();
+    final credit = Completer<void>();
+    final bytes = Uint8List.fromList([1, 0, 2, 0]);
+    messenger.setMockMethodCallHandler(serviceChannel, (call) async {
+      switch (call.method) {
+        case 'open':
+          expect(arguments(call), {
+            'protocolVersion': 1,
+            'backend': 'native',
+            'modelId': sharedNativeFishEngineId,
+            'checkpoint': checkpoint,
+          });
+          return {...leaseIdentity, 'status': 'waiting', 'stage': 'modelLoad'};
+        case 'status':
+          expect(arguments(call), leaseIdentity);
+          return {...leaseIdentity, 'status': 'ready'};
+        case 'submit':
+          expect(arguments(call)['priority'], 'playback');
+          return requestReply(call, 'queued');
+        case 'pull':
+          expect(arguments(call)['maxFrames'], fishServicePacketFrames);
+          return switch (pulls++) {
+            0 => {...requestReply(call, 'waiting'), 'stage': 'queued'},
+            1 => pcm(call, 0, bytes),
+            2 => {...requestReply(call, 'eof'), 'packetIndex': 1},
+            _ => fail('Too many credits.'),
+          };
+        case 'close':
+          return {...leaseIdentity, 'status': 'closed'};
+      }
+      fail('Unexpected method ${call.method}');
+    });
+    final lease = await open();
+    final stages = <String>[];
+    await lease.waitUntilReady((progress) => stages.add(progress.stage));
+    final result = render(lease).receive(
+      onPcm: (packet) async {
+        expect(packet.index, 0);
+        expect(packet.pcm, bytes);
+        arrived.complete();
+        await credit.future;
+      },
+      onWaiting: (progress) => stages.add(progress.stage),
+    );
+    await arrived.future;
+    expect(pulls, 2);
+    credit.complete();
+    await result;
+    expect(pulls, 3);
+    expect(stages, ['modelLoad', 'queued']);
+    await lease.close();
+  });
+
+  for (final staleError in [false, true]) {
+    test(
+      'cancel fences late ${staleError ? 'failure' : 'PCM'} from A → B → A',
+      () async {
+        final inFlight = Completer<MethodCall>();
+        final obsolete = Completer<Object?>();
+        final seen = <int>[];
+        final operations = <String>[];
+        final packetsByRequest = <int, int>{};
+        messenger.setMockMethodCallHandler(serviceChannel, (call) async {
+          final args = arguments(call);
+          final revision = args['revision'] as int?;
+          operations.add('${call.method}:$revision');
+          switch (call.method) {
+            case 'open':
+              return {...leaseIdentity, 'status': 'ready'};
+            case 'submit':
+              return requestReply(call, 'queued');
+            case 'pull':
+              if (revision == 1) {
+                inFlight.complete(call);
+                return obsolete.future;
+              }
+              if (packetsByRequest.update(
+                    revision!,
+                    (n) => n + 1,
+                    ifAbsent: () => 0,
+                  ) ==
+                  0) {
+                return pcm(call, 0, Uint8List.fromList([revision, 0]));
+              }
+              return {...requestReply(call, 'eof'), 'packetIndex': 1};
+            case 'cancel':
+              return requestReply(call, 'cancelled');
+            case 'close':
+              return {...leaseIdentity, 'status': 'closed'};
+          }
+          fail('Unexpected method ${call.method}');
+        });
+        final lease = await open();
+        final canceled = render(lease);
+        final result = canceled.receive(
+          onPcm: (_) async => fail('Obsolete audio was delivered'),
+          onWaiting: (_) => fail('Obsolete progress was delivered'),
+        );
+        final check = expectLater(result, throwsA(isA<FishServiceCancelled>()));
+        final lateCall = await inFlight.future;
+        await canceled.cancel();
+        await check;
+
+        for (var n = 0; n < 2; n++) {
+          final next = render(lease);
+          await next.receive(
+            onPcm: (packet) async => seen.add(packet.pcm[0]),
+            onWaiting: (_) {},
+          );
+        }
+        if (staleError) {
+          obsolete.completeError(PlatformException(code: 'render_failed'));
+        } else {
+          obsolete.complete(pcm(lateCall, 0, Uint8List.fromList([1, 0])));
+        }
+        await lease.close();
+        expect(seen, [2, 3]);
+        expect(
+          operations.indexOf('cancel:1'),
+          lessThan(operations.indexOf('submit:2')),
+        );
+      },
+    );
+  }
+
+  test(
+    'rejects foreign envelopes and reconnects to a fresh generation',
+    () async {
+      var openings = 0;
+      var pulls = 0;
+      messenger.setMockMethodCallHandler(serviceChannel, (call) async {
+        final generation = 'generation-$openings';
+        final reply = {
+          ...requestReply(call, 'queued'),
+          'generation': generation,
+        };
+        switch (call.method) {
+          case 'open':
+            openings++;
+            return {
+              ...leaseIdentity,
+              'generation': 'generation-$openings',
+              'status': 'ready',
+            };
+          case 'submit':
+            return reply;
+          case 'pull':
+            if (openings == 1) {
+              return {
+                ...pcm(call, 0, Uint8List.fromList([42, 0])),
+                'generation': generation,
+                'sessionId': 'client-b',
+              };
+            }
+            return pulls++ == 0
+                ? {
+                    ...pcm(call, 0, Uint8List.fromList([42, 0])),
+                    'generation': generation,
+                  }
+                : {...reply, 'status': 'eof', 'packetIndex': 1};
+          case 'cancel':
+            return {...reply, 'status': 'cancelled'};
+          case 'close':
+            return {
+              ...leaseIdentity,
+              'generation': generation,
+              'status': 'closed',
+            };
+        }
+        fail('Unexpected method ${call.method}');
+      });
+      final first = await open();
+      await expectLater(
+        render(first).receive(
+          onPcm: (_) async => fail('Foreign PCM crossed the envelope fence'),
+          onWaiting: (_) {},
+        ),
+        throwsA(
+          isA<FishServiceFailure>().having(
+            (failure) => failure.invalidatesSession,
+            'invalidates session',
+            true,
+          ),
+        ),
+      );
+      await first.close();
+
+      final replacement = await open();
+      expect(replacement.generation, isNot(first.generation));
+      final samples = <int>[];
+      await render(replacement).receive(
+        onPcm: (packet) async => samples.add(packet.pcm[0]),
+        onWaiting: (_) {},
+      );
+      expect(samples, [42]);
+      await replacement.close();
+    },
+  );
+
+  test(
+    'ordinary Fish resource and raw PCM publication use only the shared service',
+    () async {
+      final fixture = Uint8List(fishServicePacketFrames * 2);
+      for (var i = 0; i < fixture.length; i++) {
+        fixture[i] = i % 251;
+      }
+      final sequenceByRequest = <int, int>{};
+      final priorities = <String>[];
+      final modelStages = <String>[];
+      final picture = await Directory.systemTemp.createTemp(
+        'shared-fish-audio-',
+      );
+      addTearDown(() => picture.delete(recursive: true));
+      messenger.setMockMethodCallHandler(lifecycleChannel, (call) async {
+        if (call.method == 'beginSpeechWork' ||
+            call.method == 'endSpeechWork') {
+          return null;
+        }
+        expect(call.method, 'resolveFishSnapshot');
+        final args = arguments(call);
+        return {
+          'requestId': args['requestId'],
+          'revision': args['revision'],
+          'modelId': sharedNativeFishEngineId,
+          'disposition': 'verified',
+          'repo': repository,
+          'modelRevision': checkpoint,
+        };
+      });
+      messenger.setMockMethodCallHandler(serviceChannel, (call) async {
+        switch (call.method) {
+          case 'open':
+            expect(arguments(call)['backend'], 'native');
+            expect(arguments(call)['checkpoint'], checkpoint);
+            return {...leaseIdentity, 'status': 'ready'};
+          case 'submit':
+            final args = arguments(call);
+            priorities.add(args['priority']! as String);
+            expect(args['voiceId'], 'library_ava');
+            expect(args['referenceText'], contains('garden gate'));
+            expect(
+              (args['referenceAudio'] as Uint8List).length,
+              greaterThan(44),
+            );
+            return requestReply(call, 'queued');
+          case 'pull':
+            final revision = arguments(call)['revision']! as int;
+            final index = sequenceByRequest.update(
+              revision,
+              (n) => n + 1,
+              ifAbsent: () => 0,
+            );
+            if (index < 4) return pcm(call, index, fixture);
+            if (index == 4) {
+              return pcm(call, index, Uint8List.fromList([12, 0]));
+            }
+            return {...requestReply(call, 'eof'), 'packetIndex': index};
+          case 'close':
+            return {...leaseIdentity, 'status': 'closed'};
+        }
+        fail('Unexpected method ${call.method}');
+      });
+      final processor = MlxSpeechWorkerChunkProcessor(
+        engineId: sharedNativeFishEngineId,
+        modelPath: '',
+        pythonPath: '/never/launch/python',
+        artifactStore: AudioArtifactStore(picture),
+        fishServiceClient: client,
+        onResourceProgress: (progress) => modelStages.add(progress!.stage),
+      );
+      addTearDown(processor.dispose);
+      final binding = (await processor.prepareResources(
+        documentId: 'doc',
+        revision: 7,
+        voiceIds: const ['library_ava'],
+      )).single;
+      for (final exporting in [false, true]) {
+        final events = <SpeechWorkerEvent>[];
+        final packets = <SpeechAudioPacket>[];
+        final request = SpeechWorkerChunkRequest(
+          sessionId: 'reader-session',
+          generationId: 'reader-intent-$exporting',
+          chunkId: 'scene',
+          segmentIds: const ['segment'],
+          cacheKey: 'cache',
+          boundaryClass: BreakClass.sentence,
+          documentId: 'doc',
+          normalizationVersion: '1',
+          speakText: exporting ? 'Export words.' : 'Playback words.',
+          tokens: const [],
+          languageTag: 'en-us',
+          voiceId: 'library_ava',
+          rate: 1,
+          forExport: exporting,
+          expectedBindingFingerprint: binding.fingerprint,
+          expectedBindingRevision: binding.bindingRevision,
+          enableAudioPackets: true,
+        );
+        await processor.processWithAudioPackets(
+          request,
+          events.add,
+          (packet) async => packets.add(packet),
+        );
+        final finalEvent = events.last;
+        expect(
+          finalEvent.type,
+          SpeechWorkerEventType.completed,
+          reason: finalEvent.message,
+        );
+        expect(finalEvent.streamedPacketCount, 2);
+        expect(packets.map((packet) => packet.frameStart), [0, 16384]);
+        final full = await File(finalEvent.audioPath!).readAsBytes();
+        expect(AudioArtifactStore.validateWav(full).frames, 16385);
+        expect(full.sublist(44), [
+          ...fixture,
+          ...fixture,
+          ...fixture,
+          ...fixture,
+          12,
+          0,
+        ]);
+      }
+      expect(priorities, ['playback', 'export']);
+      expect(
+        modelStages,
+        containsAllInOrder(['modelCache', 'modelLoad', 'modelReady']),
+      );
+      await processor.dispose();
+    },
+  );
+}
