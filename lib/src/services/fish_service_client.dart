@@ -7,6 +7,7 @@ enum FishServiceBackend { native, python }
 enum FishServicePriority { playback, export }
 
 const sharedNativeFishEngineId = 'fish_drama3_4bit';
+const sharedNativeFishRuntime = 'fish-drama3-q4-shared-native-v1';
 const fishServicePacketFrames = 4096;
 const fishServiceMaxReferenceBytes = 2 * 1024 * 1024;
 
@@ -95,6 +96,17 @@ class FishServiceClient {
   final MethodChannel _channel;
   final Duration _requestTimeout;
   final Duration _pollInterval;
+
+  Future<void> requireNativeCapability() async {
+    final reply = await _call('capabilities', const {});
+    if (reply['protocolVersion'] != 1 || reply['native4Bit'] != true) {
+      throw FishServiceFailure(
+        'unsupported_backend',
+        _readOptionalString(reply, 'message') ??
+            'This reader cannot load native Fish 4-bit.',
+      );
+    }
+  }
 
   Future<FishServiceLease> open({
     required FishServiceBackend backend,

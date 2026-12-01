@@ -25,7 +25,7 @@ void main() {
         );
         expect(
           record.envelope.runtimeIdentity,
-          '$fishDramaCatalogRuntime|${record.checkpointIdentity}',
+          '${fishInferenceRuntimeFor(record.engineId)}|${record.checkpointIdentity}',
         );
         final uri = Uri.parse(record.envelope.evidence);
         final relative = uri.pathSegments.skip(4).join('/');
@@ -82,7 +82,7 @@ void main() {
     return {
       'engineId': id,
       'checkpointIdentity': pin,
-      'runtimeIdentity': '$fishDramaCatalogRuntime|$pin',
+      'runtimeIdentity': '${fishInferenceRuntimeFor(id)}|$pin',
       'deviceIdentity': onDevice ?? device,
       'additionalPeakBytes': peak,
       'evidence':
@@ -131,6 +131,15 @@ void main() {
         ).select()).engineId,
         'fish_drama3_4bit',
       );
+    },
+  );
+  test(
+    'Python 4-bit qualification does not select the native adapter',
+    () async {
+      final previous = receipt('fish_drama3_4bit', 30000000000);
+      previous['runtimeIdentity'] =
+          '$fishDramaCatalogRuntime|${previous['checkpointIdentity']}';
+      expect((await service([previous]).select()).engineId, 'kokoro');
     },
   );
   test('exact device and checkpoint identity required', () async {

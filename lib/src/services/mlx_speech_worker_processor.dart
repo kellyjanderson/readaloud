@@ -34,7 +34,7 @@ String mlxTtsVersionFor(
   String? engineId,
   bool nativeScenes = true,
 }) => engineId == sharedNativeFishEngineId
-    ? 'fish-drama3-q4-shared-native-v1'
+    ? sharedNativeFishRuntime
     : '$mlxTtsModelVersion-q$bits${isDramaEngine(engineId ?? '') ? (engineId == 'fish_drama3' && bits == 0 && nativeScenes ? '-native-scene-v2' : '-native-cast-v1') : ''}';
 const MethodChannel _mlxLifecycleChannel = MethodChannel(
   'read_aloud/mlx_tts_lifecycle',
@@ -741,6 +741,8 @@ class MlxSpeechWorkerChunkProcessor
       );
     }
 
+    await _fishService.requireNativeCapability();
+    requireCurrent();
     final snapshot = _fishSnapshot = FishSnapshotRequest(
       channel: _mlxLifecycleChannel,
       variant: variant,

@@ -35,6 +35,22 @@ final class FishServiceBridge {
     }
 
     private func handle(_ call: FlutterMethodCall, result: @escaping FlutterResult) {
+        if call.method == "capabilities" {
+            #if arch(arm64)
+            if #available(macOS 15, *) {
+                let helpers = Bundle.main.bundleURL.appendingPathComponent("Contents/Helpers")
+                let installed = ["FishService", "FishNativeWorker"].allSatisfy {
+                    FileManager.default.isExecutableFile(atPath: helpers.appendingPathComponent($0).path)
+                }
+                result(["protocolVersion": 1, "native4Bit": installed,
+                        "message": installed ? "" : "Install a reader build containing the native Fish helpers."])
+                return
+            }
+            #endif
+            result(["protocolVersion": 1, "native4Bit": false,
+                    "message": "Native Fish 4-bit requires an Apple Silicon reader on macOS 15 or later."])
+            return
+        }
         guard ["open", "status", "submit", "pull", "cancel", "close"].contains(call.method) else {
             result(FlutterMethodNotImplemented)
             return

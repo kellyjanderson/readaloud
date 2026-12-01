@@ -19,6 +19,6 @@ package.join('.build/checkouts').children.sort.each do |repo|
     next unless file.file? && !file.symlink?
     target = output.join(repo.basename, relative)
     FileUtils.mkdir_p(target.dirname)
-    FileUtils.cp(file, target)
+    FileUtils.install(file, target, mode: 0o644)
   end
 end

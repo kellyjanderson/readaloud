@@ -64,6 +64,30 @@ void main() {
     messenger.setMockMethodCallHandler(lifecycleChannel, null);
   });
 
+  test(
+    'unsupported host reports capability without opening a service lease',
+    () async {
+      messenger.setMockMethodCallHandler(serviceChannel, (call) async {
+        expect(call.method, 'capabilities');
+        return {
+          'protocolVersion': 1,
+          'native4Bit': false,
+          'message': 'Native Fish requires macOS 15.',
+        };
+      });
+      await expectLater(
+        const FishServiceClient().requireNativeCapability(),
+        throwsA(
+          isA<FishServiceFailure>().having(
+            (e) => e.code,
+            'code',
+            'unsupported_backend',
+          ),
+        ),
+      );
+    },
+  );
+
   test('held consumer withholds the next pull and ordered EOF', () async {
     var pulls = 0;
     final arrived = Completer<void>();
@@ -297,6 +321,8 @@ void main() {
       });
       messenger.setMockMethodCallHandler(serviceChannel, (call) async {
         switch (call.method) {
+          case 'capabilities':
+            return {'protocolVersion': 1, 'native4Bit': true};
           case 'open':
             expect(arguments(call)['backend'], 'native');
             expect(arguments(call)['checkpoint'], checkpoint);

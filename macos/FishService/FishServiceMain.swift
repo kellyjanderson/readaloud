@@ -51,7 +51,12 @@ private struct ServiceLocation {
                 guard keys.contains(key), options[key] == nil else { throw Self.invalidArguments }
                 options[key] = arguments[index + 1]
             }
-            guard let name = options["--mach-service"], let requirement = options["--client-requirement"],
+            // Explicit worker paths and test peers belong only to diagnostic jobs.
+            // The ordinary reader can look up only its sealed production name.
+            guard let name = options["--mach-service"],
+                  name.hasPrefix("com.kellyjanderson.readAloud.fish.qa"),
+                  FishServiceSigning.validIdentifier(name),
+                  let requirement = options["--client-requirement"],
                   let catalog = options["--catalog"], let store = options["--store"],
                   catalog.hasPrefix("/"), store.hasPrefix("/") else { throw Self.invalidArguments }
             self.name = name
