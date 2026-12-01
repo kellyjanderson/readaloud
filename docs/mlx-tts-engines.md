@@ -48,6 +48,13 @@ Build with `--dart-define=READALOUD_NATIVE_QWEN_BASE=true` to use the native Qwe
 
 Build with `--dart-define=READALOUD_NATIVE_QWEN_CUSTOMVOICE=true` for the native Qwen CustomVoice preset adapter. The same helper verifies revision `52f4770fd9726457eae3d3b6aa92047a25a10776` of `mlx-community/Qwen3-TTS-12Hz-1.7B-CustomVoice-bf16` under the local Hugging Face hub. Builds without this opt-in use the existing Python adapter, including its local model-folder support. [Qwen build and measurements](../macos/QwenNative/README.md)
 
+Build with `--dart-define=READALOUD_NATIVE_VOXTRAL_FULL=true` to use the native
+Voxtral **Full precision** profile on Apple Silicon. The worker verifies the
+materialized bf16 snapshot in `~/.cache/readaloud-mlx-tts/models/voxtral`, including
+its Tekken tokenizer, codec weights and preset voices. **Fast (4-bit)** and
+ordinary builds use the Python-backed profiles. The weights carry a
+noncommercial license and remain in the local model folder. [Voxtral build and measurements](../macos/VoxtralNative/README.md)
+
 ## Support and evidence
 
 This is a development support matrix, not a release certification. Settings exposes
@@ -63,7 +70,8 @@ Those locations do not assert a new test run for this documentation change.
 | Fish Drama 3 4-bit | Verified native store, shared Swift worker and separate-turn reference voices | Two signed readers, matched process captures and an ordinary offline book export on M5 Max with 128 GiB | Feature branch, local arm64 build |
 | Qwen3-TTS Base | Reference-conditioned Python adapter and optional native Swift worker | Signed native reader captured three complete turns on M5 Max. Cold document open took 14.32 seconds. | Local arm64 build with the native opt-in or declared Python runtime |
 | Qwen3-TTS CustomVoice | Fixed-preset Python adapter and optional native Swift worker | Nine native preset samples and three complete turns from a signed opt-in reader on M5 Max. Limited voice count remains. | Local arm64 build with the native opt-in or declared Python runtime |
-| Voxtral TTS 4B / optional in-memory 4-bit | Preset adapter and precision/cache identity implemented | Earlier bounded native smoke; local reference cloning unavailable; current candidate unqualified | Unreleased; noncommercial model license; declared MLX runtime required |
+| Voxtral TTS 4B Full precision | Python preset adapter and optional pinned native Swift worker | Matched N01 comparison and three complete turns captured from a signed reader on M5 Max | Local arm64 opt-in build or declared Python runtime; noncommercial model license |
+| Voxtral TTS 4B Fast (4-bit) | Python preset adapter with in-memory quantization and distinct cache identity | Python-backed preset smoke | Unreleased; noncommercial model license; declared MLX runtime required |
 | MOSS-TTS v1.5 | Reference-conditioned adapter implemented | Earlier bounded native smoke; current candidate and perceptual variety unqualified | Unreleased; declared MLX runtime/tokenizer required |
 | Kokoro | ONNX adapter and resource/voice routing implemented | Earlier P0–P4 bounded evidence; current candidate/human gates remain open | Local Kokoro-only builds possible; public release qualification open |
 

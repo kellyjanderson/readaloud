@@ -58,6 +58,15 @@ A current integrated-lineage run used production source `1767ed6` and the correc
 
 ## Shared native speech service on macOS
 
+In an opt-in macOS arm64 build, Voxtral Full precision uses the same shared
+service and its preset-only request path. The signed Voxtral helper verifies
+the local bf16 checkpoint and reports byte progress before model construction.
+The worker uses the SDK's incremental codec decode with a synchronous PCM
+consumer, so model execution, bounded pipe writes and token cancellation stay
+under one render task. Both Voxtral precisions remain on the Python backend in
+ordinary builds. The Fast setting uses its distinct Python runtime identity
+in the full-native build as well. [Voxtral runtime and evidence](../../macos/VoxtralNative/README.md)
+
 The Flutter Fish 4-bit and 8-bit processors ask the local bridge for the selected native capability before preparing a snapshot. Swift verifies the bundled catalog pin through the N01 store. It takes the same per-pin file lock as Python, verifies file identity against private qualification receipts, and publishes complete content by atomic replacement. Independent readers may hold their own security-scoped bookmarks to the same store. The service independently verifies its authorized root before loading. Model transfer requires approval for the outstanding bytes. Disk verification, transfer, memory admission and inference report separate stages.
 
 One per-user Mach service owns the resident worker. Each NSXPC connection is bound to a signing requirement. A Team-signed package uses its designated identifier and signing team. Local ad hoc pairing checks the sealed application and exact code hashes. The reader's release entitlement names the one service. The bundled agent uses ServiceManagement registration when a client opens a model. The service also supports isolated diagnostic job names with explicitly pinned peers. A disconnected or incompatible service reports a recoverable error to the caller.
