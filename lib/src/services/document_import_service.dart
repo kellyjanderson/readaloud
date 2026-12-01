@@ -1384,6 +1384,7 @@ class _NormalizedDocumentFactory {
       final block = textBlocks.isEmpty
           ? null
           : textBlocks[paragraphIndex.clamp(0, textBlocks.length - 1)];
+      final displayText = block?.plainText;
       final sentences = _splitSentences(normalizedParagraph);
       for (
         var sentenceIndex = 0;
@@ -1397,17 +1398,17 @@ class _NormalizedDocumentFactory {
         final displayBlockId =
             block?.blockId ?? '${identityNamespace}b_$paragraphIndex';
         final matchStart = nextDisplaySearchOffset[displayBlockId] ?? 0;
-        final sentenceDisplayStart = block == null
+        final sentenceDisplayStart = displayText == null
             ? 0
-            : _matchOffset(block.plainText, sentence, matchStart);
+            : _matchOffset(displayText, sentence, matchStart);
         final sentenceDisplayEnd = sentenceDisplayStart + sentence.length;
         nextDisplaySearchOffset[displayBlockId] = math.max(
           matchStart,
           sentenceDisplayEnd,
         );
-        final sentenceConfidence = block == null
+        final sentenceConfidence = displayText == null
             ? 0.45
-            : _confidenceForMatch(block.plainText, sentence);
+            : _confidenceForMatch(displayText, sentence);
         final fragments = _splitMixedDialogueSentence(sentence);
 
         for (final fragment in fragments) {
@@ -1419,10 +1420,18 @@ class _NormalizedDocumentFactory {
           final requestedEnd = sentenceDisplayStart + fragment.endOffset;
           // Heuristic paragraph recovery can disagree with source structure.
           // Keep its recovery anchor/uncertainty without emitting invalid
-          // inline offsets or failing a later sentence's lookup.
-          final displayLimit = block?.plainText.length ?? requestedEnd;
-          final displayStart = requestedStart.clamp(0, displayLimit);
-          final displayEnd = requestedEnd.clamp(displayStart, displayLimit);
+          // inline offsets or cutting a UTF-16 surrogate pair.
+          final displayLimit = displayText?.length ?? requestedEnd;
+          var displayStart = requestedStart.clamp(0, displayLimit);
+          var displayEnd = requestedEnd.clamp(displayStart, displayLimit);
+          if (displayText != null) {
+            if (_splitsDisplaySurrogatePair(displayText, displayStart)) {
+              displayStart--;
+            }
+            if (_splitsDisplaySurrogatePair(displayText, displayEnd)) {
+              displayEnd++;
+            }
+          }
           final confidence =
               displayStart == requestedStart && displayEnd == requestedEnd
               ? sentenceConfidence
@@ -2423,6 +2432,16 @@ class _SpeechFragment {
   final String text;
   final int startOffset;
   final int endOffset;
+}
+
+bool _splitsDisplaySurrogatePair(String text, int offset) {
+  if (offset == 0 || offset == text.length) return false;
+  final previous = text.codeUnitAt(offset - 1);
+  final current = text.codeUnitAt(offset);
+  return previous >= 0xd800 &&
+      previous <= 0xdbff &&
+      current >= 0xdc00 &&
+      current <= 0xdfff;
 }
 
 int _matchOffset(String blockText, String sentence, int startAt) {

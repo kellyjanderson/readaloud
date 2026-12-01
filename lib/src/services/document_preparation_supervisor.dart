@@ -166,9 +166,15 @@ class DocumentPreparationSupervisor {
         );
         if (job.result.isCompleted) return;
         if (cache != null && cache.isComplete && cache.rangeCount > 0) {
-          DocumentPreparationPublication? first;
+          Future<CanonicalPreparationPublication> readRange(int sequence) =>
+              cache.readCanonicalPublication(
+                sequence,
+                request: request,
+                isCurrent: () => !job.result.isCompleted,
+              );
+          CanonicalPreparationPublication? first;
           try {
-            first = await _readCachedRange(cache, 1, request);
+            first = await readRange(1);
           } on FormatException {
             /* rebuild before publishing */
           }
@@ -178,8 +184,7 @@ class DocumentPreparationSupervisor {
             for (var sequence = 1; sequence <= cache.rangeCount; sequence++) {
               final publication = sequence == 1
                   ? first
-                  : await _readCachedRange(cache, sequence, request);
-              await validatePath();
+                  : await readRange(sequence);
               if (job.result.isCompleted) return;
               timer.cancel();
               await Future.any<void>([
@@ -506,21 +511,6 @@ class DocumentPreparationSupervisor {
   }
 }
 
-/// Corruption revokes this generation before surfacing failure. This is one
-/// marker write, independent of book size; retry rebuilds from the source.
-Future<DocumentPreparationPublication> _readCachedRange(
-  ReaderDocumentCache cache,
-  int sequence,
-  DocumentPreparationRequest request,
-) async {
-  try {
-    return await cache.readRange(sequence, request: request);
-  } on FormatException {
-    await cache.invalidate();
-    rethrow;
-  }
-}
-
 class _PreparationJob {
   _PreparationJob(
     this.request,
@@ -606,25 +596,32 @@ void documentPreparationWorker(DocumentPreparationWorkerInput input) async {
       await _publishTextRanges(input, importer);
       return;
     }
-    final document = freezePreparedDocument(
-      await _import(input.request, importer),
-    );
+    final imported = await _import(input.request, importer);
+    final ReaderDocument document;
     if (input.incremental) {
       final publication = _publication(
         input.request,
-        document,
+        imported,
         1,
         0,
         0,
         0,
-        document.speakableText.length,
+        imported.speakableText.length,
         true,
       );
       final credits = ReceivePort();
       input.reply.send(credits.sendPort);
       input.reply.send(publication);
-      await credits.first;
-      credits.close();
+      try {
+        if (await credits.first != publication.sequence) {
+          throw StateError('Invalid preparation publication credit.');
+        }
+      } finally {
+        credits.close();
+      }
+      document = publication.fragment;
+    } else {
+      document = freezePreparedDocument(imported);
     }
     final serialized = const ReaderDocumentSerializationService()
         .serializeToJsonString(document);
@@ -785,27 +782,25 @@ Future<void> _publishTextRanges(
     )) {
       final unit = context.unit;
       final text = unit.text;
-      final document = freezePreparedDocument(
-        importer.importTextFragment(
-          text: text,
-          title:
-              request.fileName ??
-              (request.kind == DocumentPreparationKind.sharedText
-                  ? 'Shared Text'
-                  : 'Pasted Text'),
-          sessionId: request.operationId,
-          sourceStart: sourceStart,
-          onCharacterDiscovery: (registry) => input.reply.send(
-            CharacterDiscoveryPublication(
-              request: request.identityOnly,
-              sequence: sequence + 1,
-              registry: registry,
-            ),
+      final document = importer.importTextFragment(
+        text: text,
+        title:
+            request.fileName ??
+            (request.kind == DocumentPreparationKind.sharedText
+                ? 'Shared Text'
+                : 'Pasted Text'),
+        sessionId: request.operationId,
+        sourceStart: sourceStart,
+        onCharacterDiscovery: (registry) => input.reply.send(
+          CharacterDiscoveryPublication(
+            request: request.identityOnly,
+            sequence: sequence + 1,
+            registry: registry,
           ),
-          unit: unit,
-          followingUnit: context.following,
-          completeSourceFingerprint: completeSourceFingerprint,
         ),
+        unit: unit,
+        followingUnit: context.following,
+        completeSourceFingerprint: completeSourceFingerprint,
       );
       final followsProse =
           previous != null &&
@@ -840,7 +835,7 @@ Future<void> _publishTextRanges(
       wordStart += document.wordCount;
       segmentStart += document.speechDocument.segments.length;
       firstDocumentId ??= document.displayDocument.documentId;
-      last = document;
+      last = publication.fragment;
       previous = unit;
     }
     if (last == null) {
@@ -873,7 +868,7 @@ Future<void> _publishTextRanges(
   }
 }
 
-DocumentPreparationPublication _publication(
+CanonicalPreparationPublication _publication(
   DocumentPreparationRequest request,
   ReaderDocument document,
   int sequence,
@@ -894,40 +889,42 @@ DocumentPreparationPublication _publication(
     PreparationStage.analysis,
     PreparationStage.pronunciation,
   };
-  return DocumentPreparationPublication(
-    request: request.identityOnly,
-    sequence: sequence,
-    range: PreparedDocumentRange(
-      sourceStart: sourceStart,
-      sourceEnd: sourceEnd,
-      sourceLocator: sourceLocator,
-      continuesParagraph: continuesParagraph,
-      continuesWord: continuesWord,
-      wordStart: wordStart,
-      wordEnd: wordStart + document.wordCount,
-      segmentStart: segmentStart,
-      segmentEnd: segmentStart + document.speechDocument.segments.length,
+  return CanonicalPreparationPublication(
+    DocumentPreparationPublication(
+      request: request.identityOnly,
+      sequence: sequence,
+      range: PreparedDocumentRange(
+        sourceStart: sourceStart,
+        sourceEnd: sourceEnd,
+        sourceLocator: sourceLocator,
+        continuesParagraph: continuesParagraph,
+        continuesWord: continuesWord,
+        wordStart: wordStart,
+        wordEnd: wordStart + document.wordCount,
+        segmentStart: segmentStart,
+        segmentEnd: segmentStart + document.speechDocument.segments.length,
+      ),
+      fragment: document,
+      coverage: coverage,
+      isLast: isLast,
+      progress: [
+        for (final stage in coverage)
+          PreparationProgress(
+            stage: stage,
+            operationId: request.operationId,
+            ownerEpoch: request.revision,
+            state: isLast
+                ? PreparationWorkState.complete
+                : PreparationWorkState.working,
+            completed: stage == PreparationStage.acquisition
+                ? sourceEnd
+                : wordStart + document.wordCount,
+            unit: stage == PreparationStage.acquisition ? 'utf16' : 'words',
+          ),
+        // Downstream consumers publish their own tickets when work exists.
+        // Source intake cannot claim idle demand for producers it does not own.
+      ],
     ),
-    fragment: document,
-    coverage: coverage,
-    isLast: isLast,
-    progress: [
-      for (final stage in coverage)
-        PreparationProgress(
-          stage: stage,
-          operationId: request.operationId,
-          ownerEpoch: request.revision,
-          state: isLast
-              ? PreparationWorkState.complete
-              : PreparationWorkState.working,
-          completed: stage == PreparationStage.acquisition
-              ? sourceEnd
-              : wordStart + document.wordCount,
-          unit: stage == PreparationStage.acquisition ? 'utf16' : 'words',
-        ),
-      // Downstream consumers publish their own tickets when work exists.
-      // Source intake cannot claim idle demand for producers it does not own.
-    ],
   );
 }
 
