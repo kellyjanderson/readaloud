@@ -925,6 +925,7 @@ class _Assembler extends ExportedAudioAssembler {
     bool Function()? isCurrent,
     FlacExportProgress? onFlacProgress,
   }) async {
+    if (isCurrent?.call() == false) throw const ExportAssemblyCancelled();
     requests.add(request);
     return TtsExportResult(
       outputPath: request.outputPath,
