@@ -10,6 +10,7 @@
 @interface UriAudioSource : IndexedAudioSource
 
 @property (readonly, nonatomic) NSString *uri;
+@property (nonatomic) CMTime readAloudPcmDuration;
 
 - (instancetype)initWithId:(NSString *)sid uri:(NSString *)uri loadControl:(LoadControl *)loadControl headers:(NSDictionary *)headers options:(NSDictionary *)options;
 

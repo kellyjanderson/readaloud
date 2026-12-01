@@ -84,6 +84,7 @@ static NSString *readAloudAuditIdentity(id object) {
     BOOL _readAloudQueuePhysicalHeadIndex; // QA diagnostic override only.
     BOOL _readAloudFiniteLocalWavQueue; // Immutable per native player, macOS only.
     __weak IndexedPlayerItem *_readAloudPendingFinalCompletion;
+    NSUInteger _readAloudSeekRevision;
 }
 
 + (BOOL)readAloudQueueBoundaryAuditEnabled {
@@ -401,7 +402,19 @@ static NSString *readAloudAuditIdentity(id object) {
 // and plain source/item identity, never a filename suffix or a ready duration.
 // These checks run on the existing method-channel owner before any mutation.
 - (BOOL)isFiniteLocalWavDefinition:(NSDictionary *)definition {
-    if ([definition[@"type"] isEqual:@"progressive"]) return YES;
+    if ([definition[@"type"] isEqual:@"progressive"]) {
+        id metadata = definition[@"readAloudPcmPacket"];
+        if (!metadata) return YES;
+        if (![metadata isKindOfClass:[NSDictionary class]]) return NO;
+        NSNumber *sampleRate = metadata[@"sampleRate"];
+        NSNumber *frameCount = metadata[@"frameCount"];
+        return [sampleRate isKindOfClass:[NSNumber class]] &&
+            [frameCount isKindOfClass:[NSNumber class]] &&
+            sampleRate.longLongValue >= 1 && sampleRate.longLongValue <= 1000000 &&
+            frameCount.longLongValue >= 1 && frameCount.longLongValue <= INT32_MAX &&
+            sampleRate.doubleValue == (double)sampleRate.longLongValue &&
+            frameCount.doubleValue == (double)frameCount.longLongValue;
+    }
     if (![definition[@"type"] isEqual:@"concatenating"]) return NO;
     for (NSDictionary *child in definition[@"children"]) {
         if (![self isFiniteLocalWavDefinition:child]) return NO;
@@ -756,7 +769,12 @@ static NSString *readAloudAuditIdentity(id object) {
 - (AudioSource *)decodeAudioSource:(NSDictionary *)data {
     NSString *type = data[@"type"];
     if ([@"progressive" isEqualToString:type]) {
-        return [[UriAudioSource alloc] initWithId:data[@"id"] uri:data[@"uri"] loadControl:_loadControl headers:data[@"headers"] options:data[@"options"]];
+        UriAudioSource *source = [[UriAudioSource alloc] initWithId:data[@"id"] uri:data[@"uri"] loadControl:_loadControl headers:data[@"headers"] options:data[@"options"]];
+        NSDictionary *packet = data[@"readAloudPcmPacket"];
+        if (_readAloudFiniteLocalWavQueue && packet) {
+            source.readAloudPcmDuration = CMTimeMake([packet[@"frameCount"] longLongValue], [packet[@"sampleRate"] intValue]);
+        }
+        return source;
     } else if ([@"dash" isEqualToString:type]) {
         return [[UriAudioSource alloc] initWithId:data[@"id"] uri:data[@"uri"] loadControl:_loadControl headers:data[@"headers"] options:data[@"options"]];
     } else if ([@"hls" isEqualToString:type]) {
@@ -975,6 +993,7 @@ static NSString *readAloudAuditIdentity(id object) {
         }
     }
     _readAloudPendingFinalCompletion = nil;
+    _readAloudSeekRevision++;
     if (_queueBoundaryAuditEnabled && [self queueBoundaryAuditCanRecord]) {
         _queueBoundaryAuditRevision++;
         [self queueBoundaryAudit:@"load.entry" item:nil details:nil];
@@ -1699,6 +1718,7 @@ static NSString *readAloudAuditIdentity(id object) {
 
 - (void)seek:(CMTime)position index:(NSNumber *)newIndex completionHandler:(void (^)(BOOL))completionHandler {
     _readAloudPendingFinalCompletion = nil;
+    NSUInteger revision = ++_readAloudSeekRevision;
     if (_processingState == psIdle || _processingState == psLoading) {
         if (completionHandler) {
             completionHandler(NO);
@@ -1731,11 +1751,22 @@ static NSString *readAloudAuditIdentity(id object) {
             [self updatePosition];
             [self enqueueFrom:index];
             IndexedAudioSource *source = _indexedAudioSources[_index];
-            if (abs((int)(1000 * CMTimeGetSeconds(CMTimeSubtract(source.position, position)))) > 100) {
+            BOOL exactPacket = _readAloudFiniteLocalWavQueue &&
+                [source isKindOfClass:[UriAudioSource class]] &&
+                CMTIME_IS_NUMERIC(((UriAudioSource *)source).readAloudPcmDuration);
+            CMTime observed = source.position;
+            BOOL requiresSeek = exactPacket
+                ? (!CMTIME_IS_NUMERIC(observed) || CMTimeCompare(observed, position) != 0)
+                : abs((int)(1000 * CMTimeGetSeconds(CMTimeSubtract(observed, position)))) > 100;
+            if (requiresSeek) {
                 [self enterBuffering:@"seek to index"];
                 [self updatePosition];
                 [self broadcastPlaybackEvent];
                 [source seek:position completionHandler:^(BOOL finished) {
+                    if (exactPacket && revision != self->_readAloudSeekRevision) {
+                        if (completionHandler) completionHandler(NO);
+                        return;
+                    }
                     if (@available(macOS 10.12, iOS 10.0, *)) {
                         if (self->_playing) {
                             // Handled by timeControlStatus
@@ -1835,6 +1866,7 @@ static NSString *readAloudAuditIdentity(id object) {
 }
 
 - (void)dispose:(BOOL)calledFromDealloc {
+    _readAloudSeekRevision++;
     _readAloudPendingFinalCompletion = nil;
     if (_queueBoundaryAuditEnabled && [self queueBoundaryAuditCanRecord]) {
         [self queueBoundaryAudit:@"dispose.entry" item:nil details:@{@"calledFromDealloc": @(calledFromDealloc)}];

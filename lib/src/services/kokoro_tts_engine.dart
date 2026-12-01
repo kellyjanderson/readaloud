@@ -39,6 +39,7 @@ import 'speech_runtime.dart';
 import 'tts_debug_trace_session.dart';
 import 'tts_engine.dart';
 import 'speech_audio_packet.dart';
+import 'audio_placement.dart';
 import 'synthesis_boundary_policy.dart';
 
 class KokoroTtsEngine
@@ -1121,9 +1122,7 @@ class KokoroTtsEngine
             await _player.setVolume(_volume);
             if (!current()) return;
             nativeInstallAttempted = true;
-            await _player.setAudioSources(
-              opening.map((c) => AudioSource.file(c.filePath)).toList(),
-            );
+            await _player.setAudioSources(_queueAudioSources(opening));
           },
           clearStale: () async {
             final pins = _playbackPins.snapshot(generation: generation);
@@ -2132,9 +2131,7 @@ class KokoroTtsEngine
             await _player.setVolume(_volume);
             if (!current()) return;
             await _player.setAudioSources(
-              initialBufferedChunks
-                  .map((chunk) => AudioSource.file(chunk.filePath))
-                  .toList(growable: false),
+              _queueAudioSources(initialBufferedChunks),
             );
           },
           clearStale: () async {
@@ -4159,10 +4156,15 @@ class KokoroTtsEngine
     _waitingForUnderrunRecovery = false;
     _currentChunkIndex = nextChunkIndex;
 
-    await _player.setVolume(_volume);
     final recoveryToken = _activePlaybackToken;
+    bool current() =>
+        recoveryToken != null &&
+        recoveryToken == _activePlaybackToken &&
+        recoveryToken == _requestToken;
+    await _player.setVolume(_volume);
+    if (!current()) return;
     await _player.seek(Duration.zero, index: nextRelativeIndex);
-    if (recoveryToken != _activePlaybackToken) return;
+    if (!current()) return;
     _prunePlayedHistory();
     _emitProgressForChunkWord(nextChunkIndex, 0, elapsedInChunk: Duration.zero);
     _emitActivity(
@@ -4172,7 +4174,17 @@ class KokoroTtsEngine
         totalChunkCount: _expectedChunkCount,
       ),
     );
-    await _player.play();
+    // Play may settle only at natural EOF. Keep the producer free to admit
+    // the following packet while this recovered interval is rendering.
+    unawaited(
+      _player.play().catchError((Object error, StackTrace stack) async {
+        if (current()) {
+          await _terminatePreparationFailure(
+            'Audio playback recovery failed: $error',
+          );
+        }
+      }),
+    );
   }
 
   Future<void> _awaitStartupWarmup({required _PlaybackChunk firstChunk}) async {
@@ -4292,6 +4304,40 @@ class KokoroTtsEngine
     }
   }
 
+  List<AudioSource> _queueAudioSources(List<_PlaybackChunk> chunks) => [
+    for (var index = 0; index < chunks.length; index++)
+      _queueAudioSource(chunks[index], index == 0 ? null : chunks[index - 1]),
+  ];
+
+  AudioSource _queueAudioSource(
+    _PlaybackChunk chunk,
+    _PlaybackChunk? previous,
+  ) {
+    final placement = chunk.packetPlacement;
+    if (placement == null) return AudioSource.file(chunk.filePath);
+    final span = placement.output;
+    if (identical(previous?.packetScene, chunk.packetScene)) {
+      if (previous?.packetPlacement?.output.isImmediatelyBefore(span) != true) {
+        throw StateError(
+          'Non-contiguous playback placement for ${chunk.chunkId}.',
+        );
+      }
+    } else if (span.start != 0) {
+      throw StateError(
+        'Missing initial playback placement for ${chunk.chunkId}.',
+      );
+    }
+    if (!_player.readAloudFiniteLocalWavQueue) {
+      return AudioSource.file(chunk.filePath);
+    }
+    final source = placement.asset!.frames;
+    return ReadAloudPcmPacketAudioSource(
+      chunk.filePath,
+      sampleRate: source.sampleRate,
+      frameCount: source.frameCount,
+    );
+  }
+
   Future<void> _appendReadyChunkToActiveQueue(
     _PlaybackChunk playbackChunk, {
     required String? generationId,
@@ -4344,17 +4390,18 @@ class KokoroTtsEngine
       }
 
       final previousActiveChunkCount = _activeChunks.length;
+      final source = _queueAudioSource(
+        playbackChunk,
+        insertIndex == 0 ? null : _activeChunks[insertIndex - 1],
+      );
       _activeChunks = List<_PlaybackChunk>.from(_activeChunks)
         ..insert(insertIndex, playbackChunk);
       _producedAudioCredit.published([playbackChunk.chunkId]);
       final relativeInsertIndex = insertIndex - _currentQueueBaseIndex;
       if (relativeInsertIndex >= previousActiveChunkCount) {
-        await _player.addAudioSource(AudioSource.file(playbackChunk.filePath));
+        await _player.addAudioSource(source);
       } else {
-        await _player.insertAudioSource(
-          relativeInsertIndex,
-          AudioSource.file(playbackChunk.filePath),
-        );
+        await _player.insertAudioSource(relativeInsertIndex, source);
       }
       _nextReadyWord = playbackChunk.endWordIndex;
       _signalBuffer();
@@ -4861,6 +4908,7 @@ class _PlaybackChunk {
     required this.castId,
     required this.dialogueSpanId,
     this.packetScene,
+    this.packetPlacement,
     this.packetFrameStart = 0,
     this.packetIndex = -1,
     this.sourceSceneIdOverride,
@@ -4887,6 +4935,7 @@ class _PlaybackChunk {
   final String? castId;
   final String? dialogueSpanId;
   final _PacketScene? packetScene;
+  final AudioPlacement? packetPlacement;
   final int packetFrameStart;
   final int packetIndex;
   final String? sourceSceneIdOverride;
@@ -4898,36 +4947,56 @@ class _PlaybackChunk {
     _PacketScene scene,
     String path,
     int trimmedFrames,
-  ) => _PlaybackChunk(
-    chunkId: '$chunkId:packet:${packet.packetIndex.toString().padLeft(4, '0')}',
-    generationId: generationId,
-    boundaryClass: boundaryClass,
-    documentId: documentId,
-    sceneTurns: sceneTurns,
-    segmentIds: segmentIds,
-    segmentRanges: segmentRanges,
-    startWordIndex: startWordIndex,
-    endWordIndex: endWordIndex,
-    startOffset: startOffset,
-    wordBoundaries: wordBoundaries,
-    duration: Duration(
-      microseconds:
-          (packet.frameCount - trimmedFrames) *
-          Duration.microsecondsPerSecond ~/
-          packet.sampleRate,
-    ),
-    filePath: path,
-    leadingSilence: Duration.zero,
-    trailingSilence: Duration.zero,
-    voiceId: voiceId,
-    rate: rate,
-    routeId: routeId,
-    castId: castId,
-    dialogueSpanId: dialogueSpanId,
-    packetScene: scene,
-    packetFrameStart: packet.frameStart + trimmedFrames,
-    packetIndex: packet.packetIndex,
-  );
+  ) {
+    final id =
+        '$chunkId:packet:${packet.packetIndex.toString().padLeft(4, '0')}';
+    final frames = packet.frameCount - trimmedFrames;
+    final start = packet.frameStart + trimmedFrames - scene.onsetTrimFrames!;
+    final placement = AudioPlacement.asset(
+      output: AudioFrameInterval(
+        start: start,
+        end: start + frames,
+        sampleRate: packet.sampleRate,
+      ),
+      asset: AudioAssetSlice(
+        assetId: id,
+        frames: AudioFrameInterval(
+          start: 0,
+          end: frames,
+          sampleRate: packet.sampleRate,
+        ),
+      ),
+    );
+    return _PlaybackChunk(
+      chunkId: id,
+      generationId: generationId,
+      boundaryClass: boundaryClass,
+      documentId: documentId,
+      sceneTurns: sceneTurns,
+      segmentIds: segmentIds,
+      segmentRanges: segmentRanges,
+      startWordIndex: startWordIndex,
+      endWordIndex: endWordIndex,
+      startOffset: startOffset,
+      wordBoundaries: wordBoundaries,
+      duration: Duration(
+        microseconds:
+            frames * Duration.microsecondsPerSecond ~/ packet.sampleRate,
+      ),
+      filePath: path,
+      leadingSilence: Duration.zero,
+      trailingSilence: Duration.zero,
+      voiceId: voiceId,
+      rate: rate,
+      routeId: routeId,
+      castId: castId,
+      dialogueSpanId: dialogueSpanId,
+      packetScene: scene,
+      packetPlacement: placement,
+      packetFrameStart: packet.frameStart + trimmedFrames,
+      packetIndex: packet.packetIndex,
+    );
+  }
 
   _ChunkSegmentRange? segmentRangeForWordIndex(int absoluteWordIndex) {
     for (final range in segmentRanges) {
