@@ -7,6 +7,8 @@ import 'package:flutter/services.dart';
 import 'package:path_provider/path_provider.dart';
 
 import '../services/fish_drama_catalog_store.dart';
+import '../services/fish_download_choice.dart';
+import '../models/speech_engine_catalog.dart';
 
 /// Read-only Settings snapshot. Uses the same validated catalog/store as model
 /// acquisition, without refreshing the network or starting a download.
@@ -95,6 +97,23 @@ class _ModelDiskCapacityState extends State<ModelDiskCapacity> {
     _space = _observe(widget.querySpace());
   }
 
+  String? _folderStatus;
+  Future<void> _chooseFolder(String role) async {
+    try {
+      final path = await const MethodChannel(
+        'read_aloud/mlx_tts_lifecycle',
+      ).invokeMethod<String>('chooseFishFolder', role);
+      if (mounted && path != null) {
+        setState(
+          () => _folderStatus =
+              'After relaunch, use $path as the ${role == 'store' ? 'model store parent' : 'import source'}.',
+        );
+      }
+    } on PlatformException catch (error) {
+      if (mounted) setState(() => _folderStatus = error.message);
+    }
+  }
+
   @override
   Widget build(BuildContext context) => Column(
     mainAxisSize: MainAxisSize.min,
@@ -144,6 +163,49 @@ class _ModelDiskCapacityState extends State<ModelDiskCapacity> {
           );
         },
       ),
+      if (isDramaEngine(widget.engineId)) ...[
+        if (defaultTargetPlatform == TargetPlatform.macOS) ...[
+          Wrap(
+            children: [
+              TextButton(
+                onPressed: () => _chooseFolder('store'),
+                child: const Text('Choose shared model folder…'),
+              ),
+              TextButton(
+                onPressed: () => _chooseFolder('snapshot'),
+                child: const Text('Import installed snapshot…'),
+              ),
+            ],
+          ),
+          if (_folderStatus != null) Text(_folderStatus!),
+        ],
+        ValueListenableBuilder<FishDownloadChoice?>(
+          valueListenable: FishDownloadChoice.pending,
+          builder: (context, choice, _) {
+            if (choice == null) return const SizedBox.shrink();
+            return Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                SelectableText(
+                  '${choice.repo} · ${_diskBytes(choice.remainingBytes)} remaining',
+                ),
+                Wrap(
+                  children: [
+                    TextButton(
+                      onPressed: () => choice.resolve(true),
+                      child: const Text('Download missing files'),
+                    ),
+                    TextButton(
+                      onPressed: () => choice.resolve(false),
+                      child: const Text('Cancel download'),
+                    ),
+                  ],
+                ),
+              ],
+            );
+          },
+        ),
+      ],
       const Text(
         'Catalog totals describe all required model files, not remaining download bytes. Available space can change; temporary files may require additional space. Disk capacity does not establish memory suitability.',
       ),

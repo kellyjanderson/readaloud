@@ -4,9 +4,80 @@ import Darwin
 
 @main
 class AppDelegate: FlutterAppDelegate {
+  // Each signed client retains its own user-selected security-scoped bookmark.
+  // Selections take effect on the next launch so a live worker keeps its grant.
+  private var fishFolders: [String: URL] = [:]
+  private lazy var fishBookmarks: [String: Data] = {
+    var bookmarks: [String: Data] = [:]
+    for role in ["store", "snapshot"] {
+      bookmarks[role] = UserDefaults.standard.data(forKey: "fishFolder." + role)
+    }
+    return bookmarks
+  }()
+
+  private func fishModelLocations() throws -> [String: String] {
+    var locations: [String: String] = [:]
+    for (role, bookmark) in fishBookmarks {
+      if fishFolders[role] == nil {
+        var stale = false
+        let url: URL
+        do {
+          url = try URL(resolvingBookmarkData: bookmark, options: [.withSecurityScope, .withoutUI],
+                        relativeTo: nil, bookmarkDataIsStale: &stale)
+          guard url.startAccessingSecurityScopedResource() else { throw CocoaError(.fileReadNoPermission) }
+        } catch {
+          // A disconnected import source must not hide already imported weights.
+          if role == "snapshot" { continue }
+          throw error
+        }
+        fishFolders[role] = url
+        if stale, let data = try? url.bookmarkData(options: .withSecurityScope,
+          includingResourceValuesForKeys: nil, relativeTo: nil),
+          UserDefaults.standard.data(forKey: "fishFolder." + role) == bookmark {
+          UserDefaults.standard.set(data, forKey: "fishFolder." + role)
+        }
+      }
+      if let url = fishFolders[role] {
+        if role == "store" { locations["storeGrant"] = url.path }
+        locations[role] = role == "store"
+          ? url.appendingPathComponent("Read Aloud Fish Models/hub").path : url.path
+      }
+    }
+    return locations
+  }
+
+  private func chooseFishFolder(_ role: String, result: @escaping FlutterResult) {
+    _ = fishBookmarks // Freeze this launch's grants before editing the next launch.
+    let panel = NSOpenPanel()
+    panel.canChooseFiles = false
+    panel.canChooseDirectories = true
+    panel.canCreateDirectories = role == "store"
+    panel.message = role == "store"
+      ? "Choose the parent folder for Read Aloud Fish Models. Choose the same folder in each reader."
+      : "Choose an installed Fish snapshot to import. Only files matching the selected checkpoint are copied."
+    guard let window = NSApp.keyWindow else { result(nil); return }
+    panel.beginSheetModal(for: window) { response in
+      guard response == .OK, let url = panel.url else { result(nil); return }
+      let scoped = url.startAccessingSecurityScopedResource()
+      defer { if scoped { url.stopAccessingSecurityScopedResource() } }
+      do {
+        let options: URL.BookmarkCreationOptions = role == "snapshot"
+          ? [.withSecurityScope, .securityScopeAllowOnlyReadAccess] : .withSecurityScope
+        let data = try url.bookmarkData(options: options,
+                                        includingResourceValuesForKeys: nil, relativeTo: nil)
+        UserDefaults.standard.set(data, forKey: "fishFolder." + role)
+        result(url.path)
+      } catch {
+        result(FlutterError(code: "fish_folder_failed", message: error.localizedDescription, details: nil))
+      }
+    }
+  }
+
   private let documentAccessChannelName = "read_aloud/document_access"
   private let mlxLifecycleChannelName = "read_aloud/mlx_tts_lifecycle"
   private var activeSecurityScopedURLs: [String: URL] = [:]
+  private var fishServiceBridge: FishServiceBridge?
+  private let fishStoreBridge = FishStoreBridge()
   private var documentAccessChannel: FlutterMethodChannel?
   private var mlxLifecycleChannel: FlutterMethodChannel?
   private var bookNlpLifecycleChannel: FlutterMethodChannel?
@@ -43,6 +114,7 @@ class AppDelegate: FlutterAppDelegate {
   }
 
   override func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
+    fishServiceBridge?.close()
     nativeEditMenu?.stop()
     guard mlxLifecycleChannel != nil || audioExportStage != nil else { return .terminateNow }
     guard !terminationCleanupStarted else { return .terminateLater }
@@ -61,6 +133,8 @@ class AppDelegate: FlutterAppDelegate {
       }
     }
     let cleanup = DispatchGroup()
+    cleanup.enter()
+    fishStoreBridge.cancelAll { cleanup.leave() }
     if let owner = audioExportStage {
       // Keep Flutter alive until its assembly worker exits and its finally
       // releases this exact native stage. An admitted publisher may finish;
@@ -108,6 +182,7 @@ class AppDelegate: FlutterAppDelegate {
       return
     }
 
+    fishServiceBridge = FishServiceBridge(messenger: resolvedFlutterViewController.engine.binaryMessenger)
     let channel = FlutterMethodChannel(
       name: documentAccessChannelName,
       binaryMessenger: resolvedFlutterViewController.engine.binaryMessenger
@@ -145,8 +220,33 @@ class AppDelegate: FlutterAppDelegate {
         }
         return
       }
+      if call.method == "chooseFishFolder", let role = call.arguments as? String,
+         ["store", "snapshot"].contains(role) {
+        self.chooseFishFolder(role, result: result)
+        return
+      }
+      if let channel = self.mlxLifecycleChannel,
+         self.fishStoreBridge.handle(call, result: result, channel: channel,
+                                     locations: { try self.fishModelLocations() }) { return }
+      if call.method == "fishModelLocations" {
+        do { result(try self.fishModelLocations()) }
+        catch {
+          result(FlutterError(code: "fish_folder_unavailable",
+            message: "Choose the Fish folder again in Settings and relaunch. " + error.localizedDescription, details: nil))
+        }
+        return
+      }
       if call.method == "modelDiskSpace" {
-        // Fixed application-owned persistent-store volume; no caller path or
+        var volumeURL: URL?
+        do {
+          _ = try self.fishModelLocations()
+          volumeURL = self.fishFolders["store"]
+        } catch {
+          result(FlutterError(code: "fish_folder_unavailable", message: error.localizedDescription, details: nil))
+          return
+        }
+        let modelVolume = volumeURL
+        // Authorized persistent-store volume; no caller path or
         // model directory traversal. Only the platform filesystem query runs
         // on the utility queue, and channel completion returns on main.
         DispatchQueue.global(qos: .utility).async {
@@ -157,7 +257,7 @@ class AppDelegate: FlutterAppDelegate {
               throw CocoaError(.fileNoSuchFile)
             }
             let attributes = try FileManager.default.attributesOfFileSystem(
-              forPath: support.path
+              forPath: (modelVolume ?? support).path
             )
             guard let available = attributes[.systemFreeSize] as? NSNumber else {
               throw CocoaError(.fileReadUnknown)

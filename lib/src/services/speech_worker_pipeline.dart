@@ -74,6 +74,7 @@ class SpeechWorkerChunkRequest {
     this.pronunciationArtifacts = const <Map<String, Object?>>[],
     this.missingFallbackWordCount = 0,
     this.enableAudioPackets = false,
+    this.forExport = false,
   });
 
   final String sessionId;
@@ -97,6 +98,7 @@ class SpeechWorkerChunkRequest {
   final List<Map<String, Object?>> pronunciationArtifacts;
   final int missingFallbackWordCount;
   final bool enableAudioPackets;
+  final bool forExport;
 
   SpeechWorkerChunkRequest snapshot() => SpeechWorkerChunkRequest.fromMap(
     jsonDecode(jsonEncode(toMap())) as Map<String, dynamic>,
@@ -125,12 +127,14 @@ class SpeechWorkerChunkRequest {
       'pronunciationArtifacts': pronunciationArtifacts,
       'missingFallbackWordCount': missingFallbackWordCount,
       'enableAudioPackets': enableAudioPackets,
+      'forExport': forExport,
     };
   }
 
   factory SpeechWorkerChunkRequest.fromMap(Map<String, dynamic> map) {
     return SpeechWorkerChunkRequest(
       enableAudioPackets: map['enableAudioPackets'] as bool? ?? false,
+      forExport: map['forExport'] as bool? ?? false,
       sessionId: map['sessionId'] as String,
       generationId: map['generationId'] as String,
       chunkId: map['chunkId'] as String,
@@ -261,8 +265,9 @@ abstract interface class SpeechWorkerChunkProcessor {
   Future<void> dispose();
 }
 
-/// Optional short awaited validation/handoff. This must never wait for player
-/// credit: stdout and its OS pipe provide producer backpressure, not a playlist.
+/// Ordered audio handoff. Shared native Fish waits for packet acceptance
+/// before renewing transport credit. Legacy producers keep their existing
+/// ordered handoff and stdout backpressure.
 abstract interface class StreamingSpeechWorkerChunkProcessor {
   Future<void> processWithAudioPackets(
     SpeechWorkerChunkRequest request,

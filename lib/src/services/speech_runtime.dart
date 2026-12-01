@@ -727,6 +727,8 @@ class SpeechRuntime {
     required this.engineId,
     required SpeechWorkerChunkProcessor processor,
     String? runtimeId,
+    this.forExport = false,
+    this.onPacketReady,
     BoundaryCorrectionExecutor? boundaryCorrectionExecutor,
   }) : runtimeId = runtimeId ?? _nextRuntimeId(),
        capabilities = SpeechRuntimeCapabilities.detectForCurrentPlatform(
@@ -747,6 +749,8 @@ class SpeechRuntime {
   final SpeechRuntimeCapabilities capabilities;
   late final SpeechWorkerPipeline _pipeline;
   final BoundaryCorrectionExecutor _boundaryCorrectionExecutor;
+  final bool forExport;
+  final Future<void> Function(SpeechRuntimeEvent event)? onPacketReady;
   final Set<Future<void>> _boundaryTasks = {};
   final StreamController<SpeechRuntimeEvent> _eventsController =
       StreamController<SpeechRuntimeEvent>.broadcast();
@@ -1016,6 +1020,7 @@ class SpeechRuntime {
     await _pipeline.prepareChunk(
       SpeechWorkerChunkRequest(
         enableAudioPackets: _enableAudioPackets,
+        forExport: forExport,
         sessionId: sessionId,
         generationId: generationId,
         chunkId: chunk.chunkId,
@@ -1062,6 +1067,7 @@ class SpeechRuntime {
       await _pipeline.preparePlan(generationId, [
         SpeechWorkerChunkRequest(
           enableAudioPackets: _enableAudioPackets,
+          forExport: forExport,
           sessionId: sessionId,
           generationId: generationId,
           chunkId: chunk.chunkId,
@@ -1225,6 +1231,7 @@ class SpeechRuntime {
             castId: workItem?.chunk.castId,
             dialogueSpanId: workItem?.chunk.dialogueSpanId,
             stage: event.stage,
+            message: event.message,
             elapsedMillis: event.elapsedMillis,
           ),
         );
@@ -1268,32 +1275,34 @@ class SpeechRuntime {
         item.generationId != packet.generationId) {
       return;
     }
-    _emit(
-      _runtimeEvent(
-        type: SpeechRuntimeEventType.chunkPacketReady,
-        sessionId: packet.sessionId,
-        generationId: packet.generationId,
-        chunkId: packet.chunkId,
-        voiceId: item.chunk.voiceId,
-        routeId: item.chunk.routeId,
-        castId: item.chunk.castId,
-        dialogueSpanId: item.chunk.dialogueSpanId,
-        audioPacket: packet,
-        boundaryClass: item.chunk.boundaryClass,
-        isInitialChunk:
-            item.chunk.isInitialChunk &&
-            _predecessorRawArtifactIdentity == null,
-        isResumedChunk:
-            item.chunk.isResumedChunk &&
-            _predecessorRawArtifactIdentity == null,
-        renderProvenance: {
-          'previousTrailingSilenceMs':
-              (_lastTrailingSilenceByGenerationId[packet.generationId] ??
-                      _predecessorTrailingSilence)
-                  ?.inMilliseconds,
-        },
-      ),
+    final event = _runtimeEvent(
+      type: SpeechRuntimeEventType.chunkPacketReady,
+      sessionId: packet.sessionId,
+      generationId: packet.generationId,
+      chunkId: packet.chunkId,
+      voiceId: item.chunk.voiceId,
+      routeId: item.chunk.routeId,
+      castId: item.chunk.castId,
+      dialogueSpanId: item.chunk.dialogueSpanId,
+      audioPacket: packet,
+      boundaryClass: item.chunk.boundaryClass,
+      isInitialChunk:
+          item.chunk.isInitialChunk && _predecessorRawArtifactIdentity == null,
+      isResumedChunk:
+          item.chunk.isResumedChunk && _predecessorRawArtifactIdentity == null,
+      renderProvenance: {
+        'previousTrailingSilenceMs':
+            (_lastTrailingSilenceByGenerationId[packet.generationId] ??
+                    _predecessorTrailingSilence)
+                ?.inMilliseconds,
+      },
     );
+    final consumer = onPacketReady;
+    if (consumer == null) {
+      _emit(event);
+    } else {
+      await consumer(event);
+    }
   }
 
   Future<void> _onWorkerCompleted(SpeechWorkerEvent event) async {

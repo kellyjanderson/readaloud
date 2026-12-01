@@ -6,8 +6,14 @@ import 'package:path_provider/path_provider.dart';
 
 import '../models/speech_engine_catalog.dart';
 import 'fish_drama_catalog_store.dart';
+import 'fish_service_client.dart';
 import 'runtime_memory_policy.dart';
 import 'runtime_memory_registry.dart';
+
+String fishInferenceRuntimeFor(String engineId) =>
+    engineId == sharedNativeFishEngineId
+    ? sharedNativeFishRuntime
+    : fishDramaCatalogRuntime;
 
 /// Trusted application qualification receipts, never refreshed model metadata.
 /// Reviewed bounded M5 observations plus a conservative 25% admission margin.
@@ -46,11 +52,11 @@ const qualifiedModelMemoryRecords = <QualifiedModelMemoryRecord>[
         "mlx-community/fish-audio-drama-3-4bit@2b0c8028998533972e77359cce56b8bf1c5d6d4a",
     envelope: QualifiedMemoryEnvelope(
       runtimeIdentity:
-          "mlx-audio-0.6.3-mlx-0.32.4-complete-v3|mlx-community/fish-audio-drama-3-4bit@2b0c8028998533972e77359cce56b8bf1c5d6d4a",
+          "$sharedNativeFishRuntime|mlx-community/fish-audio-drama-3-4bit@2b0c8028998533972e77359cce56b8bf1c5d6d4a",
       deviceIdentity: "Apple M5 Max/137438953472",
       additionalPeakBytes: 33000000000,
       evidence:
-          "https://github.com/kellyjanderson/readaloud/blob/53cfec0a68b907461dc5ed4fc66e1b77cbbe9d06/project/test-artifacts/s7-m5-r2-20261111/memory-qualification.json",
+          "https://github.com/kellyjanderson/readaloud/blob/7e3dd9e679a21ced89d6ce247f962c2cef945302/project/test-artifacts/shared-fish-20261130/runtime.json",
     ),
   ),
 ];
@@ -68,7 +74,7 @@ QualifiedMemoryEnvelope? qualifiedMemoryEnvelopeFor({
     final envelope = record.envelope;
     if ((engineId == null || record.engineId == engineId) &&
         runtimeIdentity ==
-            '$fishDramaCatalogRuntime|${record.checkpointIdentity}' &&
+            '${fishInferenceRuntimeFor(record.engineId)}|${record.checkpointIdentity}' &&
         envelope.runtimeIdentity == runtimeIdentity &&
         envelope.deviceIdentity == deviceIdentity &&
         envelope.additionalPeakBytes > 0 &&
@@ -129,7 +135,9 @@ final class QualifiedModelMemoryRecord {
         if (!RegExp(
               r'^mlx-community/[a-zA-Z0-9_-]+@[a-f0-9]{40}$',
             ).hasMatch(checkpoint) ||
-            runtime != '$fishDramaCatalogRuntime|$checkpoint' ||
+            (runtime != '$fishDramaCatalogRuntime|$checkpoint' &&
+                runtime !=
+                    '${fishInferenceRuntimeFor(entry['engineId'] as String)}|$checkpoint') ||
             uri?.scheme != 'https' ||
             uri?.host != 'github.com' ||
             !uri!.path.startsWith('/kellyjanderson/readaloud/') ||
@@ -199,7 +207,7 @@ class QualifiedEngineSelectionService {
           continue;
         }
         final identity =
-            '$fishDramaCatalogRuntime|${descriptor.pinnedIdentity}';
+            '${fishInferenceRuntimeFor(id)}|${descriptor.pinnedIdentity}';
         identities[identity] = id;
         final envelope = qualifiedMemoryEnvelopeFor(
           runtimeIdentity: identity,

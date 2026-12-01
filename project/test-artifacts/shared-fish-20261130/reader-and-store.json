@@ -1,0 +1,238 @@
+{
+  "platform": "Apple M5 Max, 128 GiB, macOS arm64",
+  "scope": "Guarded signed QA apps. Native playback and saved replay used normal reader, document, player and export entry points with an instrumented launcher. The two post-startup 94-word runs used the same app, model store and signed helper. Its Internet client entitlement was removed. Its signed Info.plist identified its own isolated container. The case launcher bootstrapped the packaged service with --bundled; the saved case had no job. Output was routed per application to BlackHole, with a CoreAudio tap per reader. Human listening was not performed.",
+  "cases": {
+    "freshReceipt": {
+      "appStartupFromDartEntryMs": 19545.762,
+      "postStartup": {
+        "device": "BlackHole16ch_UID",
+        "sampleRate": 48000,
+        "capturedFrames": 1640448,
+        "queuedSegments": 82,
+        "firstSecondCorrelation": 0.9993609595592655,
+        "firstSecondStartFrame": 9405,
+        "finalSecondCorrelation": 0.9992325500944573,
+        "finalSecondStartFrame": 1566939,
+        "tapDroppedBuffers": 0,
+        "processTapSHA256": "b8aaddca2ac7db2d011a353b2d1bf188b07d7aabd900ac9f3e628a2c644bd39e",
+        "captureFirstSignalUnixMicros": 1796095636498712,
+        "dartEntryUnixMicros": 1796095614731051,
+        "sourceWords": [
+          94,
+          94
+        ],
+        "documentRequestToFirstTapSignalMs": 2221.722,
+        "exportFrames": 1475084,
+        "playbackFrames": 1475084,
+        "exportEqualsPlaybackPCM": true,
+        "exportFirstSecondAgainstPlayback": 0.9999999999999998,
+        "exportFinalSecondAgainstPlayback": 1.0
+      },
+      "callbackHeartbeatDelayMaxMs": 13,
+      "cacheStages": [
+        {
+          "elapsedMs": 227,
+          "stage": "modelCache",
+          "message": "Checking speech model resources…"
+        },
+        {
+          "elapsedMs": 231,
+          "stage": "modelVerification",
+          "message": "Verifying .gitattributes…"
+        },
+        {
+          "elapsedMs": 9476,
+          "stage": "modelLoad",
+          "message": "Preparing the shared Fish model…"
+        },
+        {
+          "elapsedMs": 9626,
+          "stage": "modelCache",
+          "message": "Checking the shared Fish model cache…"
+        },
+        {
+          "elapsedMs": 9710,
+          "stage": "modelVerification",
+          "message": "Verifying codec.safetensors…"
+        },
+        {
+          "elapsedMs": 18297,
+          "stage": "modelLoading",
+          "message": "Preparing the shared Fish model…"
+        },
+        {
+          "elapsedMs": 19595,
+          "stage": "voiceDownload",
+          "message": "Preparing selected voice 1 of 1…"
+        }
+      ],
+      "forbiddenModelCalls": null,
+      "servicePIDs": [
+        57966
+      ],
+      "workerPIDs": [
+        58071
+      ],
+      "normalQuit": "PID 57840: exited after normal Quit",
+      "activationGuard": {
+        "events": [],
+        "initial": 0
+      },
+      "survivors": [],
+      "defaultOutput": [
+        [
+          "MacBook Pro Speakers"
+        ],
+        [
+          "MacBook Pro Speakers"
+        ]
+      ],
+      "exportedBookSHA256": "ea186eb098feaa11e15c6aadc09ff29ae157c412e02dac36252ec308ba9aac6e"
+    },
+    "relaunch": {
+      "appStartupFromDartEntryMs": 1725.183,
+      "postStartup": {
+        "device": "BlackHole16ch_UID",
+        "sampleRate": 48000,
+        "capturedFrames": 1645056,
+        "queuedSegments": 82,
+        "firstSecondCorrelation": 0.9993609595592655,
+        "firstSecondStartFrame": 13807,
+        "finalSecondCorrelation": 0.9992325500944573,
+        "finalSecondStartFrame": 1571341,
+        "tapDroppedBuffers": 0,
+        "processTapSHA256": "fa258f4c70604dc4338c1948e2841733e1d901ca601466a7573f95d25a83f068",
+        "captureFirstSignalUnixMicros": 1796095696396175,
+        "dartEntryUnixMicros": 1796095692189807,
+        "sourceWords": [
+          94,
+          94
+        ],
+        "documentRequestToFirstTapSignalMs": 2480.91,
+        "exportFrames": 1475084,
+        "playbackFrames": 1475084,
+        "exportEqualsPlaybackPCM": true,
+        "exportFirstSecondAgainstPlayback": 0.9999999999999998,
+        "exportFinalSecondAgainstPlayback": 1.0
+      },
+      "callbackHeartbeatDelayMaxMs": 5,
+      "cacheStages": [
+        {
+          "elapsedMs": 227,
+          "stage": "modelCache",
+          "message": "Checking speech model resources…"
+        },
+        {
+          "elapsedMs": 232,
+          "stage": "modelVerification",
+          "message": "Using verified local checkpoint"
+        },
+        {
+          "elapsedMs": 235,
+          "stage": "modelLoad",
+          "message": "Preparing the shared Fish model…"
+        },
+        {
+          "elapsedMs": 398,
+          "stage": "modelCache",
+          "message": "Checking the shared Fish model cache…"
+        },
+        {
+          "elapsedMs": 481,
+          "stage": "modelLoading",
+          "message": "Preparing the shared Fish model…"
+        },
+        {
+          "elapsedMs": 1785,
+          "stage": "voiceDownload",
+          "message": "Preparing selected voice 1 of 1…"
+        }
+      ],
+      "forbiddenModelCalls": null,
+      "servicePIDs": [
+        58593
+      ],
+      "workerPIDs": [
+        58596
+      ],
+      "normalQuit": "PID 58585: exited after normal Quit",
+      "activationGuard": {
+        "events": [],
+        "initial": 0
+      },
+      "survivors": [],
+      "defaultOutput": [
+        [
+          "MacBook Pro Speakers"
+        ],
+        [
+          "MacBook Pro Speakers"
+        ]
+      ],
+      "exportedBookSHA256": "eef8f4e92c82f0139ee6ed1b0280263c62b48e31e20204c3e12fd480652abacf"
+    },
+    "savedAudio": {
+      "appStartupFromDartEntryMs": 73.39,
+      "postStartup": {
+        "device": "BlackHole16ch_UID",
+        "sampleRate": 48000,
+        "capturedFrames": 3940864,
+        "queuedSegments": 4,
+        "firstSecondCorrelation": 0.976172247924182,
+        "firstSecondStartFrame": 9726,
+        "finalSecondCorrelation": 0.9899128158408094,
+        "finalSecondStartFrame": 3751911,
+        "tapDroppedBuffers": 0,
+        "processTapSHA256": "948642d19a0582e11ac81e470aee08ab955cc46f63f63064bc16b0ad0759c289",
+        "captureFirstSignalUnixMicros": 1796095147575134,
+        "dartEntryUnixMicros": 1796095146992427,
+        "sourceWords": [
+          197,
+          197
+        ],
+        "documentRequestToFirstTapSignalMs": 509.173
+      },
+      "callbackHeartbeatDelayMaxMs": 9,
+      "cacheStages": [],
+      "forbiddenModelCalls": 0,
+      "servicePIDs": [],
+      "workerPIDs": [],
+      "normalQuit": "PID 51945: exited after normal Quit",
+      "activationGuard": {
+        "events": [],
+        "initial": 0
+      },
+      "survivors": [],
+      "defaultOutput": [
+        [
+          "MacBook Pro Speakers"
+        ],
+        [
+          "MacBook Pro Speakers"
+        ]
+      ]
+    }
+  },
+  "fixture": {
+    "wire": "Loopback HTTP transport under sandbox-exec. Two independent processes share a filesystem pin lock.",
+    "initialFiles": 3,
+    "initialBytes": 786446,
+    "acquisitionsPerFile": 1,
+    "warmRequests": 0,
+    "warmBytes": 0,
+    "upgradeRequests": 0,
+    "selectiveRepair": {
+      "requests": 1,
+      "bytes": 524288
+    },
+    "cancelledPartialBytes": 65536,
+    "resumedTransferBytes": 196608,
+    "insufficientSpaceRequests": 0,
+    "source": "tools/fish_store_native/store_test.py"
+  },
+  "nativeInspection": {
+    "modelFiles": 16,
+    "verifiedBytes": 23781119297,
+    "revision": "2b0c8028998533972e77359cce56b8bf1c5d6d4a"
+  }
+}

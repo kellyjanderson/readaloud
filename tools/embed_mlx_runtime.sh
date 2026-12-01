@@ -4,7 +4,7 @@ set -eu
 project_root=$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)
 runtime_root="${READALOUD_MLX_RUNTIME_ROOT:-$HOME/Library/Containers/com.kellyjanderson.readAloud/Data/Library/Application Support/read_aloud/mlx-tts/runtime}"
 if [ ! -x "$runtime_root/venv/bin/python" ]; then
-  echo 'warning: MLX runtime is not installed; this build supports Kokoro only. Run tools/install_mlx_tts_runtime.sh to package MLX engines.' >&2
+  echo 'warning: Python MLX runtime is absent. Run tools/install_mlx_tts_runtime.sh to include the Python-backed engines.' >&2
   exit 0
 fi
 python_root=$(dirname "$(dirname "$(realpath "$runtime_root/venv/bin/python")")")

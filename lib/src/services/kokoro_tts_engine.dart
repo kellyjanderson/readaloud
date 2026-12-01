@@ -29,6 +29,7 @@ import 'kokoro_pronunciation_translation_service.dart';
 import 'kokoro_speech_worker_processor.dart';
 import 'speech_worker_pipeline.dart';
 import 'mlx_speech_worker_processor.dart';
+import 'fish_service_client.dart';
 import 'mlx_voice_library.dart';
 import 'kokoro_voice_catalog.dart';
 import 'kokoro_voice_manager.dart';
@@ -177,6 +178,7 @@ class KokoroTtsEngine
       _usesMlx ? 'en-us' : KokoroVoiceCatalog.languageTagForVoice(voiceId);
 
   bool get _usesMlx => isMlxEngine(_engineId);
+  bool get _usesSharedNativeFish => _engineId == sharedNativeFishEngineId;
   static const String _fallbackNormalizationVersion =
       'read-aloud-normalization-v1';
   static const int _targetChunkWordCount = 18;
@@ -695,6 +697,7 @@ class KokoroTtsEngine
       _speechRuntime = SpeechRuntime(
         engineId: _engineId,
         processor: _playbackLease!,
+        onPacketReady: _usesSharedNativeFish ? _acknowledgeRuntimePacket : null,
       );
       _runtimeEventSubscription = _speechRuntime!.events.listen(
         _handleRuntimeEvent,
@@ -1486,14 +1489,9 @@ class KokoroTtsEngine
       supplied ?? _preparedBindings,
     );
     _exportLease = _admission!.lease(export: true);
-    final runtime = SpeechRuntime(
-      engineId: _engineId,
-      processor: _exportLease!,
-    );
     final sessionId =
         request.sessionId ?? 'export_${DateTime.now().microsecondsSinceEpoch}';
     final generationId = '${sessionId}_generation';
-    _exportRuntime = runtime;
     _exportSession = sessionId;
     final outputs = <ExportedAudioChunk>[];
     var completion = Completer<List<ExportedAudioChunk>>();
@@ -1506,66 +1504,93 @@ class KokoroTtsEngine
     var chunks = <_QueuedChunk>[];
     var initial = true;
     var publicationTail = Future<void>.value();
+    Future<void> consumeExportPacket(SpeechRuntimeEvent event) async {
+      if (event.sessionId != sessionId) return;
+      final packet = event.audioPacket;
+      final chunk = pendingChunksById[event.chunkId];
+      if (packet == null ||
+          chunk == null ||
+          request.onPlayablePacket == null ||
+          !current()) {
+        return;
+      }
+      final done = packetCompletions.putIfAbsent(chunk.chunkId, () {
+        final value = Completer<TtsRenderedSceneCompletion>();
+        unawaited(value.future.then<void>((_) {}, onError: (Object _) {}));
+        return value;
+      });
+      exportPins.add(_artifactPins.pin(packet.audioPath));
+      final windowCompletion = completion;
+      publicationTail = publicationTail
+          .then((_) async {
+            requireCurrent();
+            final coverage = packetCoverage.putIfAbsent(
+              chunk.chunkId,
+              () => _PacketScene(
+                sceneId: chunk.chunkId,
+                sessionId: packet.sessionId,
+                generationId: packet.generationId,
+                sampleRate: packet.sampleRate,
+              ),
+            );
+            coverage.admit(packet);
+            await request.onPlayablePacket!(
+              TtsPlayableAudioPacket(
+                packet: packet,
+                sceneId: chunk.chunkId,
+                text: chunk.text,
+                startWordIndex: chunk.startWordIndex,
+                endWordIndex: chunk.endWordIndex,
+                startOffset: chunk.startOffset,
+                sceneTurns: chunk.sceneTurns,
+                sceneCompletion: done.future,
+                boundaryClass: chunk.boundaryClass,
+                isInitialScene:
+                    (event.isInitialChunk ?? false) ||
+                    (event.isResumedChunk ?? false),
+                previousTrailingSilence: _packetPreviousTrailing(
+                  event,
+                  previousTrailing,
+                ),
+              ),
+            );
+          })
+          .catchError((Object error, StackTrace stack) {
+            publicationFailed = true;
+            if (!done.isCompleted) done.completeError(error, stack);
+            if (!windowCompletion.isCompleted) {
+              windowCompletion.completeError(error, stack);
+            }
+          });
+      await publicationTail;
+      if (_usesSharedNativeFish && publicationFailed) {
+        throw StateError('Shared Fish export packet publication failed.');
+      }
+    }
+
+    final runtime = SpeechRuntime(
+      engineId: _engineId,
+      processor: _exportLease!,
+      forExport: true,
+      onPacketReady: _usesSharedNativeFish ? consumeExportPacket : null,
+    );
+    _exportRuntime = runtime;
     final subscription = runtime.events.listen((event) {
       if (event.sessionId != null && event.sessionId != sessionId) return;
       if (event.type == SpeechRuntimeEventType.chunkPacketReady) {
-        final packet = event.audioPacket;
-        final chunk = pendingChunksById[event.chunkId];
-        if (packet == null ||
-            chunk == null ||
-            request.onPlayablePacket == null ||
-            !current()) {
-          return;
-        }
-        final done = packetCompletions.putIfAbsent(chunk.chunkId, () {
-          final value = Completer<TtsRenderedSceneCompletion>();
-          unawaited(value.future.then<void>((_) {}, onError: (Object _) {}));
-          return value;
-        });
-        exportPins.add(_artifactPins.pin(packet.audioPath));
-        final windowCompletion = completion;
-        publicationTail = publicationTail
-            .then((_) async {
-              requireCurrent();
-              final coverage = packetCoverage.putIfAbsent(
-                chunk.chunkId,
-                () => _PacketScene(
-                  sceneId: chunk.chunkId,
-                  sessionId: packet.sessionId,
-                  generationId: packet.generationId,
-                  sampleRate: packet.sampleRate,
-                ),
-              );
-              coverage.admit(packet);
-              await request.onPlayablePacket!(
-                TtsPlayableAudioPacket(
-                  packet: packet,
-                  sceneId: chunk.chunkId,
-                  text: chunk.text,
-                  startWordIndex: chunk.startWordIndex,
-                  endWordIndex: chunk.endWordIndex,
-                  startOffset: chunk.startOffset,
-                  sceneTurns: chunk.sceneTurns,
-                  sceneCompletion: done.future,
-                  boundaryClass: chunk.boundaryClass,
-                  isInitialScene:
-                      (event.isInitialChunk ?? false) ||
-                      (event.isResumedChunk ?? false),
-                  previousTrailingSilence: _packetPreviousTrailing(
-                    event,
-                    previousTrailing,
-                  ),
-                ),
-              );
-            })
-            .catchError((Object error, StackTrace stack) {
-              publicationFailed = true;
-              if (!done.isCompleted) done.completeError(error, stack);
-              if (!windowCompletion.isCompleted) {
-                windowCompletion.completeError(error, stack);
-              }
-            });
+        unawaited(consumeExportPacket(event));
+      } else if (event.type == SpeechRuntimeEventType.chunkStageChanged &&
+          _usesSharedNativeFish &&
+          current() &&
+          _activePlaybackToken == null &&
+          event.message != null) {
+        _onStatus?.call(event.message);
       } else if (event.type == SpeechRuntimeEventType.chunkReady) {
+        if (_usesSharedNativeFish &&
+            current() &&
+            _activePlaybackToken == null) {
+          _onStatus?.call(null);
+        }
         if (!current()) {
           if (!completion.isCompleted) {
             completion.completeError(
@@ -2769,6 +2794,11 @@ class KokoroTtsEngine
         }
         _emitBufferingActivity();
       case SpeechRuntimeEventType.chunkStageChanged:
+        if (_usesSharedNativeFish &&
+            event.message != null &&
+            _activePlaybackToken == null) {
+          _onStatus?.call(event.message);
+        }
         _recordMetric(
           'chunkStageChanged',
           chunkId: event.chunkId,
@@ -2800,23 +2830,7 @@ class KokoroTtsEngine
           _requestToken,
         );
       case SpeechRuntimeEventType.chunkPacketReady:
-        final packetReady = _sceneReadyTail.then(
-          (_) => _handleRuntimePacket(event),
-        );
-        _sceneReadyTail = packetReady.then<void>(
-          (_) {},
-          onError: (Object _, StackTrace _) {},
-        );
-        _ownPlaybackPreparation(
-          packetReady.catchError((Object error) async {
-            if (event.generationId == _activeGenerationId) {
-              await _terminatePreparationFailure(
-                'Streamed audio failed: $error',
-              );
-            }
-          }),
-          _requestToken,
-        );
+        unawaited(_queueRuntimePacket(event));
       case SpeechRuntimeEventType.chunkFailed:
         _handleRuntimeChunkFailure(event);
       case SpeechRuntimeEventType.sessionCancelled:
@@ -3171,10 +3185,50 @@ class KokoroTtsEngine
     return ms is int ? Duration(milliseconds: ms) : fallback;
   }
 
-  Future<void> _handleRuntimePacket(SpeechRuntimeEvent event) async {
+  Future<void> _enqueueRuntimePacket(SpeechRuntimeEvent event) {
+    final token = _requestToken;
+    return _sceneReadyTail.then((_) => _handleRuntimePacket(event, token));
+  }
+
+  Future<void> _acknowledgeRuntimePacket(SpeechRuntimeEvent event) async {
+    final token = _requestToken;
+    final packetReady = _enqueueRuntimePacket(event);
+    _sceneReadyTail = packetReady.then<void>(
+      (_) {},
+      onError: (Object _, StackTrace _) {},
+    );
+    _ownPlaybackPreparation(_sceneReadyTail, token);
+    await packetReady;
+    // Withhold the next pull while the playback queue has sufficient lead.
+    // Startup needs a queue before the player can drain it.
+    while (token == _requestToken &&
+        event.generationId == _activeGenerationId &&
+        _activePlaybackToken != null &&
+        !_mayAdmitNativePlayback()) {
+      await _bufferChanged.future;
+    }
+  }
+
+  Future<void> _queueRuntimePacket(SpeechRuntimeEvent event) {
+    final packetReady = _enqueueRuntimePacket(event);
+    _sceneReadyTail = packetReady.then<void>(
+      (_) {},
+      onError: (Object _, StackTrace _) {},
+    );
+    final handled = packetReady.catchError((Object error) async {
+      if (event.generationId == _activeGenerationId) {
+        await _terminatePreparationFailure('Streamed audio failed: $error');
+      }
+    });
+    _ownPlaybackPreparation(handled, _requestToken);
+    return handled;
+  }
+
+  Future<void> _handleRuntimePacket(SpeechRuntimeEvent event, int token) async {
     final generation = event.generationId;
     final packet = event.audioPacket;
-    if (generation == null ||
+    if (token != _requestToken ||
+        generation == null ||
         generation != _activeGenerationId ||
         packet == null) {
       return;
@@ -3217,9 +3271,13 @@ class KokoroTtsEngine
         event,
         _previousPacketTrailingSilence,
       ),
-      current: () => generation == _activeGenerationId,
+      current: () =>
+          token == _requestToken && generation == _activeGenerationId,
     );
-    if (generation != _activeGenerationId) return;
+    if (token != _requestToken || generation != _activeGenerationId) return;
+    if (_usesSharedNativeFish && _activePlaybackToken == null) {
+      _onStatus?.call(null);
+    }
     for (final playback in ready) {
       if (_startupFirstChunk == null && chunk.chunkId == _firstPendingChunkId) {
         _firstPendingChunkId = null;

@@ -1,0 +1,173 @@
+import Foundation
+import Security
+
+private struct ServiceLocation {
+    let name: String
+    let requirement: String
+    let catalog: URL
+    let store: URL
+    let workers: [FishBackend: FishWorkerCommand]
+
+    init(arguments: [String]) throws {
+        if arguments == ["--bundled"] {
+            guard let executable = Self.executableURL() else {
+                throw FishServiceFailure("installation_invalid", "Could not locate the bundled Fish service.")
+            }
+            let contents = executable.deletingLastPathComponent().deletingLastPathComponent()
+            guard let app = Bundle(url: contents.deletingLastPathComponent()),
+                  let name = app.object(forInfoDictionaryKey: "ReadAloudFishServiceMachName") as? String,
+                  let client = Self.clientIdentifier(app),
+                  app.bundleIdentifier == client,
+                  let requirement = Self.clientRequirement(app: app, identifier: client) else {
+                throw FishServiceFailure("installation_invalid", "The signed Fish registration configuration is incomplete.")
+            }
+            self.name = name
+            self.requirement = requirement
+            catalog = contents.appendingPathComponent("Resources/fish-service", isDirectory: true)
+            if let override = app.object(forInfoDictionaryKey: "ReadAloudFishServiceStore") as? String,
+               override.hasPrefix("/") {
+                store = Self.directory(override)
+            } else {
+                store = FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent(
+                    "Library/Containers/\(client)/Data/Library/Application Support/\(client)/read_aloud/mlx-tts/fish-store/hub",
+                    isDirectory: true)
+            }
+            let worker = contents.appendingPathComponent("Helpers/FishNativeWorker", isDirectory: false)
+            if let team = FishServiceSigning.currentTeam() {
+                guard let workerRequirement = FishServiceSigning.requirement(
+                    identifier: "com.kellyjanderson.readAloud.FishNativeWorker", team: team),
+                    FishServiceSigning.satisfies(workerRequirement, at: worker) else {
+                    throw FishServiceFailure("installation_invalid", "The packaged native Fish worker signature is invalid.")
+                }
+            }
+            workers = [.native: try Self.command(worker.path)]
+        } else {
+            guard arguments.count.isMultiple(of: 2) else { throw Self.invalidArguments }
+            var options: [String: String] = [:]
+            let keys = ["--mach-service", "--client-requirement", "--catalog", "--store",
+                        "--native-worker", "--python-executable", "--python-script", "--mlx-worker-directory"]
+            for index in stride(from: 0, to: arguments.count, by: 2) {
+                let key = arguments[index]
+                guard keys.contains(key), options[key] == nil else { throw Self.invalidArguments }
+                options[key] = arguments[index + 1]
+            }
+            // Explicit worker paths and test peers belong only to diagnostic jobs.
+            // The ordinary reader can look up only its sealed production name.
+            guard let name = options["--mach-service"],
+                  name.hasPrefix("com.kellyjanderson.readAloud.fish.qa"),
+                  FishServiceSigning.validIdentifier(name),
+                  let requirement = options["--client-requirement"],
+                  let catalog = options["--catalog"], let store = options["--store"],
+                  catalog.hasPrefix("/"), store.hasPrefix("/") else { throw Self.invalidArguments }
+            self.name = name
+            self.requirement = requirement
+            self.catalog = Self.directory(catalog)
+            self.store = Self.directory(store)
+            var workers: [FishBackend: FishWorkerCommand] = [:]
+            if let native = options["--native-worker"] {
+                workers[.native] = try Self.command(native)
+            }
+            if let python = options["--python-executable"], let script = options["--python-script"],
+               let directory = options["--mlx-worker-directory"], script.hasPrefix("/"), directory.hasPrefix("/") {
+                guard FileManager.default.isReadableFile(atPath: script) else { throw Self.invalidArguments }
+                workers[.python] = try Self.command(python, arguments: ["-I", script, directory])
+            }
+            guard !workers.isEmpty else { throw Self.invalidArguments }
+            self.workers = workers
+        }
+        var parsed: SecRequirement?
+        guard FishServiceSigning.validIdentifier(name), !requirement.isEmpty,
+              SecRequirementCreateWithString(requirement as CFString, [], &parsed) == errSecSuccess else {
+            throw Self.invalidArguments
+        }
+    }
+
+    private static func executableURL() -> URL? {
+        var capacity = UInt32(MAXPATHLEN)
+        var path = [CChar](repeating: 0, count: Int(capacity))
+        if _NSGetExecutablePath(&path, &capacity) != 0 {
+            guard capacity <= 32 * UInt32(MAXPATHLEN) else { return nil }
+            path = [CChar](repeating: 0, count: Int(capacity))
+            guard _NSGetExecutablePath(&path, &capacity) == 0 else { return nil }
+        }
+        return URL(fileURLWithPath: String(cString: path)).resolvingSymlinksInPath()
+    }
+
+    private static func clientRequirement(app: Bundle, identifier: String) -> String? {
+        if let team = FishServiceSigning.currentTeam() {
+            return FishServiceSigning.requirement(identifier: identifier, team: team)
+        }
+        return FishServiceSigning.adHocRequirement(at: app.bundleURL, verifyNestedCode: true)
+    }
+
+    private static func clientIdentifier(_ app: Bundle) -> String? {
+        let identifier = app.object(forInfoDictionaryKey: "ReadAloudFishServiceClientIdentifier") as? String
+            ?? "com.kellyjanderson.readAloud"
+        return FishServiceSigning.validIdentifier(identifier) ? identifier : nil
+    }
+
+    private static func directory(_ path: String) -> URL {
+        URL(fileURLWithPath: path, isDirectory: true).standardizedFileURL
+    }
+
+    private static func command(_ path: String, arguments: [String] = []) throws -> FishWorkerCommand {
+        guard path.hasPrefix("/"), FileManager.default.isExecutableFile(atPath: path) else {
+            throw FishServiceFailure("installation_invalid", "An installed Fish worker is missing or invalid.")
+        }
+        return FishWorkerCommand(executable: URL(fileURLWithPath: path), arguments: arguments)
+    }
+
+    private static let invalidArguments = FishServiceFailure("installation_invalid",
+        "Fish needs a registered Mach service, verified peer requirement, canonical model store and packaged worker.")
+}
+
+@main enum FishServiceMain {
+    static func main() {
+        do {
+            let arguments = Array(CommandLine.arguments.dropFirst())
+            let location = try ServiceLocation(arguments: arguments)
+            let support = FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent(
+                "Library/Application Support/Read Aloud Fish Service", isDirectory: true)
+            let receipts = support.appendingPathComponent(location.name, isDirectory: true)
+            let scratch = FileManager.default.temporaryDirectory.appendingPathComponent("FishService-\(UUID())", isDirectory: true)
+            try FileManager.default.createDirectory(at: receipts, withIntermediateDirectories: true,
+                                                     attributes: [.posixPermissions: 0o700])
+            try FileManager.default.createDirectory(at: scratch, withIntermediateDirectories: false,
+                                                     attributes: [.posixPermissions: 0o700])
+            defer { try? FileManager.default.removeItem(at: scratch) }
+            let catalog = try Data(contentsOf: location.catalog.appendingPathComponent("fish_drama_models.json"))
+            let checksums = try Data(contentsOf: location.catalog.appendingPathComponent("fish_drama_model_checksums.json"))
+            let manifest = try FishStoreManifest(modelID: FishModel.id, models: catalog, checksums: checksums)
+            guard manifest.revision == FishModel.revision else {
+                throw FishServiceFailure("installation_invalid", "Fish service and packaged checkpoint catalog revisions differ.")
+            }
+            let owner = FishService(configuration: FishServiceConfiguration(
+                workers: location.workers, scratch: scratch,
+                // N01 observed <27 GB for the loaded process set. Keep a
+                // distinct cold reserve and count reader footprints separately.
+                coldBytes: 33_000_000_000, reservePerLease: 32_000_000,
+                measure: FishMemorySample.measure(roots:), resolveModel: { _, cancellation, report in
+                    let storeCancellation = FishStoreCancellation()
+                    cancellation.install { storeCancellation.cancel() }
+                    return try FishStore.openVerified(manifest: manifest, store: location.store, receipts: receipts,
+                                                      cancellation: storeCancellation) { progress in
+                        var fields: [String: Any] = ["stage": progress.stage, "message": progress.message]
+                        if let completed = progress.completed { fields["completedUnits"] = completed }
+                        if let total = progress.total { fields["totalUnits"] = total }
+                        report(fields)
+                    }.url
+                }))
+            let listener = NSXPCListener(machServiceName: location.name)
+            listener.setConnectionCodeSigningRequirement(location.requirement)
+            listener.delegate = owner
+            listener.resume()
+            withExtendedLifetime((owner, listener)) { RunLoop.current.run() }
+        } catch let failure as FishServiceFailure {
+            NSLog("Read Aloud Fish Service: %@", failure.message)
+            exit(EX_CONFIG)
+        } catch {
+            NSLog("Read Aloud Fish Service: Could not initialize the packaged runtime: %@", error.localizedDescription)
+            exit(EX_CONFIG)
+        }
+    }
+}

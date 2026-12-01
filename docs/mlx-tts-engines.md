@@ -9,7 +9,7 @@ Read Aloud offers Fish Audio Drama 3 (bf16, 8-bit and 4-bit), Qwen3-TTS
 headroom and the 100,000,000,000-byte process-tree ceiling. Exact checkpoint,
 runtime and device qualification is required; unknown devices use a disclosed
 Kokoro fallback. Existing explicit choices remain selected. On macOS choose **Read Aloud > Settings… > Text-to-speech engine**.
-Selecting an engine starts its download and loading immediately. A saved MLX
+Selecting an engine starts preparation. Fish asks before transferring missing checkpoint bytes. A saved MLX
 selection does the same at launch. Settings shows measured progress, model-file totals and a fresh available-volume
 measurement with its timestamp. The total is not the remaining download size or
 a guarantee of future space. Cancel retains resumable data; Retry resumes
@@ -32,6 +32,14 @@ owned by [the Drama issue](https://github.com/kellyjanderson/readaloud/issues/11
 Builds, source tests and playback position do not establish listening quality or
 the startup goal and hard limits in the [product definition](../project/product-definition.md).
 
+## Shared native Fish 4-bit
+
+On Apple Silicon with macOS 15 or later, selecting Fish 4-bit loads a local Swift worker through the per-user Fish service. The reader checks the installed helpers and verifies the exact checkpoint before loading. When macOS requires approval for the background item, enable Read Aloud in **System Settings > General > Login Items & Extensions**, then retry preparation. Closing a reader releases its lease. The worker unloads eight seconds after the final lease ends. Complete saved audio books can play with the service unavailable.
+
+The normal store is the primary reader's persistent Fish hub. Each independently sandboxed reader needs access to the same configured hub. Use **Choose shared model folder** to grant that exact folder or the parent of a configured **Read Aloud Fish Models** folder and relaunch. **Import installed snapshot** grants read access to a source. Import verifies the selected revision and preserves the source. If the service reports a store mismatch, select the hub named in the error. Offline reference playback also needs the selected voice to be available locally. The synthetic reference library ships with the app.
+
+The build uses Soniqo speech-swift v0.0.30 at commit 8effd8f, a locked SwiftPM graph and Metal kernels built for that graph. An Apple Silicon Mac with the Xcode Metal toolchain can prebuild the worker with `tools/build_fish_native_worker.sh`. For an offline Xcode build, set `READALOUD_FISH_NATIVE_PRODUCTS` to the resulting `.readaloud-tools/fish-worker/worker/.build/release` directory. It contains the executable, Metal library, resource bundles and license files. Building this code requires no checkpoint transfer.
+
 ## Support and evidence
 
 This is a development support matrix, not a release certification. Settings exposes
@@ -44,13 +52,13 @@ Those locations do not assert a new test run for this documentation change.
 | --- | --- | --- | --- |
 | Fish Drama 3 bf16 | Pinned integrity, scene/delivery adapter, memory admission and lifecycle implemented | Bounded scenes and M5 Max/128 GiB memory evidence; earlier scene listening only | Unreleased; final candidate packaging/onboarding open |
 | Fish Drama 3 8-bit | Independent pinned checkpoint, separate-turn adapter and lifecycle implemented | S7/S8 M5 strict captured-audio/runtime checks; no inherited bf16 scene/voice-quality certification | Unreleased; final candidate packaging/onboarding open |
-| Fish Drama 3 4-bit | Independent pinned checkpoint, separate-turn adapter and lifecycle implemented | S7/S8 M5 strict captured-audio/runtime checks; no M3 qualification | Unreleased; final candidate packaging/onboarding open |
+| Fish Drama 3 4-bit | Verified native store, shared Swift worker and separate-turn reference voices | Two signed readers, matched process captures and an ordinary offline book export on M5 Max with 128 GiB | Feature branch, local arm64 build |
 | Qwen3-TTS Base / CustomVoice | Reference-conditioned Base and fixed-preset CustomVoice adapters implemented | Earlier bounded native smoke; current integrated candidate and perceptual variety unqualified | Unreleased; declared MLX runtime required |
 | Voxtral TTS 4B / optional in-memory 4-bit | Preset adapter and precision/cache identity implemented | Earlier bounded native smoke; local reference cloning unavailable; current candidate unqualified | Unreleased; noncommercial model license; declared MLX runtime required |
 | MOSS-TTS v1.5 | Reference-conditioned adapter implemented | Earlier bounded native smoke; current candidate and perceptual variety unqualified | Unreleased; declared MLX runtime/tokenizer required |
 | Kokoro | ONNX adapter and resource/voice routing implemented | Earlier P0–P4 bounded evidence; current candidate/human gates remain open | Local Kokoro-only builds possible; public release qualification open |
 
-Fish qualification uses `mlx-audio-0.6.3-mlx-0.32.4-complete-v3` on
+Historical Python Fish qualification uses `mlx-audio-0.6.3-mlx-0.32.4-complete-v3` on
 Apple M5 Max with 137,438,953,472 bytes (128 GiB) RAM. The exact bundled checkpoint
 revisions are:
 
@@ -94,24 +102,22 @@ inside those clocks; no warmup shift or guessed startup subtraction is allowed.
 
 ## Model downloads and cache
 
-For new speech after launch, or when selecting an MLX engine in Settings, Read Aloud checks for a compatible local
-checkpoint and then downloads it automatically if needed. Downloads use the
-standard Hugging Face Hub cache, shared with other tools and applications when
-the app can access it. If macOS sandbox permissions prevent access, Read Aloud
-uses a reusable app-support cache instead. Interrupted Hub downloads can resume
-on retry or a later selection. Download progress reports bytes when the Hub provides a
-total, followed by a separate model-loading stage.
-There is no fixed elapsed-time cutoff for downloading a model. The Hub bounds
-individual network requests; changing the selected engine cancels preparation.
+When a Fish variant is selected, the reader checks its pinned files offline. It
+imports matching files from accessible older installations and Hub caches into
+a persistent model-only store. On a miss, Settings shows the repository and
+remaining bytes. **Download missing files** authorizes that request. Cancel,
+switch engines or quit to stop preparation. Retry uses completed blobs and the
+saved HTTP range offset. Verification and loading into memory have separate stages.
 
-Fish variants are pinned to specific checkpoint revisions. Normal installed and
-downloaded models must pass the bundled file-integrity checks before loading.
-Valid cached files work offline; retries resume missing files and repair corrupt
-files in the managed Hub cache without removing other variants. When several
-accessible caches are incomplete, Retry uses the pinned snapshot with the most
-verified completed bytes and keeps that destination after an interruption.
-Older app-support Hub caches are checked before starting a new download. An invalid legacy unpacked
-folder fails with an integrity error rather than being rewritten automatically.
+The default store is `read_aloud/mlx-tts/fish-store/hub` in Application Support.
+To share files between sandboxed reader apps, choose the same parent using
+**Choose shared model folder** in each app, then relaunch each. The store is
+`Read Aloud Fish Models/hub` under that folder. Each app remembers its own
+macOS access grant. **Import installed snapshot** grants access to an existing
+snapshot for the next launch. Import copies only matching manifest files and
+leaves the source in place. The store contains no documents or voice recordings.
+Other MLX engines retain their existing Hub download behavior.
+
 File verification does not establish listening quality, memory fit or native
 playback qualification. The support matrix records separate bounded M5 evidence;
 M3 and current human acceptance remain open.
@@ -316,7 +322,7 @@ identity across scene boundaries or all character references; broader acceptance
 remains open in [S3 evidence](https://github.com/kellyjanderson/readaloud/issues/111#issuecomment-6680557601). Unchanged raw speech is reused across
 seek/replay; join corrections have their own cache identity.
 
-A supervised child process loads one model and handles one
+For the Python-backed adapters, a supervised child process loads one model and handles one
 request at a time. Cancellation retires the in-flight process so it cannot
 publish stale output; a later request reloads the same model identity into a fresh worker before synthesis. On app quit the
 native delegate asks Dart to shut the worker down, waits for its response, and

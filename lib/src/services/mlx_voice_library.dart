@@ -118,6 +118,11 @@ class MlxVoiceLibrary {
     }
     final List<int> bytes;
     if (remote != null) {
+      if (Platform.environment['HF_HUB_OFFLINE'] == '1') {
+        throw StateError(
+          "The selected reference voice is unavailable offline. Choose an installed voice or a bundled reference.",
+        );
+      }
       final uri = Uri.parse(remote);
       if (uri.scheme != 'https' || uri.host != 'platform.r2.fish.audio') {
         throw StateError('Unexpected Fish reference host.');
