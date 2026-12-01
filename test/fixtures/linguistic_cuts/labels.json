@@ -1,0 +1,52 @@
+{
+  "rain": {
+    "acceptable": [
+      "Beatrice stood beneath",
+      "\"If this gets",
+      "she said.\n\nLeon",
+      "\"Put the tin",
+      "Your arms are shaking.",
+      "He held the rack",
+      "\"The water could",
+      "The floor was dry.",
+      "A key scraped",
+      "The glass is out.",
+      "Leon, can you hold",
+      "Above them, the patch"
+    ],
+    "forbidden": [
+      "peel still hung",
+      "tin pressed against",
+      "close tomorrow too",
+      "arms are shaking.",
+      "\"\n\nA key scraped",
+      "\"\n\nBeatrice put a hand",
+      "can you hold the light?"
+    ]
+  },
+  "orchard": {
+    "acceptable": [
+      "Fallen fruit lay",
+      "\"The lower branches",
+      "Mara said. She set",
+      "She set the basket",
+      "\"We should lift",
+      "Jonah replied. A wedge",
+      "A wedge of sunlight",
+      "At last the latch",
+      "\"Leave the bruised",
+      "She turned an apple",
+      "\"The smaller jars",
+      "He held the gate",
+      "By midday the first"
+    ],
+    "forbidden": [
+      "rail, and the grass",
+      "branches will give",
+      "give us enough,",
+      "before we push again",
+      "ones in a separate",
+      "houses,\u0022 Jonah said"
+    ]
+  }
+}
