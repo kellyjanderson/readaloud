@@ -630,10 +630,10 @@ class AppDelegate: FlutterAppDelegate {
     guard !terminationCleanupStarted, audioExportStage == nil,
       let arguments = call.arguments as? [String: Any],
       let path = arguments["path"] as? String, path.hasPrefix("/"), !path.hasSuffix("/"),
-      URL(fileURLWithPath: path).pathExtension.lowercased() == "wav"
+      (try? AudioExportPairPublication.sidecar(for: URL(fileURLWithPath: path))) != nil
     else {
       result(FlutterError(code: "audio_export_unavailable",
-        message: "Choose an available WAV destination before saving audio.", details: nil))
+        message: "Choose an available WAV or FLAC destination before saving audio.", details: nil))
       return
     }
     let owner = AudioExportNativeStage(destination: URL(fileURLWithPath: path).standardizedFileURL)
@@ -1091,11 +1091,16 @@ final class AudioExportPairPublication {
   }
 
   static func sidecar(for output: URL) throws -> URL {
-    guard output.isFileURL, !output.hasDirectoryPath, output.path.hasPrefix("/"),
-      output.pathExtension.lowercased() == "wav" else {
+    guard output.isFileURL, !output.hasDirectoryPath, output.path.hasPrefix("/") else {
       throw CocoaError(.fileWriteInvalidFileName)
     }
-    return output.deletingPathExtension().appendingPathExtension("json")
+    let metadataExtension: String
+    switch output.pathExtension.lowercased() {
+    case "wav": metadataExtension = "json"
+    case "flac": metadataExtension = "flac-json"
+    default: throw CocoaError(.fileWriteInvalidFileName)
+    }
+    return output.deletingPathExtension().appendingPathExtension(metadataExtension)
   }
 
   static func validatePair(output: URL, sidecar: URL) throws {
@@ -1130,7 +1135,7 @@ final class AudioExportPairPublication {
     }
     // Finish primary coordination before constructing/registering the related
     // presenter. Registering inside the original future-file claim was denied
-    // for new SavePanel paths even after a complete WAV existed on disk.
+    // for new SavePanel paths even after a complete audio file existed on disk.
     do {
       try cancellation?.requireCurrent()
       let presenter = SidecarPresenter(output: URL(fileURLWithPath: output.path),
@@ -1145,7 +1150,7 @@ final class AudioExportPairPublication {
     } catch {
       // Foundation normally reports preparation errors before entering the
       // accessor. If it reports one after the pair committed, retain backups;
-      // never undo only the WAV after related-file access has been relinquished.
+      // never undo only the audio after related-file access has been relinquished.
       if transaction.metadataCommitted {
         throw Failure(publication: error, rollback: CocoaError(.fileWriteUnknown))
       }
@@ -1175,8 +1180,11 @@ final class AudioExportPairPublication {
         throw CocoaError(.fileWriteInvalidFileName)
       }
       self.output = output; self.sidecar = sidecar; self.move = move
-      audio = stage.appendingPathComponent("audio.wav"); json = stage.appendingPathComponent("metadata.json")
-      oldAudio = stage.appendingPathComponent("previous.wav"); oldJson = stage.appendingPathComponent("previous.json")
+      let audioExtension = output.pathExtension.lowercased()
+      audio = stage.appendingPathComponent("audio.\(audioExtension)")
+      json = stage.appendingPathComponent("metadata.json")
+      oldAudio = stage.appendingPathComponent("previous.\(audioExtension)")
+      oldJson = stage.appendingPathComponent("previous.json")
       for url in [audio, json] {
         let values = try url.resourceValues(forKeys: [.isRegularFileKey, .isSymbolicLinkKey])
         guard values.isRegularFile == true, values.isSymbolicLink != true else {

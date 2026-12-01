@@ -2,6 +2,7 @@ import 'dart:async';
 import 'package:read_aloud/src/services/work_character_store.dart';
 import 'dart:ui' show SemanticsAction, Tristate;
 
+import 'package:file_picker/file_picker.dart';
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
@@ -17,6 +18,7 @@ import 'package:shared_preferences/shared_preferences.dart';
 
 import 'package:read_aloud/src/app.dart';
 import 'package:read_aloud/src/services/reader_preferences_service.dart';
+import 'package:read_aloud/src/services/rendered_scene_repository.dart';
 import 'package:read_aloud/src/theme/read_aloud_theme.dart';
 import 'package:read_aloud/src/services/tts_engine.dart';
 
@@ -879,6 +881,7 @@ void main() {
 
         expect(item('Save Audio Book...')['enabled'], isFalse);
         expect(item('Save Audio...')['enabled'], isFalse);
+        expect(item('Save Audio as FLAC...')['enabled'], isFalse);
         await expectMenuUpdate(
           () => controller.updateMenuState(completeDocument: true),
         );
@@ -888,11 +891,13 @@ void main() {
           () => controller.updateMenuState(audioExport: true),
         );
         expect(item('Save Audio...')['enabled'], isTrue);
+        expect(item('Save Audio as FLAC...')['enabled'], isTrue);
         await expectMenuUpdate(
           () => controller.updateMenuState(exporting: true),
         );
         expect(item('Save Audio Book...')['enabled'], isFalse);
         expect(item('Saving Audio...')['enabled'], isFalse);
+        expect(item('Save Audio as FLAC...')['enabled'], isFalse);
         await expectMenuUpdate(
           () => controller.updateMenuState(exporting: false),
         );
@@ -902,6 +907,7 @@ void main() {
           () => controller.updateMenuState(completeDocument: false),
         );
         expect(item('Save Audio Book...')['enabled'], isFalse);
+        expect(item('Save Audio as FLAC...')['enabled'], isFalse);
         await expectMenuUpdate(
           () => controller.updateMenuState(liveInput: true),
         );
@@ -915,6 +921,77 @@ void main() {
         debugDefaultTargetPlatformOverride = null;
       }
     },
+  );
+
+  testWidgets(
+    'native Save Audio invokes a picker for the explicitly chosen format',
+    (tester) async {
+      FilePickerMacOS.registerWith();
+      const pickerChannel = MethodChannel(
+        'miguelruivo.flutter.plugins.filepicker',
+      );
+      String? pickerAnswer;
+      final pickerCalls = <Map<Object?, Object?>>[];
+      binding.defaultBinaryMessenger.setMockMethodCallHandler(pickerChannel, (
+        call,
+      ) async {
+        expect(call.method, 'saveFile');
+        pickerCalls.add(call.arguments as Map<Object?, Object?>);
+        return pickerAnswer;
+      });
+      addTearDown(
+        () => binding.defaultBinaryMessenger.setMockMethodCallHandler(
+          pickerChannel,
+          null,
+        ),
+      );
+      final menuUpdates = <MethodCall>[];
+      binding.defaultBinaryMessenger.setMockMethodCallHandler(menuChannel, (
+        call,
+      ) async {
+        if (call.method == 'Menu.setMenus') menuUpdates.add(call);
+        return null;
+      });
+      final controller = _DesktopMenuController()
+        ..updateMenuState(audioExport: true, completeDocument: true);
+      addTearDown(controller.dispose);
+      await tester.pumpWidget(
+        MaterialApp(home: ReadAloudScreen(controller: controller)),
+      );
+      await tester.pumpAndSettle();
+
+      Future<void> select(String title, String? answer) async {
+        pickerAnswer = answer;
+        final item = _serializedMenuItems(
+          menuUpdates.last.arguments,
+        ).singleWhere((item) => item['label'] == title);
+        await binding.defaultBinaryMessenger.handlePlatformMessage(
+          menuChannel.name,
+          menuChannel.codec.encodeMethodCall(
+            MethodCall('Menu.selectedCallback', item['id']),
+          ),
+          (_) {},
+        );
+        await tester.pumpAndSettle();
+      }
+
+      await select('Save Audio as FLAC...', null);
+      expect(controller.exportRequests, isEmpty);
+      await select('Save Audio as FLAC...', '/chosen/Book.FLAC');
+      await select('Save Audio...', '/chosen/Book');
+      expect(pickerCalls.map((call) => call['allowedExtensions']), [
+        ['flac'],
+        ['flac'],
+        ['wav'],
+      ]);
+      expect(pickerCalls.first['fileName'], endsWith('.flac'));
+      expect(pickerCalls.last['fileName'], endsWith('.wav'));
+      expect(controller.exportRequests, [
+        ('/chosen/Book.FLAC', AudioExportFormat.flac),
+        ('/chosen/Book.wav', AudioExportFormat.wav),
+      ]);
+    },
+    variant: const TargetPlatformVariant({TargetPlatform.macOS}),
   );
 
   testWidgets(
@@ -1025,6 +1102,7 @@ class _DesktopMenuController extends ReaderController {
   bool _completeDocument = false;
   bool _audioExport = false;
   bool _liveInput = false;
+  final exportRequests = <(String, AudioExportFormat)>[];
 
   @override
   bool get isExporting => _exporting;
@@ -1033,7 +1111,20 @@ class _DesktopMenuController extends ReaderController {
   @override
   bool get canExportAudio => _audioExport;
   @override
+  bool get canExportFlac => _audioExport;
+  @override
   bool get isLiveReadEnabled => _liveInput;
+
+  @override
+  Future<TtsExportResult?> exportAudioToPath(
+    String outputPath, {
+    AudioExportFormat format = AudioExportFormat.wav,
+    Future<void>? cancelled,
+    void Function(StoredRenderedScene)? onCommittedScene,
+  }) async {
+    exportRequests.add((outputPath, format));
+    return null;
+  }
 
   void updateMenuState({
     bool? exporting,

@@ -920,7 +920,11 @@ class _Processor
 class _Assembler extends ExportedAudioAssembler {
   final requests = <ExportedAudioAssemblyRequest>[];
   @override
-  Future<TtsExportResult> assemble(ExportedAudioAssemblyRequest request) async {
+  Future<TtsExportResult> assemble(
+    ExportedAudioAssemblyRequest request, {
+    bool Function()? isCurrent,
+    FlacExportProgress? onFlacProgress,
+  }) async {
     requests.add(request);
     return TtsExportResult(
       outputPath: request.outputPath,

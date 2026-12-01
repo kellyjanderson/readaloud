@@ -162,7 +162,7 @@ verified package members through WAV staging and publication. A stale document
 or realization suppresses commit admission, and the stage drains before the
 reader frees those input files. [Issue #194](https://github.com/kellyjanderson/readaloud/issues/194)
 
-The WAV assembler accepts explicit half-open `AudioPlacement` spans. Source
+The audio assembler accepts explicit half-open `AudioPlacement` spans. Source
 offsets carry a caller's resolved overlap decisions. An optional semantic
 pause occurrence may span asset and explicit-silence fragments on one output
 interval. Assembly checks contiguous output, source bounds, matching rates
@@ -437,3 +437,24 @@ would deadlock a missing-scene refill. Ordinary synthesized playback retains its
 existing priority rule. Dedicated source tests exercise callback provenance, pins and drain. Real
 save-panel access, copied offline replay, launch timing and emitted continuity
 remain separately qualified in [#137](https://github.com/kellyjanderson/readaloud/issues/137).
+
+## Standalone FLAC
+
+The macOS File menu offers a separate **Save Audio as FLAC…** action on arm64.
+The selected format travels through the controller into ordinary synthesis
+export or the model-free saved-book path. Both use the same one-request
+assembly worker. The worker first writes the finalized placements to a private
+canonical WAV, then calls the C03 encoder and exact PCM verifier off the UI
+isolate. It refuses input PCM outside 24 kHz mono PCM16, output shorter than
+192 frames, and noncanonical WAV chunks whose container metadata cannot be
+represented in the sidecar. The existing sidecar schema carries the same
+frame positions, scene metadata and provenance as the corresponding WAV export.
+
+Encoding and verification report completed frames for each stage. The
+worker retains its staged/current-owner barrier and cooperative cancellation
+checkpoints up to publication admission. macOS derives the sidecar from the
+authorized save URL and uses its declared related-item scope on the existing
+coordination queue. The WAV sidecar is `<name>.json` and the FLAC sidecar is
+`<name>.flac-json`. One audio format's export cannot replace the other's
+sidecar. No standalone WAV intermediate is published for FLAC. The existing
+stage rollback and cleanup rules apply to both formats.

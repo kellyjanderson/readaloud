@@ -34,7 +34,11 @@ class _AssemblyBarrier extends ExportedAudioAssembler {
   void Function()? onCancellation;
   Completer<void>? _release;
   @override
-  Future<TtsExportResult> assemble(ExportedAudioAssemblyRequest request) async {
+  Future<TtsExportResult> assemble(
+    ExportedAudioAssemblyRequest request, {
+    bool Function()? isCurrent,
+    FlacExportProgress? onFlacProgress,
+  }) async {
     if (_armed) {
       _armed = false;
       if (cancelled) {
@@ -54,7 +58,11 @@ class _AssemblyBarrier extends ExportedAudioAssembler {
       }
       if (cancelled) throw StateError('Controlled pre-assembly cancellation');
     }
-    return super.assemble(request);
+    return super.assemble(
+      request,
+      isCurrent: isCurrent,
+      onFlacProgress: onFlacProgress,
+    );
   }
 
   void release() {

@@ -9,8 +9,10 @@ extension ReaderAudioBookPersistence on ReaderController {
     required String title,
     required String voiceId,
     required double rate,
+    required AudioExportFormat format,
     required bool Function() current,
     required void Function(RadocPackageProgress) onProgress,
+    required FlacExportProgress? onFlacProgress,
   }) async {
     final manifest = session.book.manifest;
     if (!manifest.renderingComplete ||
@@ -62,12 +64,19 @@ extension ReaderAudioBookPersistence on ReaderController {
     final reader = RadocAudioPackage();
     final assembler = ExportedAudioAssembler(
       onProgress: (progress) {
+        // The request-specific callback reports encoding and verification
+        // separately, with the frame counts known to the worker.
+        if (format == AudioExportFormat.flac &&
+            progress.stage != 'ready' &&
+            progress.stage != 'copying') {
+          return;
+        }
         onProgress(
           RadocPackageProgress(
             stage: switch (progress.stage) {
               'copying' => 'Copying placed audio',
               'staged' => 'Publishing WAV and metadata',
-              _ => 'Preparing WAV assembly',
+              _ => 'Preparing audio assembly',
             },
             completed:
                 progress.completedChunks ??
@@ -168,6 +177,7 @@ extension ReaderAudioBookPersistence on ReaderController {
       return await assembler.assemble(
         ExportedAudioAssemblyRequest(
           outputPath: outputPath,
+          format: format,
           engineId: engineId,
           engineVersion: engineVersion,
           documentId: manifest.documentId,
@@ -179,6 +189,7 @@ extension ReaderAudioBookPersistence on ReaderController {
           chunks: chunks,
         ),
         isCurrent: current,
+        onFlacProgress: onFlacProgress,
       );
     } on ExportAssemblyCancelled {
       throw const PlanningCancelled();

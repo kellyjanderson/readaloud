@@ -7,11 +7,12 @@ import 'dart:io';
 import 'dart:typed_data';
 
 import 'package:flutter/foundation.dart'
-    show TargetPlatform, defaultTargetPlatform, kIsWeb;
+    show TargetPlatform, defaultTargetPlatform, kIsWeb, listEquals;
 
 import 'pcm_wav.dart';
 import 'pcm_wav_io.dart';
 import 'radoc_export_staging.dart';
+import 'radoc_flac_decoder.dart';
 import 'tts_engine.dart';
 
 class ExportedPronunciationArtifact {
@@ -122,6 +123,7 @@ class ExportedAudioAssemblyRequest {
     required this.rate,
     required this.normalizationVersion,
     required this.chunks,
+    this.format = AudioExportFormat.wav,
   });
 
   final String outputPath;
@@ -134,6 +136,7 @@ class ExportedAudioAssemblyRequest {
   final double rate;
   final String normalizationVersion;
   final List<ExportedAudioChunk> chunks;
+  final AudioExportFormat format;
 }
 
 /// A small main-isolate notification; PCM and JSON work stay in the worker.
@@ -154,6 +157,14 @@ class ExportAssemblyCancelled implements Exception {
   const ExportAssemblyCancelled();
   @override
   String toString() => 'Audio export assembly was cancelled.';
+}
+
+class UnsupportedFlacExport implements Exception {
+  const UnsupportedFlacExport(this.message);
+  final String message;
+
+  @override
+  String toString() => message;
 }
 
 /// One active request, no waiting queue. Shutdown rejects new intake and drains
@@ -178,6 +189,7 @@ class ExportedAudioAssembler {
   Future<TtsExportResult> assemble(
     ExportedAudioAssemblyRequest request, {
     bool Function()? isCurrent,
+    FlacExportProgress? onFlacProgress,
   }) {
     if (_closed || _active != null) {
       return Future.error(
@@ -190,7 +202,7 @@ class ExportedAudioAssembler {
     }
     final job = _AssemblyJob(++_sequence);
     _active = job;
-    return _run(job, request, isCurrent);
+    return _run(job, request, isCurrent, onFlacProgress);
   }
 
   void cancel() {
@@ -211,6 +223,7 @@ class ExportedAudioAssembler {
     _AssemblyJob job,
     ExportedAudioAssemblyRequest request,
     bool Function()? isCurrent,
+    FlacExportProgress? onFlacProgress,
   ) async {
     final port = ReceivePort();
     Object? error;
@@ -244,9 +257,12 @@ class ExportedAudioAssembler {
         result = message['result'] as TtsExportResult;
       } else if (stage == 'error') {
         terminal = true;
-        error ??= message['cancelled'] == true
-            ? const ExportAssemblyCancelled()
-            : StateError(message['message'] as String);
+        final explanation = message['message'] as String;
+        error ??= switch (message['kind']) {
+          'cancelled' => const ExportAssemblyCancelled(),
+          'unsupported-flac' => UnsupportedFlacExport(explanation),
+          _ => StateError(explanation),
+        };
       } else {
         try {
           if (isCurrent?.call() == false) cancel();
@@ -258,6 +274,13 @@ class ExportedAudioAssembler {
               completedChunks: message['completedChunks'] as int?,
             ),
           );
+          if (message['totalFrames'] case final int total) {
+            onFlacProgress?.call(
+              stage,
+              message['completedFrames'] as int,
+              total,
+            );
+          }
           if (isCurrent?.call() == false) cancel();
         } catch (callbackError) {
           error ??= callbackError;
@@ -301,6 +324,19 @@ class ExportedAudioAssembler {
       }
     });
     try {
+      if (!request.outputPath.toLowerCase().endsWith(
+        '.${request.format.name}',
+      )) {
+        throw ArgumentError(
+          'Audio export output must end in .${request.format.name}.',
+        );
+      }
+      if (request.format == AudioExportFormat.flac &&
+          !RadocFlacDecoder.isSupported) {
+        throw const UnsupportedFlacExport(
+          'FLAC export requires macOS on Apple Silicon. Choose WAV instead.',
+        );
+      }
       platformStage = await _platformStaging?.createAudioStage(
         File(request.outputPath),
       );
@@ -408,13 +444,9 @@ Future<void> _assemblyWorker(_AssemblyInput input) async {
     if (request.chunks.isEmpty) {
       throw StateError('Audio export requires at least one prepared chunk.');
     }
-    if (!request.outputPath.toLowerCase().endsWith('.wav')) {
-      throw ArgumentError('Audio export output must end in .wav.');
-    }
+    final flac = request.format == AudioExportFormat.flac;
     final output = File(request.outputPath).absolute;
-    final sidecar = File(
-      '${output.path.substring(0, output.path.length - 4)}.json',
-    );
+    final sidecar = File(request.format.sidecarPath(output.path));
     if (input.platformStagePath == null) {
       await output.parent.create(recursive: true);
     }
@@ -441,9 +473,10 @@ Future<void> _assemblyWorker(_AssemblyInput input) async {
     staging = input.platformStagePath == null
         ? await output.parent.createTemp('.readaloud-export-')
         : Directory(input.platformStagePath!);
-    final stagedAudio = File('${staging.path}/audio.wav');
+    final stagedWav = File('${staging.path}/audio.wav');
+    final stagedAudio = flac ? File('${staging.path}/audio.flac') : stagedWav;
     final stagedJson = File('${staging.path}/metadata.json');
-    final writer = await stagedAudio.open(mode: FileMode.write);
+    final writer = await stagedWav.open(mode: FileMode.write);
     final frameCounts = <int>[];
     final pauses = <String, ({AudioFrameInterval interval, int nextFrame})>{};
     PcmFormat? outputFormat;
@@ -468,6 +501,7 @@ Future<void> _assemblyWorker(_AssemblyInput input) async {
         final reader = await File(chunk.audioPath).open();
         try {
           final info = await scanPcmWavFile(reader, checkpoint: checkCancelled);
+          if (flac) await _requireFlacSource(reader, info);
           final format = outputFormat ??= info.format;
           if (!info.format.matches(format)) {
             throw StateError(
@@ -566,6 +600,28 @@ Future<void> _assemblyWorker(_AssemblyInput input) async {
       microseconds:
           (frames * Duration.microsecondsPerSecond / format.sampleRate).round(),
     );
+    if (flac) {
+      if (frames < minRadocFlacEncodeFrames) {
+        throw const UnsupportedFlacExport(
+          'FLAC export requires at least 192 output frames. Choose WAV for this audio.',
+        );
+      }
+      await stageVerifiedRadocFlac(
+        source: stagedWav,
+        destination: stagedAudio,
+        frameCount: frames,
+        checkpoint: () async => checkCancelled(),
+        onProgress: (stage, completed) async {
+          checkCancelled();
+          send(stage, {'completedFrames': completed, 'totalFrames': frames});
+        },
+      );
+      await stagedWav.delete();
+      send('prepare-flac-metadata', {
+        'completedFrames': frames,
+        'totalFrames': frames,
+      });
+    }
     final metadata = await stagedJson.open(mode: FileMode.write);
     try {
       final header = jsonEncode(<String, Object?>{
@@ -608,14 +664,17 @@ Future<void> _assemblyWorker(_AssemblyInput input) async {
       await metadata.close();
     }
     checkCancelled();
-    send('staged');
+    send(
+      'staged',
+      flac ? {'completedFrames': frames, 'totalFrames': frames} : const {},
+    );
     await commit.future;
     checkCancelled();
     if (publicationError != null) throw StateError(publicationError!);
     if (!publishedExternally) {
       // Synchronous, short publication transaction: no cancellation between renames.
       // Each rename is atomic; two independent paths cannot be crash-atomic as a pair.
-      final oldAudio = File('${staging.path}/previous.wav');
+      final oldAudio = File('${staging.path}/previous.${request.format.name}');
       final oldJson = File('${staging.path}/previous.json');
       var audioBackedUp = false;
       var jsonBackedUp = false;
@@ -676,13 +735,44 @@ Future<void> _assemblyWorker(_AssemblyInput input) async {
   }
   if (failure != null) {
     send('error', {
-      'cancelled': failure is ExportAssemblyCancelled,
+      'kind': switch (failure) {
+        ExportAssemblyCancelled() => 'cancelled',
+        UnsupportedFlacExport() => 'unsupported-flac',
+        _ => 'other',
+      },
       'message': '$failure',
     });
   } else {
     send('result', {'result': result});
   }
   Isolate.exit();
+}
+
+Future<void> _requireFlacSource(
+  RandomAccessFile source,
+  PcmWavLayout layout,
+) async {
+  final format = PcmFormat(
+    sampleRate: 24000,
+    channelCount: 1,
+    bitsPerSample: 16,
+  );
+  if (!layout.format.matches(format)) {
+    throw const UnsupportedFlacExport(
+      'FLAC export requires mono 24 kHz PCM16 audio. Choose WAV for this audio.',
+    );
+  }
+  // Canonical inputs have only the PCM format and audio chunks. Refuse
+  // container metadata the standalone JSON schema cannot represent.
+  final header = encodePcmWavHeader(format, layout.dataLength);
+  if (await source.length() == header.length + layout.dataLength) {
+    await source.setPosition(0);
+    final actual = await source.read(header.length);
+    if (listEquals(actual, header)) return;
+  }
+  throw const UnsupportedFlacExport(
+    'FLAC export cannot retain metadata from noncanonical WAV inputs.',
+  );
 }
 
 Future<void> _writePcmSpan(

@@ -16,6 +16,7 @@ import '../controllers/reader_controller.dart';
 import '../models/reader_appearance_mode.dart';
 import '../models/reader_document.dart';
 import '../models/voice_assignment_state.dart';
+import '../services/tts_engine.dart';
 import '../theme/read_aloud_theme.dart';
 import '../widgets/document_surface.dart';
 import '../widgets/range_document_surface.dart';
@@ -29,6 +30,7 @@ enum _AppMenuAction {
   paste,
   sample,
   saveAudio,
+  saveFlac,
   saveBook,
   readerOptions,
   settings,
@@ -41,6 +43,7 @@ typedef _DesktopMenuInputs = ({
   bool isExporting,
   bool hasCompleteDocumentSnapshot,
   bool canExportAudio,
+  bool canExportFlac,
   bool isLiveReadEnabled,
 });
 
@@ -64,6 +67,7 @@ class _ReadAloudScreenState extends State<ReadAloudScreen> {
   bool _isDraggingFiles = false;
   int _intakeIntent = 0;
   bool _noticesOpen = false;
+  bool _saveDestinationOpen = false;
   _DesktopMenuInputs? _desktopMenuInputs;
   List<PlatformMenuItem>? _desktopMenus;
 
@@ -326,6 +330,7 @@ class _ReadAloudScreenState extends State<ReadAloudScreen> {
       isExporting: _controller.isExporting,
       hasCompleteDocumentSnapshot: _controller.hasCompleteDocumentSnapshot,
       canExportAudio: _controller.canExportAudio,
+      canExportFlac: _controller.canExportFlac,
       isLiveReadEnabled: _controller.isLiveReadEnabled,
     );
     if (_desktopMenuInputs == inputs) {
@@ -468,6 +473,15 @@ class _ReadAloudScreenState extends State<ReadAloudScreen> {
                   }
                 : null,
           ),
+          PlatformMenuItem(
+            label: 'Save Audio as FLAC...',
+            onSelected:
+                !_controller.isExporting &&
+                    _controller.canExportFlac &&
+                    _controller.hasCompleteDocumentSnapshot
+                ? () => unawaited(_handleAppMenuAction(_AppMenuAction.saveFlac))
+                : null,
+          ),
         ],
       ),
       PlatformMenuItemGroup(
@@ -485,30 +499,53 @@ class _ReadAloudScreenState extends State<ReadAloudScreen> {
     ];
   }
 
-  Future<void> _saveAudio() async {
+  Future<void> _saveAudio(AudioExportFormat format) async {
+    if (_saveDestinationOpen) return;
+    _saveDestinationOpen = true;
+    final revision = _controller.documentRevision;
+    final flac = format == AudioExportFormat.flac;
+    final wavName = _controller.suggestedAudioExportFileName;
     try {
       final pickedPath = await FilePicker.platform.saveFile(
-        dialogTitle: 'Save Audio',
-        fileName: _controller.suggestedAudioExportFileName,
+        dialogTitle: flac ? 'Save Audio as FLAC' : 'Save Audio',
+        fileName: flac
+            ? '${wavName.substring(0, wavName.length - 4)}.flac'
+            : wavName,
         type: FileType.custom,
-        allowedExtensions: const <String>['wav'],
+        allowedExtensions: <String>[format.name],
       );
-      if (pickedPath == null || pickedPath.trim().isEmpty) {
+      if (!mounted || pickedPath == null || pickedPath.trim().isEmpty) {
         return;
       }
-      final outputPath = pickedPath.toLowerCase().endsWith('.wav')
-          ? pickedPath
-          : '$pickedPath.wav';
-      await _controller.exportAudioToPath(outputPath);
+      if (revision != _controller.documentRevision) {
+        _controller.showStatusMessage(
+          'The document changed. Choose Save Audio again.',
+        );
+        return;
+      }
+      // macOS grants the selected URL. Preserve that exact destination for
+      // FLAC and let admission surface an inconsistent extension.
+      final outputPath = !flac && !pickedPath.toLowerCase().endsWith('.wav')
+          ? '$pickedPath.wav'
+          : pickedPath;
+      await _controller.exportAudioToPath(outputPath, format: format);
     } catch (error) {
       if (!mounted) {
         return;
       }
-      _controller.showStatusMessage(_saveAudioDialogFailureMessage(error));
+      _controller.showStatusMessage(
+        flac
+            ? 'Could not open the FLAC save dialog. Try choosing the destination again.'
+            : _saveAudioDialogFailureMessage(error),
+      );
+    } finally {
+      _saveDestinationOpen = false;
     }
   }
 
   Future<void> _saveBook() async {
+    if (_saveDestinationOpen) return;
+    _saveDestinationOpen = true;
     try {
       final picked = await FilePicker.platform.saveFile(
         dialogTitle: 'Save Audio Book',
@@ -526,6 +563,8 @@ class _ReadAloudScreenState extends State<ReadAloudScreen> {
       if (mounted) {
         _controller.showStatusMessage('Could not save the audio book: $error');
       }
+    } finally {
+      _saveDestinationOpen = false;
     }
   }
 
@@ -556,7 +595,14 @@ class _ReadAloudScreenState extends State<ReadAloudScreen> {
         if (_controller.isExporting || !_controller.canExportAudio) {
           return;
         }
-        await _saveAudio();
+        await _saveAudio(AudioExportFormat.wav);
+      case _AppMenuAction.saveFlac:
+        if (_controller.isExporting ||
+            !_controller.canExportFlac ||
+            !_controller.hasCompleteDocumentSnapshot) {
+          return;
+        }
+        await _saveAudio(AudioExportFormat.flac);
       case _AppMenuAction.saveBook:
         if (_controller.isExporting ||
             !_controller.hasCompleteDocumentSnapshot) {

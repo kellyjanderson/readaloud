@@ -77,6 +77,7 @@ import '../services/radoc_export_staging.dart';
 import '../services/audio_placement.dart';
 import '../services/audio_artifact_store.dart';
 import '../services/exported_audio_assembler.dart';
+import '../services/radoc_flac_decoder.dart';
 import '../services/rendered_scene_repository.dart';
 import 'package:synchronized/synchronized.dart';
 import '../services/synthesis_boundary_policy.dart';
@@ -1633,6 +1634,8 @@ class ReaderController extends ChangeNotifier {
   bool get isLiveReadEnabled => _liveReadFilePath != null;
   String? get liveReadFilePath => _liveReadFilePath;
   bool get canExportAudio => _ttsEngine is AudioExportCapable;
+  bool get canExportFlac => canExportAudio && RadocFlacDecoder.isSupported;
+  int get documentRevision => _documentRevision;
   String get selectedTtsEngineId => _selectedTtsEngineId;
   int get voxtralQuantizationBits => _voxtralQuantizationBits;
   String get runningTtsEngineId => _runningTtsEngineId;
@@ -3576,6 +3579,7 @@ class ReaderController extends ChangeNotifier {
 
   Future<TtsExportResult?> exportAudioToPath(
     String outputPath, {
+    AudioExportFormat format = AudioExportFormat.wav,
     Future<void>? cancelled,
     void Function(StoredRenderedScene)? onCommittedScene,
   }) async {
@@ -3614,6 +3618,19 @@ class ReaderController extends ChangeNotifier {
     if (normalizedPath.isEmpty) {
       _statusMessage = 'Choose where to save the exported audio first.';
       notifyListeners();
+      return null;
+    }
+    final flac = format == AudioExportFormat.flac;
+    if (flac && !canExportFlac) {
+      showStatusMessage(
+        'FLAC export requires macOS on Apple Silicon. Choose WAV instead.',
+      );
+      return null;
+    }
+    if (flac && !normalizedPath.toLowerCase().endsWith('.flac')) {
+      showStatusMessage(
+        'Choose a destination ending in .flac for FLAC export.',
+      );
       return null;
     }
 
@@ -3673,8 +3690,9 @@ class ReaderController extends ChangeNotifier {
           stage: PreparationStage.persistence,
           state: state,
           completed: bookProgress?.completed ?? completedScenes,
-          total: state == PreparationWorkState.complete && completedScenes > 0
-              ? completedScenes
+          total: state == PreparationWorkState.complete
+              ? (bookProgress?.completed ??
+                    (completedScenes > 0 ? completedScenes : null))
               : bookProgress?.total,
           unit: bookProgress?.unit ?? 'scenes',
           waitingReason: progressSettled
@@ -3686,6 +3704,24 @@ class ReaderController extends ChangeNotifier {
       );
     }
 
+    void reportFlac(String stage, int completed, int total) {
+      if (!current()) return;
+      bookProgress = RadocPackageProgress(
+        stage: switch (stage) {
+          'encode-flac' => 'Encoding FLAC',
+          'verify-flac' => 'Verifying FLAC samples',
+          'prepare-flac-metadata' => 'Writing FLAC metadata sidecar',
+          _ => 'Publishing FLAC and metadata',
+        },
+        completed: completed,
+        // The last frame has arrived, but the current step or destination
+        // publication may still fail. Keep its count visible while waiting.
+        total: completed < total ? total : null,
+        unit: 'frames',
+      );
+      reportExport(PreparationWorkState.working);
+    }
+
     reportExport(PreparationWorkState.working);
 
     var exportStage = 'destination';
@@ -3694,6 +3730,12 @@ class ReaderController extends ChangeNotifier {
         normalizedPath,
         sourcePath: _currentDocumentPath,
       );
+      if (flac) {
+        await requirePreservedDocumentExportPath(
+          format.sidecarPath(normalizedPath),
+          sourcePath: _currentDocumentPath,
+        );
+      }
       requireCapturedIntent();
       exportStage = 'document';
       final document = exportBook != null && !_hasCompleteDocumentSnapshot
@@ -3714,7 +3756,7 @@ class ReaderController extends ChangeNotifier {
       if (exportAssignmentRevision != voiceAssignmentState.requestedRevision) {
         throw const PlanningCancelled();
       }
-      // A copied WAV has no current-attempt scene receipts. The explicit
+      // A copied export has no current-attempt scene receipts. The explicit
       // complete-book converter needs those receipts for its own publication.
       if (exportBook != null && onCommittedScene == null) {
         final result = await _tryExportResolvedAudioBook(
@@ -3723,7 +3765,9 @@ class ReaderController extends ChangeNotifier {
           title: document.displayDocument.title,
           voiceId: voice.id,
           rate: exportRate,
+          format: format,
           current: () => current() && ownsPublicationIntent(),
+          onFlacProgress: flac ? reportFlac : null,
           onProgress: (progress) {
             bookProgress = progress;
             reportExport(PreparationWorkState.working);
@@ -3731,7 +3775,7 @@ class ReaderController extends ChangeNotifier {
         );
         if (result != null) {
           requireCurrent();
-          bookProgress = null;
+          if (!flac) bookProgress = null;
           completedScenes = result.chunkCount;
           reportExport(PreparationWorkState.complete);
           if (ownsPublicationIntent()) {
@@ -3787,6 +3831,8 @@ class ReaderController extends ChangeNotifier {
       var observingCancellation = false;
       final exportRequest = await _buildExportRequest(
         normalizedPath,
+        format: format,
+        onFlacProgress: flac ? reportFlac : null,
         document: document,
         assignmentRevision: exportAssignmentRevision,
         isCurrent: current,
@@ -3804,7 +3850,7 @@ class ReaderController extends ChangeNotifier {
               }),
             );
           }
-          // The WAV retains its accepted snapshot after a playback edit. Its
+          // The export retains its accepted snapshot after a playback edit. Its
           // old-intent scenes must not supersede the reader's newer choices.
           if (!ownsPublicationIntent()) return;
           await writeScene(scene);
@@ -3816,7 +3862,7 @@ class ReaderController extends ChangeNotifier {
       exportStage = 'rendering-and-assembly';
       final result = await exporter.exportAudio(exportRequest);
       requireCurrent();
-      // Finalized scene callbacks precede assembly and atomic WAV/JSON commit.
+      // Finalized scene callbacks precede assembly and pair publication.
       reportExport(PreparationWorkState.complete);
       if (ownsPublicationIntent()) {
         _statusMessage = 'Saved audio to ${result.outputPath}.';
@@ -3829,6 +3875,7 @@ class ReaderController extends ChangeNotifier {
           error is _SupersededPreparation ||
           error is RenderedSceneCancelled ||
           error is RadocPackageCancelled ||
+          error is ExportAssemblyCancelled ||
           (error is StateError &&
               (error.message == 'Export cancelled.' ||
                   error.message == 'Export cancelled or superseded.'));
@@ -3865,6 +3912,8 @@ class ReaderController extends ChangeNotifier {
             ? 'The prepared checkpoint is damaged. Retry document preparation before saving.'
             : exportBook != null && exportStage == 'document'
             ? 'Could not read the complete audio book. Reopen it and try again.'
+            : error is UnsupportedFlacExport
+            ? error.message
             : error is PlatformException &&
                   error.code.startsWith('audio_export_')
             ? error.message ??
@@ -3874,7 +3923,7 @@ class ReaderController extends ChangeNotifier {
       return null;
     } finally {
       // Ticket generation admission prevents late cleanup from settling a
-      // successor. Playback edits alone do not retire a dispatched WAV export.
+      // successor. Playback edits alone do not retire a dispatched export.
       reportExport(PreparationWorkState.cancelled);
       exportActive = false;
       _isExporting = false;
@@ -5509,6 +5558,8 @@ class ReaderController extends ChangeNotifier {
 
   Future<TtsExportRequest> _buildExportRequest(
     String outputPath, {
+    required AudioExportFormat format,
+    required FlacExportProgress? onFlacProgress,
     required ReaderDocument document,
     required int assignmentRevision,
     required bool Function() isCurrent,
@@ -5533,6 +5584,8 @@ class ReaderController extends ChangeNotifier {
       return TtsExportRequest(
         text: document.speakableText,
         outputPath: outputPath,
+        format: format,
+        onFlacProgress: onFlacProgress,
         documentId: document.displayDocument.documentId,
         documentTitle: document.title,
         sourceDescription: document.sourceDescription,

@@ -54,6 +54,8 @@ speed is unavailable.
 
 **Save Audio** prepares the selected voices automatically, including while paused; you do not need to start playback first. An export already dispatched uses its captured document/voice context; it does not silently incorporate later requested choices. Resource replacement cancels and drains incompatible export work.
 
+**File → Save Audio…** (Cmd-Shift-S) saves WAV with a `<name>.json` metadata sidecar. On Apple Silicon, use **File → Save Audio as FLAC…** for a verified lossless copy of the finalized 24 kHz mono PCM16 audio. The accompanying `<name>.flac-json` is JSON and retains the export's timing, voice, and pronunciation data. Keep it beside the FLAC when sharing those details. FLAC requires at least 192 frames. Audio outside this profile, including source WAV metadata this export cannot carry, is refused with an error. You can still choose the original WAV export for supported WAV inputs.
+
 A complete multi-range checkpoint can supply whole-document audio export, including ranges already consumed by playback. A partially prepared or corrupt checkpoint cannot be saved as a complete book. Export reconstructs the complete prepared graph before planning audio; it does not rerun source analysis.
 
 Voice Management scrolls its voice list while keeping assignment feedback separate. **Close voice management** returns to the reader. Reader status messages remain underneath modal dialogs; after closing a dialog, **Dismiss status message** removes the retained message. The named actions have bounded native UI evidence; native Escape dismissal is not yet verified.

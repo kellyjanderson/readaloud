@@ -529,10 +529,25 @@ class TtsSpeakRequest {
   final Future<void> Function(TtsFinalizedAudioScene)? onRenderedScene;
 }
 
+enum AudioExportFormat {
+  wav,
+  flac;
+
+  String sidecarPath(String outputPath) => switch (this) {
+    wav => '${outputPath.substring(0, outputPath.length - 4)}.json',
+    flac => '${outputPath.substring(0, outputPath.length - 5)}.flac-json',
+  };
+}
+
+typedef FlacExportProgress =
+    void Function(String stage, int completedFrames, int totalFrames);
+
 class TtsExportRequest {
   const TtsExportRequest({
     required this.text,
     required this.outputPath,
+    this.format = AudioExportFormat.wav,
+    this.onFlacProgress,
     this.documentId,
     this.documentTitle,
     this.sourceDescription,
@@ -555,6 +570,8 @@ class TtsExportRequest {
 
   final String text;
   final String outputPath;
+  final AudioExportFormat format;
+  final FlacExportProgress? onFlacProgress;
   final String? documentId;
   final String? documentTitle;
   final String? sourceDescription;

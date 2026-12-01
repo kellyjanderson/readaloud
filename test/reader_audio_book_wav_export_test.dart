@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:convert';
 import 'dart:io';
 import 'dart:typed_data';
 
@@ -12,6 +13,7 @@ import 'package:read_aloud/src/services/document_import_service.dart';
 import 'package:read_aloud/src/services/pcm_wav.dart';
 import 'package:read_aloud/src/services/playback_instrumentation_service.dart';
 import 'package:read_aloud/src/services/radoc_audio_package.dart';
+import 'package:read_aloud/src/services/radoc_flac_decoder.dart';
 import 'package:read_aloud/src/services/reader_document_serialization_service.dart';
 import 'package:read_aloud/src/services/rendered_scene_repository.dart';
 import 'package:read_aloud/src/services/synthesis_boundary_policy.dart';
@@ -215,6 +217,80 @@ void main() {
   );
 
   test(
+    'explicit FLAC publishes complete saved placements without inference',
+    () async {
+      final book = await _writeBook(temp, rendered: true, repeats: 100);
+      await controller.importFilePaths([book.path]);
+      final destination = File('${temp.path}/export.FLAC');
+      final progress = <PreparationProgress>[];
+      controller.addListener(() {
+        final report =
+            controller.preparationProgress[PreparationStage.persistence];
+        if (report?.scope == 'Save audio' && report?.unit == 'frames') {
+          progress.add(report!);
+        }
+      });
+      final result = await controller.exportAudioToPath(
+        destination.path,
+        format: AudioExportFormat.flac,
+      );
+      expect(
+        result?.outputPath,
+        destination.path,
+        reason: controller.statusMessage,
+      );
+      expect(engine.requests, isEmpty);
+      expect(engine.initializations, 0);
+      expect(await output.exists(), isFalse);
+      expect(await File('${temp.path}/export.json').exists(), isFalse);
+      final expected = [
+        for (var i = 0; i < _texts.length; i++)
+          for (var repeat = 0; repeat < 100; repeat++) ..._sceneSamples(i),
+      ];
+      final metadata =
+          jsonDecode(await File('${temp.path}/export.flac-json').readAsString())
+              as Map;
+      expect(metadata['frameCount'], expected.length);
+      expect(metadata['chunkCount'], _texts.length);
+      expect(metadata['outputPath'], destination.path);
+      expect(
+        progress.map((p) => p.waitingReason),
+        containsAll([
+          'Encoding FLAC',
+          'Verifying FLAC samples',
+          'Writing FLAC metadata sidecar',
+          'Publishing FLAC and metadata',
+        ]),
+      );
+      expect(progress.last.state, PreparationWorkState.complete);
+      expect(progress.last.total, expected.length);
+      expect(
+        progress
+            .where((p) => p.state == PreparationWorkState.working)
+            .every((p) => p.total == null || p.completed < p.total!),
+        isTrue,
+      );
+      final decoder = RadocFlacDecoder(
+        destination,
+        sampleRate: 24000,
+        frameCount: expected.length,
+      );
+      try {
+        final actual = <int>[];
+        while (true) {
+          final bytes = decoder.read(RadocFlacDecoder.readCapacityFrames);
+          if (bytes.isEmpty) break;
+          actual.addAll(Int16List.sublistView(bytes));
+        }
+        expect(actual, expected);
+      } finally {
+        decoder.close();
+      }
+    },
+    skip: !RadocFlacDecoder.isSupported,
+  );
+
+  test(
     'saved export falls back when a boundary derivative has stale provenance',
     () async {
       final book = await _writeBook(
@@ -330,6 +406,7 @@ Future<File> _writeBook(
   bool corrupt = false,
   bool rendered = false,
   bool stalePredecessor = false,
+  int repeats = 1,
 }) async {
   final package = RadocAudioPackage();
   try {
@@ -368,7 +445,9 @@ Future<File> _writeBook(
       );
       if (rendered) {
         final audioMember = 'audio/$i.wav';
-        final pcm = Int16List.fromList(_sceneSamples(i));
+        final pcm = Int16List.fromList([
+          for (var repeat = 0; repeat < repeats; repeat++) ..._sceneSamples(i),
+        ]);
         final wav = BytesBuilder()
           ..add(
             encodePcmWavHeader(

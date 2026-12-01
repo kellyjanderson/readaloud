@@ -46,6 +46,18 @@
 		</dict>
 		<dict>
 			<key>CFBundleTypeName</key>
+			<string>Read Aloud FLAC Export Metadata</string>
+			<key>CFBundleTypeRole</key>
+			<string>Editor</string>
+			<key>LSHandlerRank</key>
+			<string>None</string>
+			<key>NSIsRelatedItemType</key>
+			<true/>
+			<key>LSItemContentTypes</key>
+			<array><string>com.kellyjanderson.readaloud.flac-metadata</string></array>
+		</dict>
+		<dict>
+			<key>CFBundleTypeName</key>
 			<string>Read Aloud Audio Book</string>
 			<key>CFBundleTypeRole</key>
 			<string>Editor</string>
@@ -85,6 +97,22 @@
 				<string>pdf</string>
 				<string>epub</string>
 			</array>
+		</dict>
+	</array>
+	<key>UTExportedTypeDeclarations</key>
+	<array>
+		<dict>
+			<key>UTTypeIdentifier</key>
+			<string>com.kellyjanderson.readaloud.flac-metadata</string>
+			<key>UTTypeDescription</key>
+			<string>Read Aloud FLAC Export Metadata</string>
+			<key>UTTypeConformsTo</key>
+			<array><string>public.json</string></array>
+			<key>UTTypeTagSpecification</key>
+			<dict>
+				<key>public.filename-extension</key>
+				<array><string>flac-json</string></array>
+			</dict>
 		</dict>
 	</array>
 	<key>NSHumanReadableCopyright</key>

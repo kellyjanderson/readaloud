@@ -2,7 +2,7 @@ import 'dart:io';
 
 import 'package:flutter/services.dart';
 
-/// Native-owned same-volume allocation for one WAV/related-JSON transaction.
+/// Native-owned same-volume allocation for one audio/related-JSON transaction.
 class AudioExportStage {
   const AudioExportStage({required this.ownerId, required this.directory});
   final String ownerId;
@@ -45,7 +45,7 @@ class RadocExportStaging {
     return AudioExportStage(ownerId: id, directory: Directory(path));
   }
 
-  /// The native owner derives both destinations from its authorized WAV URL;
+  /// The native owner derives both destinations from its authorized audio URL;
   /// callers cannot substitute a sidecar or stage path at publication time.
   Future<void> publishAudioPair(AudioExportStage stage) => _channel
       .invokeMethod('publishAudioExportPair', {'ownerId': stage.ownerId});

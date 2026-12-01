@@ -1830,6 +1830,7 @@ class KokoroTtsEngine
       return await _exportAssembler.assemble(
         ExportedAudioAssemblyRequest(
           outputPath: request.outputPath,
+          format: request.format,
           engineId: _engineId,
           engineVersion: engineVersion,
           documentId: request.documentId ?? 'export-document',
@@ -1841,6 +1842,8 @@ class KokoroTtsEngine
               request.normalizationVersion ?? _fallbackNormalizationVersion,
           chunks: outputs,
         ),
+        isCurrent: request.format == AudioExportFormat.flac ? current : null,
+        onFlacProgress: request.onFlacProgress,
       );
     } finally {
       for (final done in packetCompletions.values) {
