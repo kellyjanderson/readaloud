@@ -5,6 +5,7 @@ import 'dart:io';
 import 'dart:typed_data';
 
 import 'package:flutter_test/flutter_test.dart';
+import 'package:read_aloud/src/services/audio_placement.dart';
 import 'package:read_aloud/src/services/exported_audio_assembler.dart';
 import 'package:read_aloud/src/services/radoc_export_staging.dart';
 
@@ -741,7 +742,162 @@ void main() {
     expect(await File('${dir.path}/out.wav').exists(), isFalse);
     expect(await _stagingDirectories(dir), isEmpty);
   });
+
+  test(
+    'copy resolved overlap once and write one fragmented semantic pause',
+    () async {
+      final dir = await Directory.systemTemp.createTemp('export-placement-');
+      addTearDown(() => dir.delete(recursive: true));
+      final left = await File(
+        '${dir.path}/left.wav',
+      ).writeAsBytes(_buildWav([10, -11, 12, -13, 0, 999]));
+      final right = await File(
+        '${dir.path}/right.wav',
+      ).writeAsBytes(_buildWav([12, -13, -21, 22, -23, 24]));
+      final pause = SemanticAudioPause(
+        intentId: 'authored-pause',
+        output: _frames(4, 7),
+      );
+      final assembler = ExportedAudioAssembler();
+      addTearDown(assembler.shutdown);
+      final result = await assembler.assemble(
+        _request(
+          dir,
+          [left.path, right.path],
+          placements: [
+            [_placed(0, 0, 4, 0, 4), _placed(0, 4, 5, 4, 5, pause: pause)],
+            [
+              AudioPlacement.silence(output: _frames(5, 7), pause: pause),
+              _placed(1, 7, 11, 2, 6),
+            ],
+          ],
+        ),
+      );
+      expect(
+        await File(result.outputPath).readAsBytes(),
+        _buildWav([10, -11, 12, -13, 0, 0, 0, -21, 22, -23, 24]),
+      );
+      final json =
+          jsonDecode(await File(result.sidecarPath).readAsString()) as Map;
+      final chunks = (json['chunks'] as List).cast<Map>();
+      expect(json['frameCount'], 11);
+      expect(chunks.map((c) => c['frameCount']), [5, 6]);
+      expect(chunks.last['placements'], [
+        {
+          'startFrame': 5,
+          'endFrame': 7,
+          'pauseIntentId': 'authored-pause',
+          'pauseStartFrame': 4,
+          'pauseEndFrame': 7,
+        },
+        {
+          'startFrame': 7,
+          'endFrame': 11,
+          'assetId': 'chunk-1',
+          'assetStartFrame': 2,
+          'assetEndFrame': 6,
+        },
+      ]);
+    },
+  );
+
+  test(
+    'reject placement with unresolved rate conversion or duplicate pause',
+    () async {
+      final dir = await Directory.systemTemp.createTemp('invalid-placement-');
+      addTearDown(() => dir.delete(recursive: true));
+      final source = await File(
+        '${dir.path}/input.wav',
+      ).writeAsBytes(_buildWav([10, -11, 12, -13]));
+      final assembler = ExportedAudioAssembler();
+      addTearDown(assembler.shutdown);
+      final pause = SemanticAudioPause(intentId: 'same', output: _frames(0, 2));
+      final duplicate = SemanticAudioPause(
+        intentId: 'same',
+        output: _frames(2, 4),
+      );
+      for (final placements in [
+        [_placed(0, 0, 4, 0, 2, sourceRate: 12000)],
+        [
+          AudioPlacement.silence(output: pause.output, pause: pause),
+          AudioPlacement.silence(output: duplicate.output, pause: duplicate),
+        ],
+        [_placed(0, 1, 4, 1, 4)],
+        [
+          AudioPlacement.silence(output: _frames(0, 1), pause: pause),
+          _placed(0, 1, 4, 1, 4),
+        ],
+      ]) {
+        await expectLater(
+          assembler.assemble(
+            _request(dir, [source.path], placements: [placements]),
+          ),
+          throwsStateError,
+        );
+        expect(await File('${dir.path}/out.wav').exists(), isFalse);
+        expect(await File('${dir.path}/out.json').exists(), isFalse);
+        expect(await _stagingDirectories(dir), isEmpty);
+      }
+    },
+  );
+
+  test('stale placed copy retires before overwriting existing files', () async {
+    final dir = await Directory.systemTemp.createTemp('stale-placement-');
+    addTearDown(() => dir.delete(recursive: true));
+    final source = await File(
+      '${dir.path}/input.wav',
+    ).writeAsBytes(_buildWav([10, -11, 12, -13]));
+    final originalAudio = await File(
+      '${dir.path}/out.wav',
+    ).writeAsString('old wav');
+    final originalJson = await File(
+      '${dir.path}/out.json',
+    ).writeAsString('old json');
+    var current = true;
+    final assembler = ExportedAudioAssembler(
+      onProgress: (progress) {
+        if (progress.stage == 'copying') current = false;
+      },
+    );
+    addTearDown(assembler.shutdown);
+    await expectLater(
+      assembler.assemble(
+        _request(
+          dir,
+          [source.path],
+          placements: [
+            [_placed(0, 0, 4, 0, 4)],
+          ],
+        ),
+        isCurrent: () => current,
+      ),
+      throwsA(isA<ExportAssemblyCancelled>()),
+    );
+    expect(await originalAudio.readAsString(), 'old wav');
+    expect(await originalJson.readAsString(), 'old json');
+    expect(await _stagingDirectories(dir), isEmpty);
+  });
 }
+
+AudioFrameInterval _frames(int start, int end, {int sampleRate = 24000}) =>
+    AudioFrameInterval(start: start, end: end, sampleRate: sampleRate);
+
+AudioPlacement _placed(
+  int chunk,
+  int start,
+  int end,
+  int sourceStart,
+  int sourceEnd, {
+  int sourceRate = 24000,
+  SemanticAudioPause? pause,
+}) => AudioPlacement.asset(
+  output: _frames(start, end),
+  asset: AudioAssetSlice(
+    assetId: 'chunk-$chunk',
+    frames: _frames(sourceStart, sourceEnd, sampleRate: sourceRate),
+  ),
+  pause: pause,
+);
 
 Uint8List _buildWav(List<int> samples, {int sampleRate = 24000}) {
   final pcm = Int16List.fromList(samples);
@@ -780,6 +936,7 @@ ExportedAudioAssemblyRequest _request(
   Directory directory,
   List<String> paths, {
   String? output,
+  List<List<AudioPlacement>>? placements,
 }) => ExportedAudioAssemblyRequest(
   outputPath: output ?? '${directory.path}/out.wav',
   engineId: 'kokoro',
@@ -801,6 +958,7 @@ ExportedAudioAssemblyRequest _request(
         startWordIndex: index,
         endWordIndex: index + 1,
         voiceId: 'af_bella',
+        placements: placements?[index],
       ),
   ],
 );
