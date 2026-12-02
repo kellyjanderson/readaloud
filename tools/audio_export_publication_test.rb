@@ -36,15 +36,15 @@ class AudioExportPublicationTest < Minitest::Test
       let root = fm.temporaryDirectory.appendingPathComponent(UUID().uuidString)
       try fm.createDirectory(at: root, withIntermediateDirectories: true)
       defer { try? fm.removeItem(at: root) }
-      func fixture(_ name: String) throws -> (URL, URL, URL) {
+      func fixture(_ name: String, audioExtension: String = "wav") throws -> (URL, URL, URL) {
         let folder = root.appendingPathComponent(name)
         let stage = folder.appendingPathComponent("stage")
         try fm.createDirectory(at: stage, withIntermediateDirectories: true)
-        let output = folder.appendingPathComponent("book.wav")
-        let sidecar = folder.appendingPathComponent("book.json")
+        let output = folder.appendingPathComponent("book.\(audioExtension)")
+        let sidecar = try AudioExportPairPublication.sidecar(for: output)
         try Data("old audio".utf8).write(to: output)
         try Data("old json".utf8).write(to: sidecar)
-        try Data("new audio".utf8).write(to: stage.appendingPathComponent("audio.wav"))
+        try Data("new audio".utf8).write(to: stage.appendingPathComponent("audio.\(audioExtension.lowercased())"))
         try Data("new json".utf8).write(to: stage.appendingPathComponent("metadata.json"))
         return (stage, output, sidecar)
       }
@@ -71,6 +71,23 @@ class AudioExportPublicationTest < Minitest::Test
         output: rollbackOutput, move: FailingMoves().move) }
       require(try text(rollbackOutput) == "old audio")
       require(try text(rollbackJson) == "old json")
+
+      let (flacStage, flacOutput, flacSidecar) = try fixture("flac-metadata-rollback", audioExtension: "FLAC")
+      let adjacentWavSidecar = flacSidecar.deletingLastPathComponent().appendingPathComponent("book.json")
+      try Data("existing WAV metadata".utf8).write(to: adjacentWavSidecar)
+      var flacPresenterRegistered = false
+      try refuses { try AudioExportPairPublication.coordinateAndPublish(stage: flacStage,
+        output: flacOutput, move: FailingMoves().move, registerPresenter: { presenter in
+          require(presenter.primaryPresentedItemURL == flacOutput)
+          require(presenter.presentedItemURL?.lastPathComponent == "book.flac-json")
+          require(try text(flacOutput) == "new audio")
+          flacPresenterRegistered = true
+          NSFileCoordinator.addFilePresenter(presenter)
+        }) }
+      require(flacPresenterRegistered)
+      require(try text(flacOutput) == "old audio")
+      require(try text(flacSidecar) == "old json")
+      require(try text(adjacentWavSidecar) == "existing WAV metadata")
 
       let (recoveryStage, recoveryOutput, recoveryJson) = try fixture("recovery")
       let failing = FailingMoves(); failing.failRollback = true
@@ -229,7 +246,7 @@ class AudioExportPublicationTest < Minitest::Test
       require(completedBeforeClaimRelease && outcome.failed())
       require(try text(waitingOutput) == "old audio")
       require(try text(waitingJson) == "old json")
-      print("AUDIO_EXPORT_SWIFT_CASES=17")
+      print("AUDIO_EXPORT_SWIFT_CASES=18")
     SWIFT
     Dir.mktmpdir('audio-export-swift-') do |dir|
       path = File.join(dir, 'main.swift')
@@ -238,19 +255,30 @@ class AudioExportPublicationTest < Minitest::Test
       assert status.success?, compiled
       stdout, status = Open3.capture2e(File.join(dir, 'test'))
       assert status.success?, stdout
-      assert_includes stdout, 'AUDIO_EXPORT_SWIFT_CASES=17'
+      assert_includes stdout, 'AUDIO_EXPORT_SWIFT_CASES=18'
     end
   end
 
-  def test_json_is_declared_only_as_related_supporting_type
-    stdout, status = Open3.capture2e('/usr/bin/plutil', '-extract', 'CFBundleDocumentTypes', 'json', '-o', '-',
+  def test_wav_and_flac_metadata_are_declared_as_related_supporting_types
+    stdout, status = Open3.capture2e('/usr/bin/plutil', '-convert', 'json', '-o', '-',
       File.join(ROOT, 'macos/Runner/Info.plist'))
     assert status.success?, stdout
-    related = JSON.parse(stdout).select { |entry| entry['NSIsRelatedItemType'] }
-    assert_equal 1, related.length
-    assert_equal ['json'], related.first.fetch('CFBundleTypeExtensions')
-    assert_equal ['public.json'], related.first.fetch('LSItemContentTypes')
-    assert_equal 'Editor', related.first.fetch('CFBundleTypeRole')
-    assert_equal 'None', related.first.fetch('LSHandlerRank')
+    info = JSON.parse(stdout)
+    types = info.fetch('CFBundleDocumentTypes')
+    flac_type = 'com.kellyjanderson.readaloud.flac-metadata'
+    related = types.select { |entry| entry['NSIsRelatedItemType'] }
+    content_types = related.map { |entry| entry.fetch('LSItemContentTypes') }
+    assert_equal [[flac_type], ['public.json']].sort, content_types.sort
+    related.each do |entry|
+      assert_equal 'Editor', entry.fetch('CFBundleTypeRole')
+      assert_equal 'None', entry.fetch('LSHandlerRank')
+    end
+    wav_type = related.find { |entry| entry['LSItemContentTypes'] == ['public.json'] }
+    assert_equal ['json'], wav_type.fetch('CFBundleTypeExtensions')
+
+    flac = info.fetch('UTExportedTypeDeclarations').select { |entry| entry['UTTypeIdentifier'] == flac_type }
+    assert_equal 1, flac.length
+    assert_equal ['public.json'], flac.first.fetch('UTTypeConformsTo')
+    assert_equal ['flac-json'], flac.first.fetch('UTTypeTagSpecification').fetch('public.filename-extension')
   end
 end
