@@ -720,6 +720,8 @@ String _boundaryEngineTreatment({
 String _emphasisEngineTreatment({required String engineId}) {
   return switch (engineId) {
     'kokoro' => 'approximated',
+    // The 4-bit adapter retains the annotation without an emphasis control.
+    'fish_drama3_4bit' => 'deferred',
     _ => 'direct',
   };
 }

@@ -1,0 +1,18 @@
+{
+  "sourceFixture": "s3_whisper_shout_scene.json",
+  "speaker": "Mira",
+  "voiceId": "library_fishsarah",
+  "referenceSha256": "8fc34fd897ef57b129404ae7c479de26865c3ae1d9828ca7b72dedc324430d5f",
+  "referenceTranscriptSha256": "fd69e30c961455595e88e07b9a064ba3e50fe905ca7868f0fdd64c953a4db7f3",
+  "engineId": "fish_drama3_4bit",
+  "modelId": "mlx-community/fish-audio-drama-3-4bit",
+  "modelRevision": "2b0c8028998533972e77359cce56b8bf1c5d6d4a",
+  "runtime": "fish-drama3-q4-shared-native-v1",
+  "text": "Stay close, Niamh, and keep your voice down.",
+  "words": ["Stay", "close,", "Niamh,", "and", "keep", "your", "voice", "down."],
+  "pronunciationWord": 2,
+  "spokenForm": "Neev",
+  "expectedPayload": "Stay close, Neev, and keep your voice down.",
+  "emphasisWord": 1,
+  "inflectionWord": 7
+}
