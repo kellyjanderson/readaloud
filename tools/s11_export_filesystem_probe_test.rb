@@ -14,7 +14,7 @@ class S11ExportFilesystemProbeTest < Minitest::Test
   def test_frozen_baseline_builds_without_its_private_git_ancestor
     Dir.mktmpdir('s11-public-probe-check-') do |dir|
       workspace = File.join(dir, 'repo')
-      paths = %w[tools/build_s11_export_filesystem_probe.rb tools/s11_export_filesystem_probe.swift
+      paths = %w[tools/build_s11_export_filesystem_probe.rb tools/s11_export_filesystem_probe.swift tools/bundled_fish_service.rb
                  tools/fixtures/audio_export_pair_baseline29.swift macos/Runner/Info.plist macos/Runner/Release.entitlements]
       paths.each do |relative|
         target = File.join(workspace, relative)
