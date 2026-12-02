@@ -74,6 +74,7 @@
     return current;
 }
 - (void)setRate:(float)rate { _rate = rate; _rateChanges++; }
+- (void)pause { self.rate = 0; }
 - (void)setVolume:(float)volume {}
 - (void)insertItem:(id)item afterItem:(id)previous {
     NSCAssert(previous == nil, @"enqueue appends at tail");
@@ -94,6 +95,8 @@
 @property CMTime lastSeek;
 @property CMTime testDuration;
 @property NSString *declaredUri;
+@property BOOL defersSeek;
+@property (copy) void (^pendingSeek)(BOOL);
 @end
 @implementation TestSource
 - (NSString *)uri {
@@ -106,7 +109,11 @@
 - (void)seek:(CMTime)position { _seeks++; _lastSeek = position; }
 - (void)seek:(CMTime)position completionHandler:(void (^)(BOOL))completionHandler {
     [self seek:position];
-    if (completionHandler) completionHandler(YES);
+    if (_defersSeek && completionHandler) {
+        _pendingSeek = completionHandler;
+    } else if (completionHandler) {
+        completionHandler(YES);
+    }
 }
 - (CMTime)position { return _lastSeek; }
 - (CMTime)duration { return _testDuration; }
@@ -196,7 +203,6 @@
         item.startupOwnsClock = YES;
     }
 }
-- (void)pause { self.rate = 0; }
 @end
 
 @interface PlayPositionPlayer : AudioPlayer
@@ -381,6 +387,71 @@ static void localAssets(NSArray<TestSource *> *s, BOOL local) {
     }
 }
 
+static void staleFiniteSeekScenario(void) {
+    NSArray<TestSource *> *s = sources(2, NO);
+    localAssets(s, YES);
+    for (TestSource *source in s) {
+        source.readAloudPcmDuration = CMTimeMake(24000, 24000);
+        source.defersSeek = YES;
+    }
+    TestPlayer *p = removalPlayer(s, @[@0,@1], @[s[0].item,s[1].item], 0, NO);
+    [p setValue:@YES forKey:@"_readAloudFiniteLocalWavQueue"];
+    [p setValue:@1 forKey:@"_speed"];
+    [p updateOrder];
+    [p play:nil];
+    TestQueue *queue = (id)p.player;
+
+    CMTime laterTarget = CMTimeMake(407, 24000);
+    __block NSNumber *earlier = nil, *later = nil;
+    [p seek:CMTimeMake(103, 24000) index:@0 completionHandler:^(BOOL finished) { earlier = @(finished); }];
+    void (^earlierCallback)(BOOL) = s[0].pendingSeek;
+    s[0].pendingSeek = nil;
+    [p seek:laterTarget index:@1 completionHandler:^(BOOL finished) { later = @(finished); }];
+    NSUInteger ratesWhileSeeking = queue.rateChanges, eventsWhileSeeking = p.events.count;
+    earlierCallback(YES);
+    NSCAssert([earlier isEqual:@NO] && later == nil && queue.rate == 0 && queue.rateChanges == ratesWhileSeeking &&
+        p.events.count == eventsWhileSeeking && CMTimeCompare([[p valueForKey:@"_seekPos"] CMTimeValue], laterTarget) == 0,
+        @"superseded same-item seek stole the later packet seek's position or rate");
+    void (^laterCallback)(BOOL) = s[1].pendingSeek;
+    s[1].pendingSeek = nil;
+    laterCallback(YES);
+    NSCAssert([later isEqual:@YES] && queue.rate == 1 && queue.rateChanges == ratesWhileSeeking + 1 &&
+        CMTIME_IS_INVALID([[p valueForKey:@"_seekPos"] CMTimeValue]), @"live packet seek did not finish normally");
+
+    later = nil;
+    CMTime retiredTarget = CMTimeMake(92, 24000);
+    [p seek:retiredTarget index:@0 completionHandler:^(BOOL finished) { later = @(finished); }];
+    laterCallback = s[0].pendingSeek;
+    s[0].pendingSeek = nil;
+    NSArray<TestSource *> *replacement = sources(1, NO);
+    p.loadSource = replacement[0];
+    __block id loadResult = nil;
+    NSDictionary *definition = @{@"type": @"progressive"};
+    localAssets(replacement, NO);
+    [p load:definition initialPosition:kCMTimeZero initialIndex:@0 result:^(id value) { loadResult = value; }];
+    NSCAssert([loadResult isKindOfClass:[FlutterError class]] && later == nil &&
+        CMTimeCompare([[p valueForKey:@"_seekPos"] CMTimeValue], retiredTarget) == 0,
+        @"rejected load retired the active seek");
+
+    localAssets(replacement, YES);
+    [p load:definition initialPosition:kCMTimeZero initialIndex:@0 result:^(id value) { loadResult = value; }];
+    NSCAssert([loadResult isKindOfClass:[NSDictionary class]] && queue.currentItem == replacement[0].item &&
+        CMTIME_IS_INVALID([[p valueForKey:@"_seekPos"] CMTimeValue]), @"accepted load retained the obsolete packet seek position");
+    NSUInteger ratesAfterLoad = queue.rateChanges, eventsAfterLoad = p.events.count;
+    dispatch_group_t callback = dispatch_group_create();
+    dispatch_group_async(callback, dispatch_get_global_queue(QOS_CLASS_DEFAULT, 0), ^{ laterCallback(NO); });
+    NSCAssert(dispatch_group_wait(callback, dispatch_time(DISPATCH_TIME_NOW, NSEC_PER_SEC)) == 0 && later == nil,
+        @"a native seek callback resolved through the off-main producer");
+    NSDate *deadline = [NSDate dateWithTimeIntervalSinceNow:1];
+    while (!later && [deadline timeIntervalSinceNow] > 0) {
+        [[NSRunLoop currentRunLoop] runUntilDate:[NSDate dateWithTimeIntervalSinceNow:0.001]];
+    }
+    NSCAssert([later isEqual:@NO] && queue.rateChanges == ratesAfterLoad && p.events.count == eventsAfterLoad,
+        @"superseded cross-item seek mutated its replacement load");
+    [p pause];
+    NSLog(@"PASS: superseded finite WAV seeks preserve the newer target and rate across seek and load (recording queue; no app/audio)");
+}
+
 static void productionBoundaryScenarios(void) {
     unsetenv("READALOUD_QUEUE_PHYSICAL_HEAD_INDEX");
     NSArray<TestSource *> *s = sources(2, NO);
@@ -549,6 +620,7 @@ int main(void) {
         playPositionScenarios(playScenario != NULL);
         if (!playScenario) pcmPacketSeekScenario();
         if (playScenario) return 0;
+        staleFiniteSeekScenario();
         productionBoundaryScenarios();
         NSArray<TestSource *> *s = sources(4, NO);
         NSArray *allItems = @[s[0].item, s[1].item, s[2].item, s[3].item];

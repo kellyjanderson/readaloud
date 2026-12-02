@@ -147,9 +147,12 @@ An explicitly tagged PCM packet supplies its frame count and sample rate to
 the finite local WAV player. Its native item uses precise timing and a rational
 end time in source frames. Native seeks round the position to that source grid
 and perform cross-item seeks even for offsets below the upstream 100 ms
-shortcut. A newer seek, load or disposal prevents an obsolete cross-item packet
-seek callback from changing the playback state. Device rate conversion belongs
-to AVFoundation. The existing queue owner, forward credit, generation checks and
+shortcut. A newer seek, accepted load or disposal retires a previous seek in
+the finite local WAV player. Both same-item and cross-item seek completions
+return to the native method-channel owner before checking the command revision.
+An accepted replacement load clears the outgoing seek position before reading
+the new source. Device rate conversion belongs to AVFoundation. The existing
+queue owner, forward credit, generation checks and
 artifact lifetime remain in force. An underrun waits for the next placement.
 Resuming playback releases the producer to supply following packets while the
 native Play request is pending.
@@ -202,7 +205,11 @@ duplicate Play/results, and default/loop isolation. Set
 `READALOUD_PLAY_POSITION_SCENARIO=startup-lock` to run only the lock/resume/result
 case; `JUST_AUDIO_SOURCE_DIR` can select an older source tree for a negative
 control. The surrogate proves call-path ordering and preserved position policy,
-not the timing or internal locking of a real AVPlayerItem. Other platforms are
+not the timing or internal locking of a real AVPlayerItem. The finite WAV seek
+regression delivers an old same-item completion while another packet owns the
+seek, then delivers an obsolete cross-item failure from a background queue
+after a replacement load. It checks that neither clears the newer position,
+changes playback rate, or publishes a playback event. Other platforms are
 source-gated here, not compiled or runtime-qualified by the macOS fixture.
 
 Adoption still requires the coordinator's comparable running-app A/B captures,
