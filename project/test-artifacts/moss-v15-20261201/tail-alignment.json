@@ -1,0 +1,232 @@
+{
+  "finalTailCosineGate": 0.94,
+  "calibration": {
+    "run": "reader-run-85682",
+    "turn": 1,
+    "trainingSourceFrames": [
+      0,
+      24000
+    ],
+    "tapsPerPhase": 49
+  },
+  "runs": [
+    {
+      "run": "reader-run-85682",
+      "captureSHA256": "2e92334d29aa1a80751b152d8c2c0bc1c0db76f972b659b36e7e8956e3418a18",
+      "captureFrames48kHz": 1219584,
+      "captureTimingSHA256": "9720766457cfb5b32e892a3313b003879cb1d76078a8afb7607a16ee14d22e4b",
+      "readerReceiptSHA256": "158144a8c91301ed4156a1f4f3d5ce911e642867dfebfea8210772172320372d",
+      "runnerReceiptSHA256": "8fc6180fffec8a0434db250331bbc6a744239e0d75bb2b40cd5c45f2f67c4294",
+      "turns": [
+        {
+          "turn": 1,
+          "sourcePacketSHA256": [
+            "7f423b88fcddaab71e0f1a9a1f883d0b4232d06e46f6ae0ea744adf387d0da9a",
+            "b777a5ada532723b58a518ed4cd8e0a414d8f6569e9b1c9b86fa3b28da29d2c3",
+            "0c7e5b1972b66d39c777947cb82ce3793bc70c25401fcd113533a8393c5aaf43",
+            "81baedce01be6d0cd1c7c72501c70402b78357599149ccd1d03dd77b99241269"
+          ],
+          "sourceFrames": 57600,
+          "legacyStartFrame48kHz": 623948,
+          "bodyAlignedStartFrame48kHz": 623948,
+          "phaseCorrectionFrames48kHz": 0,
+          "legacyFullWaveformCosine": 0.9996024974374649,
+          "alignedFullWaveformCosine48kHz": 0.9997541004931495,
+          "tailSourceFrames": [
+            46795,
+            52795
+          ],
+          "legacyTailCosine": 0.9912581144062401,
+          "alignedTailCosine24kHz": 0.9912581144062401,
+          "alignedTailCosine48kHz": 0.9946975261855272,
+          "firstLegacyWindowBelowGate": null,
+          "lastSourceSampleAtMinus94dBFS48kHz": 113595,
+          "lastCaptureSampleAtMinus100dBFS48kHz": 113595,
+          "alignedTailPassed": true,
+          "heldOutTransfer": {
+            "tailCosine": 0.9999981994618664,
+            "tailResidualRelativeToPredicted": 0.0019033450010477386,
+            "tailGainRelativeToPredicted": 1.00014353522303
+          }
+        },
+        {
+          "turn": 2,
+          "sourcePacketSHA256": [
+            "7497980de2abc33316feddf9b0c25b9c0e8e22b5866c30ac92a35677ce87b94a",
+            "0aa62cd7ddcd0bff7d84fe867fd0ebd056722dc1fdc7e146c4b1ce80cb983aa0",
+            "e136b187a4e937341618dc993a07e30e9a1673eef369d1fc279dc1e9120a0ecd",
+            "841dfd4e6376f5a13634669119351616552ca57638b71dba19a51a01766fc02b"
+          ],
+          "sourceFrames": 49920,
+          "legacyStartFrame48kHz": 891212,
+          "bodyAlignedStartFrame48kHz": 891212,
+          "phaseCorrectionFrames48kHz": 0,
+          "legacyFullWaveformCosine": 0.9999184023862862,
+          "alignedFullWaveformCosine48kHz": 0.9999493446028186,
+          "tailSourceFrames": [
+            39031,
+            45031
+          ],
+          "legacyTailCosine": 0.9995398427086838,
+          "alignedTailCosine24kHz": 0.9995398427086838,
+          "alignedTailCosine48kHz": 0.999716664854267,
+          "firstLegacyWindowBelowGate": null,
+          "lastSourceSampleAtMinus94dBFS48kHz": 99839,
+          "lastCaptureSampleAtMinus100dBFS48kHz": 99840,
+          "alignedTailPassed": true,
+          "heldOutTransfer": {
+            "tailCosine": 0.9999998987007833,
+            "tailResidualRelativeToPredicted": 0.0004501341275198766,
+            "tailGainRelativeToPredicted": 1.0000045206902115
+          }
+        },
+        {
+          "turn": 3,
+          "sourcePacketSHA256": [
+            "19009f2d3c66df5707e7502b737b26ec726d44087b4455c7ec4d75c302b54970",
+            "d7c3843855bbc046764ed8563f944707a10facb1e923c0bd9d96ae0cea44190a",
+            "739620f09d18b16a91bd85648a17207992dbf1c87a88441a42c54e3bb907b82b"
+          ],
+          "sourceFrames": 40320,
+          "legacyStartFrame48kHz": 1130828,
+          "bodyAlignedStartFrame48kHz": 1130828,
+          "phaseCorrectionFrames48kHz": 0,
+          "legacyFullWaveformCosine": 0.9998005745295312,
+          "alignedFullWaveformCosine48kHz": 0.9998764383485049,
+          "tailSourceFrames": [
+            31834,
+            37834
+          ],
+          "legacyTailCosine": 0.995384015668001,
+          "alignedTailCosine24kHz": 0.995384015668001,
+          "alignedTailCosine48kHz": 0.9971701734638486,
+          "firstLegacyWindowBelowGate": null,
+          "lastSourceSampleAtMinus94dBFS48kHz": 80639,
+          "lastCaptureSampleAtMinus100dBFS48kHz": 80640,
+          "alignedTailPassed": true,
+          "heldOutTransfer": {
+            "tailCosine": 0.9999991203537835,
+            "tailResidualRelativeToPredicted": 0.0013270158235163627,
+            "tailGainRelativeToPredicted": 1.000039220378814
+          }
+        }
+      ]
+    },
+    {
+      "run": "reader-run-86834",
+      "captureSHA256": "a83743ece08ff77dc513003df83af2dbd49dd67ce9a8df4f4212d1414097b963",
+      "captureFrames48kHz": 763904,
+      "captureTimingSHA256": "b1a659fbd903c9b5cff893746f807df99b85a0d3bce2395fb54f87c72054fe5e",
+      "readerReceiptSHA256": "9eca27c5ffced604ae8158e6e384b36b4775ed9db271d43c0b477376867ec7c6",
+      "runnerReceiptSHA256": "113b426bca623a465802259f19405a08fff98e9a1e402e701e6a0c7bcc0e6ac5",
+      "turns": [
+        {
+          "turn": 1,
+          "sourcePacketSHA256": [
+            "0e7a706c7ab49175d370d340677671dca16c2106abf916913020a6c5406658de",
+            "ca3a5cf238de1b2e1c75420dfafa91347d4e0e21c0384c77984ed3bfe01174e4",
+            "791343b1507b62a3d7f840772d88b0c72bee4623ccb3a60d0ce2d1af2c714568",
+            "c078a14cd397e012894cd4f3dc4bb249d6424fc0da3d7a2ed9e3a6f526b45ad3"
+          ],
+          "sourceFrames": 63360,
+          "legacyStartFrame48kHz": 180050,
+          "bodyAlignedStartFrame48kHz": 180051,
+          "phaseCorrectionFrames48kHz": 1,
+          "legacyFullWaveformCosine": 0.9918579089659477,
+          "alignedFullWaveformCosine48kHz": 0.9997037395002354,
+          "tailSourceFrames": [
+            52430,
+            58430
+          ],
+          "legacyTailCosine": 0.7652286758886861,
+          "alignedTailCosine24kHz": 0.9855081330908245,
+          "alignedTailCosine48kHz": 0.9912075958448221,
+          "firstLegacyWindowBelowGate": {
+            "startSourceFrame": 9600,
+            "endSourceFrame": 10800,
+            "legacyCosine": 0.7931038124044977,
+            "alignedCosine": 0.9934740304784799
+          },
+          "lastSourceSampleAtMinus94dBFS48kHz": 126719,
+          "lastCaptureSampleAtMinus100dBFS48kHz": 126719,
+          "alignedTailPassed": true,
+          "heldOutTransfer": {
+            "tailCosine": 0.9999962695415452,
+            "tailResidualRelativeToPredicted": 0.0027318368233721193,
+            "tailGainRelativeToPredicted": 1.0000375881898036
+          }
+        },
+        {
+          "turn": 2,
+          "sourcePacketSHA256": [
+            "40d426c21f3df4c274ca48ae8b21ea73d9c20abcb3ea3ee219aea1d3edba177c",
+            "567af23988ea971c658fa9312a12069c6b81e93e32d2d1e279e27dbde77d317d",
+            "e6984d907832e991777478c1c46aeef40267c801f346850a6ac9bdcb1734cab7"
+          ],
+          "sourceFrames": 40320,
+          "legacyStartFrame48kHz": 447314,
+          "bodyAlignedStartFrame48kHz": 447315,
+          "phaseCorrectionFrames48kHz": 1,
+          "legacyFullWaveformCosine": 0.995775956807434,
+          "alignedFullWaveformCosine48kHz": 0.9998989945600384,
+          "tailSourceFrames": [
+            30696,
+            36696
+          ],
+          "legacyTailCosine": 0.9898792586922646,
+          "alignedTailCosine24kHz": 0.9995616153783897,
+          "alignedTailCosine48kHz": 0.999724966074873,
+          "firstLegacyWindowBelowGate": {
+            "startSourceFrame": 8400,
+            "endSourceFrame": 9600,
+            "legacyCosine": 0.8543376541014169,
+            "alignedCosine": 0.9808964234581007
+          },
+          "lastSourceSampleAtMinus94dBFS48kHz": 80639,
+          "lastCaptureSampleAtMinus100dBFS48kHz": 80639,
+          "alignedTailPassed": true,
+          "heldOutTransfer": {
+            "tailCosine": 0.9999998915399234,
+            "tailResidualRelativeToPredicted": 0.0004657914299994187,
+            "tailGainRelativeToPredicted": 1.0000062262554024
+          }
+        },
+        {
+          "turn": 3,
+          "sourcePacketSHA256": [
+            "32ab4a8227609e6c9f3bf5ae0ef306a7a407722e758ab8ea14e4321db333dc45",
+            "da79024547b206dc77ef0e6014655ab01c243ec637239833bf0dae31dc52f2d1",
+            "8403641bbf1ce793e5e228b180dfebffd27535ff7748482d19517e147ae85381"
+          ],
+          "sourceFrames": 42240,
+          "legacyStartFrame48kHz": 665428,
+          "bodyAlignedStartFrame48kHz": 665427,
+          "phaseCorrectionFrames48kHz": -1,
+          "legacyFullWaveformCosine": 0.9946212160888165,
+          "alignedFullWaveformCosine48kHz": 0.9998187039473848,
+          "tailSourceFrames": [
+            33533,
+            39533
+          ],
+          "legacyTailCosine": 0.7491618189028688,
+          "alignedTailCosine24kHz": 0.9907806714131826,
+          "alignedTailCosine48kHz": 0.994420532227511,
+          "firstLegacyWindowBelowGate": {
+            "startSourceFrame": 1200,
+            "endSourceFrame": 2400,
+            "legacyCosine": 0.7971107171220814,
+            "alignedCosine": 0.9946994565303606
+          },
+          "lastSourceSampleAtMinus94dBFS48kHz": 84477,
+          "lastCaptureSampleAtMinus100dBFS48kHz": 84477,
+          "alignedTailPassed": true,
+          "heldOutTransfer": {
+            "tailCosine": 0.9999977483366058,
+            "tailResidualRelativeToPredicted": 0.002123615418452672,
+            "tailGainRelativeToPredicted": 1.0000756259350647
+          }
+        }
+      ]
+    }
+  ]
+}
