@@ -1,5 +1,9 @@
 part of 'reader_controller.dart';
 
+const _qualifiedFishCutsEnabled = bool.fromEnvironment(
+  'READALOUD_QUALIFIED_FISH_CUTS',
+);
+
 /// Main-isolate owner of chapter discovery, publication and synthesis
 /// admission. The source cursor, provider, cache and route projection share a
 /// single sequential demand. Pausing transport only cancels its admission wait.
@@ -43,6 +47,7 @@ extension _ReaderChapterAnalysis on ReaderController {
     _chapterSpeakers.clear();
     _chapterProtectedSpans.clear();
     _fishSceneBoundaries.clear();
+    _qualifiedFishSentenceCuts.clear();
     _signalChapterAnalysis();
     characterAnalysis.invalidateWindow();
   }
@@ -262,7 +267,16 @@ extension _ReaderChapterAnalysis on ReaderController {
     if (!owns()) return;
     final pending = _chapterPending!;
     final window = pending.window;
-    final boundaries = await projectFishSceneBoundaries(pending, result);
+    final projection = await projectFishChapter(
+      pending,
+      result,
+      qualifiedCutRequest:
+          _qualifiedFishCutsEnabled &&
+              _audioBook == null &&
+              request.sourceRevision == _characterSourceRevision
+          ? request
+          : null,
+    );
     if (!owns()) return;
     bool apply = false;
     // If an authored correction arrived during projection, reread the
@@ -293,7 +307,15 @@ extension _ReaderChapterAnalysis on ReaderController {
     if (!apply) {
       throw StateError('Character corrections changed during analysis.');
     }
-    _fishSceneBoundaries.addAll(boundaries);
+    _fishSceneBoundaries.addAll(projection.boundaries);
+    if (_qualifiedFishCutsEnabled &&
+        request.sourceRevision == _characterSourceRevision) {
+      // A newer admitted projection may withdraw a previously eligible cut.
+      for (final id in window.targetSegmentIds) {
+        _qualifiedFishSentenceCuts.remove(id);
+      }
+      _qualifiedFishSentenceCuts.addAll(projection.qualifiedSentenceCuts);
+    }
     _chapterProtectedSpans.addAll(window.protectedSpanIds);
     _chapterSegments.addAll(window.targetSegmentIds);
     if (pending.endsChapter) {

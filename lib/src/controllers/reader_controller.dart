@@ -191,6 +191,7 @@ class ReaderController extends ChangeNotifier {
   final _chapterSpeakers = <String>{};
   final _chapterProtectedSpans = <String>{};
   final _fishSceneBoundaries = <String, FishSceneBoundary>{};
+  final _qualifiedFishSentenceCuts = <String, QualifiedFishSentenceCuts>{};
   final _chapterPreferenceWrites = Lock();
   String? _analysisContentSource;
   String get _characterSourceRevision =>
@@ -5443,6 +5444,14 @@ class ReaderController extends ChangeNotifier {
           for (final segment in document.speechDocument.segments)
             segment.segmentId: ?_fishSceneBoundaries[segment.segmentId],
       },
+      qualifiedFishSentenceCuts: Map.unmodifiable({
+        if (useChapterAnalysis &&
+            _audioBook == null &&
+            _qualifiedFishCutsEnabled)
+          for (final segment in document.speechDocument.segments)
+            if (_readyChapterSegments.contains(segment.segmentId))
+              segment.segmentId: ?_qualifiedFishSentenceCuts[segment.segmentId],
+      }),
       routes: assignments == null
           ? null
           : CastAwareSpeechRouteInput(
