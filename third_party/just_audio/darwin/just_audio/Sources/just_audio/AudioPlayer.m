@@ -994,6 +994,7 @@ static NSString *readAloudAuditIdentity(id object) {
     }
     _readAloudPendingFinalCompletion = nil;
     _readAloudSeekRevision++;
+    if (_readAloudFiniteLocalWavQueue) _seekPos = kCMTimeInvalid;
     if (_queueBoundaryAuditEnabled && [self queueBoundaryAuditCanRecord]) {
         _queueBoundaryAuditRevision++;
         [self queueBoundaryAudit:@"load.entry" item:nil details:nil];
@@ -1716,6 +1717,22 @@ static NSString *readAloudAuditIdentity(id object) {
     }
 }
 
+- (void)seekSource:(IndexedAudioSource *)source to:(CMTime)position completion:(void (^)(BOOL))completion {
+    if (!_readAloudFiniteLocalWavQueue) {
+        [source seek:position completionHandler:completion];
+        return;
+    }
+    [source seek:position completionHandler:^(BOOL finished) {
+        // Resolve finite WAV seeks on the method-channel owner. The revision
+        // must be checked there, after any intervening command has run.
+        if ([NSThread isMainThread]) {
+            completion(finished);
+        } else {
+            dispatch_async(dispatch_get_main_queue(), ^{ completion(finished); });
+        }
+    }];
+}
+
 - (void)seek:(CMTime)position index:(NSNumber *)newIndex completionHandler:(void (^)(BOOL))completionHandler {
     _readAloudPendingFinalCompletion = nil;
     NSUInteger revision = ++_readAloudSeekRevision;
@@ -1762,8 +1779,8 @@ static NSString *readAloudAuditIdentity(id object) {
                 [self enterBuffering:@"seek to index"];
                 [self updatePosition];
                 [self broadcastPlaybackEvent];
-                [source seek:position completionHandler:^(BOOL finished) {
-                    if (exactPacket && revision != self->_readAloudSeekRevision) {
+                [self seekSource:source to:position completion:^(BOOL finished) {
+                    if (self->_readAloudFiniteLocalWavQueue && revision != self->_readAloudSeekRevision) {
                         if (completionHandler) completionHandler(NO);
                         return;
                     }
@@ -1826,7 +1843,11 @@ static NSString *readAloudAuditIdentity(id object) {
         [self enterBuffering:@"seek"];
         [self updatePosition];
         [self broadcastPlaybackEvent];
-        [_indexedAudioSources[_index] seek:position completionHandler:^(BOOL finished) {
+        [self seekSource:_indexedAudioSources[_index] to:position completion:^(BOOL finished) {
+            if (self->_readAloudFiniteLocalWavQueue && revision != self->_readAloudSeekRevision) {
+                if (completionHandler) completionHandler(NO);
+                return;
+            }
             [self updatePosition];
             if (self->_playing) {
                 // If playing, buffering will be detected either by:
@@ -1868,6 +1889,7 @@ static NSString *readAloudAuditIdentity(id object) {
 - (void)dispose:(BOOL)calledFromDealloc {
     _readAloudSeekRevision++;
     _readAloudPendingFinalCompletion = nil;
+    if (_readAloudFiniteLocalWavQueue) _seekPos = kCMTimeInvalid;
     if (_queueBoundaryAuditEnabled && [self queueBoundaryAuditCanRecord]) {
         [self queueBoundaryAudit:@"dispose.entry" item:nil details:@{@"calledFromDealloc": @(calledFromDealloc)}];
         _queueBoundaryAuditDisposed = YES;
