@@ -22,7 +22,7 @@ class ReadAloudApp extends StatefulWidget {
 
 class _ReadAloudAppState extends State<ReadAloudApp> {
   late final ReaderController _controller =
-      widget.controller ?? ReaderController();
+      widget.controller ?? ReaderController(deferInitialSynthesis: true);
 
   ThemeData _buildLightTheme() {
     const tokens = ReadAloudThemeTokens.light;
@@ -320,7 +320,15 @@ class _ReadAloudAppState extends State<ReadAloudApp> {
       animation: _controller,
       builder: (context, _) {
         final status = _controller.statusMessage;
-        final toastMessage = status == null
+        // Preparation already has an inline owner. A duplicate toast covers
+        // its measured progress and can outlive the operation it describes.
+        final inlineStatus =
+            _controller.statusOwnedByInlineFailure ||
+            _controller.isInitializing ||
+            _controller.speechResourceProgress != null ||
+            _controller.isPreparingDocument ||
+            status == _controller.startupError;
+        final toastMessage = status == null || inlineStatus
             ? null
             : sanitizeReaderStatusMessage(status);
         return MaterialApp(

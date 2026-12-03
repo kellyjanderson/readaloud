@@ -1,52 +1,54 @@
 # Read Aloud
 
-A local-first Flutter reader for long-form text-to-speech using Kokoro by default. Import documents, listen with narrator and character voices, follow the spoken text, and export audio.
+A local-first Flutter reader for long-form text-to-speech. Import documents, listen with narrator and character voices, follow the spoken text, and export audio.
 
-For local Apple Silicon evaluation of Qwen3-TTS, Voxtral TTS, or MOSS-TTS,
+For local Apple Silicon evaluation of Fish Audio Drama 3, Qwen3-TTS, Voxtral TTS, or MOSS-TTS,
 see [MLX TTS engine setup](docs/mlx-tts-engines.md).
 
 ## Required reading experience
 
 These are product requirements, not claims that the current build meets them:
 
-- **Sound within two seconds of opening the app:** when Play is requested promptly with a document available, smooth, uninterrupted speech must begin within two seconds, regardless of document size. Measure from opening, not from the end of preparation.
+- **Document loading.** Verify that first loads and reusable `.radoc` books reach speech through normal use. Startup, load, and input timing measurements are optional until the native Dart speech bindings and required runtime migration are complete. [Release scope](https://github.com/kellyjanderson/readaloud/issues/122#issuecomment-7242850979)
 - **Always responsive:** controls and the reading surface remain responsive during every background operation. Pending playback remains cancellable; obsolete work must never start unexpected speech.
 - **Everything about reading is dynamic:** acquisition, parsing, normalization, display/position mapping, analysis, pronunciation and delivery planning, voice binding, synthesis, buffering and persistence advance incrementally as needed. Whole-document completion must not gate first speech. Character discovery is one example of this rule, not its scope.
-- **Truthful progress:** operations exceeding one or two seconds show dynamic progress based on actual completed work, with honest totals, stages and waiting/failure states. No fabricated percentages or 100% while the operation still blocks readiness.
+- **Truthful progress:** operations that keep the user waiting show dynamic progress based on actual completed work, with honest totals, stages and waiting/failure states. No fabricated percentages or 100% while the operation still blocks readiness.
 - **Reusable, directed `.radoc`:** automatically persist processed input for second-run reuse, preserve inflection and other speech-direction annotations, and support the long-term goal of publishing books with voice direction.
 
 The [product definition](project/product-definition.md) defines these standing expectations. [Issue #83](https://github.com/kellyjanderson/readaloud/issues/83) records source findings, implementation gaps and required acceptance evidence. Current architecture documents implemented behavior separately.
 
 ## Project status
 
-macOS on Apple Silicon is the current functional target. Other Flutter platform folders are retained but are not qualified. The cleanup baseline consolidates the RC2 reader, local MLX engines, full-document display and the visual acceptance runner. It is a development checkpoint, not a claim that all reading-experience requirements pass.
+macOS on Apple Silicon is the current functional target; other Flutter platform folders are retained but unqualified. This development branch includes the reader, local speech engines, audio-only `.radoc` books and model switching. It is integrated work toward [release #122](https://github.com/kellyjanderson/readaloud/issues/122), not a published or fully qualified release.
 
-Speaker attribution is heuristic. Current architecture records implementation and evidence limits. Sustained audio continuity, launch timing and human acceptance remain tracked in [RC2 qualification](https://github.com/kellyjanderson/readaloud/issues/91). [Drama 3 integration](https://github.com/kellyjanderson/readaloud/issues/111), live model switching and their concurrency repairs follow this baseline; they are not implemented by the cleanup tag.
+The [engine support matrix](docs/mlx-tts-engines.md#support-and-evidence) distinguishes Settings choices, source coverage, bounded native results and distribution. Fish bf16/8-bit/4-bit have M5 Max/128 GiB software-output and lifecycle evidence; physical M3 qualification and current human listening/usability remain open. Earlier bounded Drama scene listening does not certify this candidate or all voices. Attribution preserves uncertainty and manual Character choices; optional ModernBookNLP analysis has its own evidence limits.
+
+The [S7/S8 evidence receipt](https://github.com/kellyjanderson/readaloud/issues/112#issuecomment-6816503511) records first/reusable document loads of 2,099.705/525.851 ms after separately measured startup, passing the ten-/five-second load limits on that fixture. First launch to emitted speech was 6,317.906 ms, so the two-second launch goal remains unmet. These observations do not establish arbitrary-document, physical-output or release acceptance; [remaining integrated acceptance](https://github.com/kellyjanderson/readaloud/issues/91) stays explicit.
 
 ## Features
 
 - Import plain text, Markdown, HTML, EPUB, PDF, DOCX and RTF.
 - Use local speech generation with narrator/character casting and manual voice assignments.
 - Follow spoken text, navigate playback, and restore file-backed reading position.
-- Export WAV audio and run headless pronunciation/sentence probes.
+- Save audio-only `.radoc` books and export WAV audio; run headless pronunciation/sentence probes.
 
 ## Development quick start
 
-The documented baseline is Flutter **3.41.5** and Dart **3.11.3**. Install a matching native SDK, Xcode and CocoaPods for macOS.
+The launcher bootstraps Flutter **3.41.5** and Dart **3.11.3** for your Mac automatically. It downloads the official SDK, verifies its pinned SHA-256 and architecture, and keeps the SDK and package cache writable under ignored `.readaloud-tools/`. No preinstalled Flutter, `.flutter-sdk/`, global package cache or generated build cache is required. Install Xcode and CocoaPods for the native macOS toolchain; the first run needs network access.
 
 ```sh
 git clone https://github.com/kellyjanderson/readaloud.git
 cd readaloud
-flutter pub get
+tools/flutter pub get
 ```
 
-For the default Kokoro engine, place a compatible model at `assets/kokoro/model/kokoro-v1.0.onnx`; see [model setup](assets/kokoro/model/README.md). For MLX engines, install the [arm64 runtime](docs/mlx-tts-engines.md) and select the engine in Settings. Model weights download separately and are not in Git. The app uses a [vendored ONNX plugin override](third_party/flutter_onnxruntime/pubspec.yaml).
+For Kokoro, place a compatible model at `assets/kokoro/model/kokoro-v1.0.onnx`; see [model setup](assets/kokoro/model/README.md). For MLX engines, install the [arm64 runtime before building](docs/mlx-tts-engines.md#local-macos-release-packaging), then select the engine in Settings. A successful build that omitted this optional runtime supports Kokoro only; it is not a Drama-capable candidate. Model weights download separately and are not in Git. The app uses a [vendored ONNX plugin override](third_party/flutter_onnxruntime/pubspec.yaml).
 
 ```sh
-flutter run -d macos
+tools/flutter run -d macos
 ```
 
-See [reading and voice choices](docs/reading-and-voice-choices.md) for Current/Pending behavior and [development and verification](docs/development.md) for checks and build instructions. The ignored local SDK/build caches are not clean-clone prerequisites.
+`tools/flutter` without arguments launches the macOS app; `tools/flutter -d macos` also accepts the launch shorthand. See [reading and voice choices](docs/reading-and-voice-choices.md) and [development and verification](docs/development.md).
 
 ## Repository guide
 
@@ -54,11 +56,16 @@ See [reading and voice choices](docs/reading-and-voice-choices.md) for Current/P
 | --- | --- |
 | `lib/`, `test/` | Application source and tests |
 | `assets/`, `third_party/` | Bundled resources and vendored dependencies |
+| [tools](tools/README.md) | Launcher, packaging and qualification commands |
 | [docs](docs/README.md) | Human setup and maintenance guidance |
 | [architecture](project/architecture/README.md) | Current implementation and evidence locations |
 | [GitHub planning](docs/project-management.md) | Working design, execution slices and orchestrator handoffs |
+| [interim designs](project/interim/README.md) | Versioned design drafts and published revisions awaiting reconciliation |
 | [legacy contracts](project/specifications/README.md) | Retained detailed behavior references |
 | [archive](project/archive/README.md) | Superseded specifications and historical snapshots |
+
+See [repository layout and local files](docs/repository-layout.md) for the purpose
+of platform folders, legacy contracts and ignored SDK/build/model directories.
 
 ## Contributing and support
 

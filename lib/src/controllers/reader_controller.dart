@@ -1,4 +1,19 @@
+import '../models/engine_session.dart';
+import '../models/reader_operation.dart';
+import '../models/character.dart';
+import '../services/modernbooknlp_character_adapter.dart';
+import '../services/modernbooknlp_chapters.dart';
+import '../services/modernbooknlp_window.dart';
+import '../services/character_route_refinement.dart';
+import '../services/document_analysis_record.dart';
+import '../services/modernbooknlp_analysis.dart';
+import '../services/modernbooknlp_provider.dart';
+import '../services/modernbooknlp_runtime.dart';
+import '../services/character_analysis_adapter.dart';
+import '../services/work_character_store.dart';
+import '../models/speech_engine_catalog.dart';
 import '../services/speech_planning_supervisor.dart';
+import '../services/speech_audio_packet.dart';
 import '../services/voice_assignment_coordinator.dart';
 import '../models/voice_assignment_state.dart';
 import 'dart:async';
@@ -19,6 +34,7 @@ import 'package:path_provider/path_provider.dart';
 
 import '../models/document_import_exception.dart';
 import '../models/document_preparation.dart';
+import '../models/document_voice_attribution.dart';
 import '../models/prepared_voice_binding.dart';
 import '../models/cast_voice_assignment.dart';
 import '../models/character_cast_registry.dart';
@@ -38,7 +54,6 @@ import '../models/voice_session_realization.dart';
 import '../models/voice_preview_state.dart';
 import '../models/voice_profile.dart';
 import '../services/cast_aware_speech_route_service.dart';
-import '../services/cast_voice_assignment_service.dart';
 import '../services/default_tts_engine.dart';
 import '../services/document_access_service.dart';
 import '../services/document_import_service.dart';
@@ -47,6 +62,7 @@ import '../services/english_pronunciation_profile_selector.dart';
 import '../services/playback_instrumentation_service.dart';
 import '../services/pronunciation_resource_layering_service.dart';
 import '../services/reader_preferences_service.dart';
+import '../services/qualified_engine_selection_service.dart';
 import '../services/reader_document_repository.dart';
 import '../services/file_source_revision.dart';
 import '../services/reader_document_serialization_service.dart';
@@ -54,16 +70,23 @@ import '../services/reader_document_codec.dart';
 import '../services/share_intake_service.dart';
 import '../services/spoken_selection_mapper_service.dart';
 import '../services/tts_engine.dart';
+import '../models/native_speech_turn.dart';
+import '../models/radoc_audio_manifest.dart';
+import '../services/radoc_audio_package.dart';
+import '../services/radoc_export_staging.dart';
+import '../services/audio_artifact_store.dart';
+import '../services/rendered_scene_repository.dart';
+import 'package:synchronized/synchronized.dart';
+import '../services/synthesis_boundary_policy.dart';
+import '../models/speech_annotation.dart';
+
+part 'reader_audio_book.dart';
+part 'reader_audio_book_export.dart';
+part 'reader_chapter_analysis.dart';
 
 class ReaderController extends ChangeNotifier {
   static const int preparedRangeCapacity = 8;
-  static const Set<String> _knownTtsEngineIds = <String>{
-    'kokoro',
-    'qwen3_tts_1_7b',
-    'qwen3_tts_base_1_7b',
-    'voxtral_4b',
-    'moss_tts_8b',
-  };
+  static final Set<String> _knownTtsEngineIds = speechEngineLabels.keys.toSet();
   static const Duration _healthyFollowerUpdateInterval = Duration(
     milliseconds: 100,
   );
@@ -79,14 +102,22 @@ class ReaderController extends ChangeNotifier {
   static const int _followerHardResyncWordDelta = 10;
 
   ReaderController({
+    ModernBookNlpAnalysis? characterAnalysis,
     DocumentImportService? importer,
     DocumentPreparationSupervisor? preparationSupervisor,
     ReaderDocumentRepository? documentRepository,
     DocumentAccessService? documentAccessService,
     ReaderPreferencesService? preferencesService,
+    QualifiedEngineSelectionService? defaultEngineSelection,
     TtsEngine? ttsEngine,
+    TtsEngine Function(String, int)? engineFactory,
     bool enablePlatformIntakeChannels = true,
-  }) : _preparation =
+    this.deferInitialSynthesis = false,
+    RenderedSceneRepository? renderedSceneRepository,
+  }) : characterAnalysis =
+           characterAnalysis ??
+           ModernBookNlpAnalysis.withRuntime(createModernBookNlpProvider),
+       _preparation =
            preparationSupervisor ??
            DocumentPreparationSupervisor(
              testImporter: importer,
@@ -99,10 +130,75 @@ class ReaderController extends ChangeNotifier {
        _documentAccessService =
            documentAccessService ?? createDocumentAccessService(),
        _preferencesService = preferencesService ?? ReaderPreferencesService(),
+       _defaultEngineSelection =
+           defaultEngineSelection ?? QualifiedEngineSelectionService(),
+       _engineFactory = engineFactory,
        _providedTtsEngine = ttsEngine,
        _ttsEngine = ttsEngine ?? createDefaultTtsEngine(),
        _enablePlatformIntakeChannels = enablePlatformIntakeChannels,
-       _document = ReaderDocument.sample();
+       _document = ReaderDocument.sample(),
+       _renderedScenes = renderedSceneRepository {
+    this.characterAnalysis.prepareWhenIdle = false;
+    this.characterAnalysis.onResult = _acceptChapterAnalysis;
+    this.characterAnalysis.addListener(_onChapterAnalysisChanged);
+  }
+
+  final ModernBookNlpAnalysis characterAnalysis;
+  final bool deferInitialSynthesis;
+  bool _synthesisInitialized = false;
+  _ReaderAudioBook? _audioBook;
+  Future<void>? _audioBookRetirement;
+  int? _audioGapWord;
+  bool get hasPublishedAudio => _audioBook != null;
+  RenderedSceneRepository? _renderedScenes;
+  final Lock _renderedScenePublicationLock = Lock();
+  Future<void>? _renderedScenePublication;
+  void _notifyAudioBookChanged() => notifyListeners();
+  void _notifyChapterAnalysisChanged() => notifyListeners();
+  ModernBookNlpChapters? _chapterCursor;
+  ModernBookNlpChapters? _priorityChapterCursor;
+  (int, int)? _nextChapterPriority;
+  ModernBookNlpChapterWindow? _chapterPending;
+  ModernBookNlpRequest? _chapterRequest;
+  Future<void>? _chapterDriver;
+  Completer<void> _chapterCancellation = Completer<void>();
+  Completer<void> _chapterSourceCancellation = Completer<void>();
+  Completer<void> _chapterAnalysisChanged = Completer<void>();
+  String? _chapterScanFailure;
+  bool _chapterScanComplete = false;
+  bool _useLegacyPortableAnalysis = false;
+  String? _legacyAnalysisWindowId;
+  int _completedChapterCount = 0;
+  final _chapterSegments = <String>{};
+  final _readyChapterSegments = <String>{};
+  final _chapterQuoteRoutes = <String, List<CharacterDialogueReference>>{};
+  final _pendingChapterSpeakers = <String>{};
+  final _chapterSpeakers = <String>{};
+  final _chapterProtectedSpans = <String>{};
+  final _fishSceneBoundaries = <String, FishSceneBoundary>{};
+  final _chapterPreferenceWrites = Lock();
+  String? _analysisContentSource;
+  String get _characterSourceRevision =>
+      _analysisContentSource ??
+      _activeSourceRevision ??
+      _voicePreferenceDocumentId;
+
+  Future<void> setChapterAnalysisEnabled(bool enabled) async {
+    if (enabled) {
+      characterAnalysis.enable();
+    } else {
+      unawaited(characterAnalysis.stop());
+    }
+    try {
+      await _chapterPreferenceWrites.synchronized(
+        () => _preferencesService.saveChapterAnalysisEnabled(enabled),
+      );
+    } catch (error) {
+      if (_disposed) return;
+      _statusMessage = 'Could not save the chapter analysis preference: $error';
+      notifyListeners();
+    }
+  }
 
   DocumentPreparationSupervisor _preparation;
   final bool _useDefaultRepository;
@@ -189,7 +285,114 @@ class ReaderController extends ChangeNotifier {
   final Map<String, CastEntry> _discoveredCast = {};
   final Map<String, String> _castRedirects = {};
   final Map<PreparationStage, PreparationProgress> _preparationProgress = {};
-  final Map<PreparationStage, int> _stageGenerations = {};
+  final Map<String, int> _stageGenerations = {};
+  final _operations = ReaderOperationProjection();
+  final _operationAttempts = <String, String>{};
+  final _preparationRetryLinks = <String, String>{};
+  List<ReaderOperation> get feedbackOperations => _operations.operations;
+
+  void clearFeedbackFailure(ReaderOperation expected) {
+    if (expected.ownerKind != OperationOwnerKind.readingStage ||
+        !_operations.clearFailure(expected)) {
+      return;
+    }
+    if (_statusOperationKey == expected.key) _statusMessage = null;
+    notifyListeners();
+  }
+
+  bool _recordOperation(ReaderOperation operation) {
+    final previous = _operations.currentInLane(operation.lane);
+    final retryOf = previous?.key == operation.key
+        ? previous?.retryOf
+        : previous?.state == OperationState.failed
+        ? previous?.operationId
+        : null;
+    if (retryOf != null && operation.retryOf == null) {
+      operation = operation.withState(
+        operation.state,
+        retryOf: retryOf,
+        updatedAt: operation.updatedAt,
+      );
+    }
+    final known = _operationAttempts[operation.lane];
+    final accepted = known == operation.key
+        ? _operations.update(operation)
+        : _operations.begin(operation);
+    if (accepted) _operationAttempts[operation.lane] = operation.key;
+    return accepted;
+  }
+
+  void _recordPreparationOutcome(
+    DocumentPreparationRequest request,
+    OperationState state, {
+    String? error,
+  }) {
+    _recordOperation(
+      ReaderOperation(
+        operationId: request.operationId,
+        ownerKind: OperationOwnerKind.document,
+        ownerEpoch: request.revision,
+        stage: 'preparation',
+        state: state,
+        completedUnits: _publicationSequence,
+        unit: 'ranges',
+        updatedAt: DateTime.now(),
+        error: error,
+        retryOf: _preparationRetryLinks[request.operationId],
+        recoveryActions: state == OperationState.failed
+            ? [OperationRecoveryAction.retry]
+            : state.isTerminal
+            ? const []
+            : [OperationRecoveryAction.cancel],
+      ),
+    );
+  }
+
+  bool _recordPreparationProgress(
+    PreparationProgress progress, {
+    required String operationId,
+    required int epoch,
+    int attempt = 0,
+    OperationOwnerKind ownerKind = OperationOwnerKind.document,
+    String? scope,
+  }) {
+    var owned = progress.owned(
+      operationId: operationId,
+      ownerEpoch: epoch,
+      scope: scope,
+      retryOf: _preparationRetryLinks[operationId],
+      attempt: attempt,
+    );
+    var operation = owned.toOperation(ownerKind: ownerKind);
+    final previous = _operations.operations
+        .where((p) => p.lane == operation.lane)
+        .firstOrNull;
+    if (previous?.state == OperationState.failed &&
+        previous?.key != operation.key &&
+        operation.retryOf == null) {
+      owned = owned.owned(
+        operationId: operationId,
+        ownerEpoch: epoch,
+        retryOf: previous!.operationId,
+      );
+      operation = owned.toOperation(ownerKind: ownerKind);
+    }
+    if (ownerKind == OperationOwnerKind.readingStage &&
+        operation.state == OperationState.failed) {
+      // Stage owners do not share the document or model retry procedure. A
+      // user may clear their summary and invoke the original action again.
+      operation = operation.withState(
+        operation.state,
+        recoveryActions: const [OperationRecoveryAction.clear],
+        updatedAt: operation.updatedAt,
+      );
+    }
+    final accepted = _recordOperation(operation);
+    if (!accepted) return false;
+    _preparationProgress[progress.stage] = owned;
+    return true;
+  }
+
   Completer<void>? _rangeCredit;
   bool _preparationComplete = true;
   bool _hasCompleteDocumentSnapshot = true;
@@ -201,6 +404,9 @@ class ReaderController extends ChangeNotifier {
   String? _startupError;
   Future<void>? _engineStartup;
   int _startupRevision = 0;
+  int? _startupDocumentRevision;
+  bool get _startupSupersededByBook =>
+      _audioBook != null && _startupDocumentRevision != _documentRevision;
   bool _pendingPlayUntilReady = false;
   final Completer<void> _intakeReady = Completer<void>();
   final Completer<void> _preferencesReady = Completer<void>();
@@ -231,9 +437,11 @@ class ReaderController extends ChangeNotifier {
   Future<void> cancelDocumentPreparation() async {
     if (_disposed || (!_isImporting && _preparationComplete)) return;
     ++_documentRevision;
-    ++_playbackIntent;
+    _advancePlaybackIntent();
     _preparation.cancel();
     _planning.cancel();
+    _operations.cancelOwner(OperationOwnerKind.document);
+    _operations.cancelOwner(OperationOwnerKind.readingStage);
     _preparationFailed = true;
     _preparationError = StateError('Document preparation cancelled.');
     _pendingPlayUntilReady = false;
@@ -328,6 +536,8 @@ class ReaderController extends ChangeNotifier {
   ) async {
     final request = _activePreparationRequest;
     if (request == null) return null;
+    final book = _audioBook;
+    if (book != null) return _readAudioBookRange(book, sequence, revision);
     bool current() => !_disposed && revision == _documentRevision;
     while (current()) {
       // Capture before any await/credit grant, so a publication cannot be lost.
@@ -339,7 +549,7 @@ class ReaderController extends ChangeNotifier {
       if (sequence <= _publicationSequence) {
         final repository = _preparation.repository;
         final cache = await repository?.open(
-          sourceKey: request.effectiveSourceRevision,
+          sourceKey: request.preparedCacheKey,
           sourceRevision: request.effectiveSourceRevision,
         );
         if (!current()) return null;
@@ -365,7 +575,8 @@ class ReaderController extends ChangeNotifier {
 
   bool get hasCompleteDocumentSnapshot =>
       _documentPrepared &&
-      (_hasCompleteDocumentSnapshot ||
+      (_audioBook?.book.manifest.preparationComplete == true ||
+          _hasCompleteDocumentSnapshot ||
           (_preparationComplete &&
               _activeSourceRevision != null &&
               _preparation.repository != null));
@@ -374,9 +585,28 @@ class ReaderController extends ChangeNotifier {
       _resumeAfterPreparation &&
       (_pendingPlayUntilReady ||
           _playbackStartPending ||
-          _playbackStartDriver != null);
+          _playbackStartDriver != null ||
+          _startupStop != null);
   List<CastEntry> get discoveredCastEntries =>
       List.unmodifiable(_discoveredCast.values);
+
+  /// Session-wide evidence shared by casting UI and newly admitted speech.
+  /// Already captured playback contexts and bindings remain immutable.
+  CharacterCastRegistry get characterCastRegistry => _discoveredCast.isEmpty
+      ? _document.characterCastRegistry
+      : CharacterCastRegistry(
+          documentId: sessionDocumentId,
+          registryVersion: _document.characterCastRegistry.registryVersion,
+          entries: _discoveredCast.values.toList(growable: false),
+          castIdRedirects: _castRedirects,
+        );
+  CharacterCastRegistry get voiceCastRegistry =>
+      _usesChapterVoiceRoutes && _audioBook == null
+      ? characterCastRegistry.forSpeakingCast(_chapterSpeakers)
+      : characterCastRegistry;
+  bool get isVoiceCastComplete => _usesChapterVoiceRoutes && _audioBook == null
+      ? _chapterScanComplete
+      : _preparationComplete;
   Map<String, String> get castIdRedirects => Map.unmodifiable(_castRedirects);
   String get sessionDocumentId =>
       _sessionDocumentId ?? _document.displayDocument.documentId;
@@ -399,27 +629,15 @@ class ReaderController extends ChangeNotifier {
     }
     final previous = sessionDocumentId;
     final canonical = migration.canonicalDocumentId;
-    final choices = _storedDocumentCastVoiceAssignments[previous];
-    if (choices != null) {
-      final canonicalChoices = _storedDocumentCastVoiceAssignments.putIfAbsent(
-        canonical,
-        () => {},
-      );
-      for (final choice in choices.entries) {
-        final currentEdit = _preparedDocumentRevision == _documentRevision
-            ? _castVoiceOverrides[choice.key]
-            : null;
-        if (currentEdit != null) {
-          canonicalChoices[choice.key] = currentEdit;
-        } else {
-          canonicalChoices.putIfAbsent(choice.key, () => choice.value);
-        }
-      }
-    }
+    final preferenceOwner = _voicePreferenceDocumentId;
+    _characters.associate(preferenceOwner, canonical);
     _documentIdentityRedirects[previous] = canonical;
     _sessionDocumentId = canonical;
-    // Retain provisional keys for recovery; canonical preferences take
-    // precedence on replay. Current overrides and active speech remain intact.
+    if (_activeSourceRevision case final source?) {
+      _sourceVoiceDocumentIds[source] = canonical;
+    }
+    // Retain provisional keys for recovery; subsequent replay uses the updated
+    // canonical owner. Current overrides and active speech remain intact.
     await _persistPreferences();
     if (!_disposed) notifyListeners();
     return true;
@@ -437,12 +655,18 @@ class ReaderController extends ChangeNotifier {
     watchSession: _watchSession,
     stage: stage,
     generation: _stageGenerations.update(
-      stage,
+      '${stage.name}:$scope',
       (value) => value + 1,
       ifAbsent: () => 1,
     ),
     scope: scope,
   );
+
+  String _readingStageOperationId(
+    ReadingStageTicket ticket, {
+    int? generation,
+  }) =>
+      '${ticket.ownerId}:${ticket.documentRevision}:${ticket.producerId}:${generation ?? ticket.generation}:${ticket.scope}';
 
   /// Main-isolate publication route for planning/resources and the downstream
   /// synthesis/persistence owners. Counts are supplied by completed work.
@@ -456,21 +680,32 @@ class ReaderController extends ChangeNotifier {
         ticket.sourceRevision != '$_preparationOwner:$_documentRevision' ||
         ticket.watchSession != _watchSession ||
         ticket.stage != progress.stage ||
-        ticket.generation != _stageGenerations[ticket.stage]) {
+        ticket.generation !=
+            _stageGenerations['${ticket.stage.name}:${ticket.scope}']) {
       return;
     }
-    _preparationProgress[ticket.stage] = PreparationProgress(
-      stage: progress.stage,
-      state: progress.state,
-      completed: progress.completed,
-      total: progress.total,
-      unit: progress.unit,
-      discovered: progress.discovered,
-      waitingReason: progress.waitingReason,
-      error: progress.error,
-      workRevision: '${ticket.producerId}:${ticket.generation}',
-      scope: ticket.scope,
+    final accepted = _recordPreparationProgress(
+      PreparationProgress(
+        stage: progress.stage,
+        state: progress.state,
+        completed: progress.completed,
+        total: progress.total,
+        unit: progress.unit,
+        discovered: progress.discovered,
+        waitingReason: progress.waitingReason,
+        error: progress.error,
+        workRevision: '${ticket.producerId}:${ticket.generation}',
+        scope: ticket.scope,
+        operationState: progress.operationState,
+        updatedAt: progress.updatedAt,
+        retryOf: progress.retryOf,
+      ),
+      operationId: _readingStageOperationId(ticket),
+      epoch: ticket.documentRevision,
+      ownerKind: OperationOwnerKind.readingStage,
+      attempt: ticket.generation,
     );
+    if (!accepted) return;
     notifyListeners();
   }
 
@@ -506,6 +741,13 @@ class ReaderController extends ChangeNotifier {
   int? _assignmentReplayWord;
   bool _applyingVoiceAssignments = false;
   int _playbackIntent = 0;
+  Completer<void> _playbackCancellation = Completer<void>();
+  int _advancePlaybackIntent() {
+    _playbackCancellation.complete();
+    _playbackCancellation = Completer<void>();
+    return ++_playbackIntent;
+  }
+
   bool _playbackStartPending = false;
   Future<void>? _playbackStartDriver;
   Future<void>? _startupStop;
@@ -546,7 +788,7 @@ class ReaderController extends ChangeNotifier {
     }
     _applyingVoiceAssignments = true;
     _explicitVoiceRebuffer = true;
-    final applyIntent = ++_playbackIntent;
+    final applyIntent = _advancePlaybackIntent();
     final documentRevision = _documentRevision;
     _resumeAfterPreparation = true;
     _currentWordIndex = _assignmentReplayWord!;
@@ -567,6 +809,12 @@ class ReaderController extends ChangeNotifier {
       _invalidateResourceBindings();
       await startPlayback();
     } catch (error) {
+      if (_disposed ||
+          documentRevision != _documentRevision ||
+          applyIntent != _playbackIntent ||
+          !_resumeAfterPreparation) {
+        return;
+      }
       _voiceAssignments.fail(revision, error);
       notifyListeners();
     } finally {
@@ -604,7 +852,11 @@ class ReaderController extends ChangeNotifier {
   }
 
   Future<void> _voiceChoicesEdited() async {
+    _audioBook?.cancelRender();
     final initial = _isInitialVoiceBuffering;
+    final retrying =
+        _resumeAfterPreparation &&
+        voiceAssignmentState.phase == VoiceAssignmentPhase.failed;
     _captureRequestedVoiceChoices(initialBuffering: initial);
     notifyListeners();
     if (initial) {
@@ -615,11 +867,17 @@ class ReaderController extends ChangeNotifier {
         _currentWordIndex = _assignmentReplayWord!;
         _explicitVoiceRebuffer = true;
       }
-      ++_playbackIntent;
+      _advancePlaybackIntent();
       _invalidateResourceBindings();
       _playbackStartPending = true;
       unawaited(_stopSupersededStartup());
       unawaited(_drivePlaybackStarts());
+    } else if (retrying ||
+        _isPlaying ||
+        (_resumeAfterPreparation && _playbackActivity.isBuffering)) {
+      // Reuse the single playback driver: selection is intent, while the
+      // current request acknowledgment remains the authority for audible voice.
+      unawaited(applyPendingVoiceAssignments());
     }
     await _persistPreferences();
   }
@@ -653,7 +911,23 @@ class ReaderController extends ChangeNotifier {
   }
 
   int _beginDocumentRequest() {
-    ++_playbackIntent;
+    characterAnalysis.loadBookRecord = null;
+    final retiredBook = _audioBook;
+    _audioBook = null;
+    _audioGapWord = null;
+    if (retiredBook != null) {
+      retiredBook.current = false;
+      unawaited(retiredBook.package.cancelAndDrain());
+      _audioBookRetirement = (_audioBookRetirement ?? Future<void>.value())
+          .then((_) async {
+            await _ttsEngine.stop();
+            await _renderedScenes?.cancelAndDrain();
+            await retiredBook.dispose();
+          });
+    }
+    _resetChapterAnalysis();
+    _analysisContentSource = null;
+    _advancePlaybackIntent();
     _playbackStartPending = false;
     _invalidateResourceBindings();
     _preparation.cancel();
@@ -672,10 +946,23 @@ class ReaderController extends ChangeNotifier {
     _preparedWordCount = 0;
     _rangeReads.clear();
     _preparedRanges.clear();
+    _characters.cancelAnalysis();
+    _characterAnalysisKey = null;
     _discoveredCast.clear();
     _castRedirects.clear();
     _documentIdentityRedirects.clear();
     _preparationProgress.clear();
+    _operations.invalidateOwner(OperationOwnerKind.document, _documentRevision);
+    _operations.invalidateOwner(
+      OperationOwnerKind.readingStage,
+      _documentRevision,
+    );
+    _operationAttempts.removeWhere(
+      (lane, _) =>
+          lane.startsWith('${OperationOwnerKind.document.name}:') ||
+          lane.startsWith('${OperationOwnerKind.readingStage.name}:'),
+    );
+    _preparationRetryLinks.clear();
     _stageGenerations.clear();
     releasePreparedRange(0);
     return ++_documentRevision;
@@ -698,6 +985,8 @@ class ReaderController extends ChangeNotifier {
         : Uint8List.fromList(bytes).asUnmodifiableView();
     var byteAcquisition = acquireBytes;
     _retryPreparation = () => _runImportOperation((retryRevision) async {
+      _preparationRetryLinks['$_preparationOwner:$retryRevision'] =
+          '$_preparationOwner:$revision';
       final document = await _prepare(
         retryRevision,
         kind,
@@ -761,20 +1050,43 @@ class ReaderController extends ChangeNotifier {
       sourcePath: streamedPath,
       sourceRevision: sourceRevision,
       watchSession: watchSession,
+      alignChapterBoundaries: characterAnalysis.enabled,
     );
     _activePreparationRequest = request.identityOnly;
     final repository = _preparation.repository;
     final cache = repository == null || sourceRevision == null
         ? null
         : await repository.open(
-            sourceKey: sourceRevision,
+            sourceKey: request.preparedCacheKey,
             sourceRevision: sourceRevision,
           );
     _requireRevision(revision);
     final cachedMigration = cache?.identityMigration(request);
+    // Upgrade pre-alias preferences only from a validated range of this exact
+    // source revision. Never guess a book by title or by matching cast names.
+    if (sourceRevision != null &&
+        !_sourceVoiceDocumentIds.containsKey(sourceRevision) &&
+        _storedDocumentCastVoiceAssignments.isNotEmpty &&
+        cache != null &&
+        cache.rangeCount > 0) {
+      try {
+        final prior = await cache.readRange(1, request: request);
+        _requireRevision(revision);
+        final priorId =
+            cachedMigration?.canonicalDocumentId ??
+            prior.fragment.displayDocument.documentId;
+        if (_storedDocumentCastVoiceAssignments.containsKey(priorId)) {
+          _sourceVoiceDocumentIds[sourceRevision] = priorId;
+        }
+      } on FormatException {
+        // Corrupt cache cannot establish preference ownership; rebuild input.
+      }
+    }
+    _requireRevision(revision);
+    _recordPreparationOutcome(request, OperationState.queued);
     final completion = _preparation.prepareRanges(
       request,
-      cacheKey: sourceRevision,
+      cacheKey: sourceRevision == null ? null : request.preparedCacheKey,
       onIdentityMigration: (migration) async {
         if (!current()) return;
         await reconcileDocumentIdentity(migration);
@@ -805,10 +1117,35 @@ class ReaderController extends ChangeNotifier {
       },
       onProgress: (progress) {
         if (!current()) return;
-        _preparationProgress[progress.stage] = progress;
+        _recordPreparationOutcome(request, OperationState.running);
+        if (!_recordPreparationProgress(
+          progress,
+          operationId: request.operationId,
+          epoch: revision,
+        )) {
+          return;
+        }
         _documentLoadStageLabel =
             '${progress.stage.name}: ${progress.completed} ${progress.unit}';
         _documentLoadStageProgress = progress.fraction;
+        notifyListeners();
+      },
+      onCharacterDiscovery: (publication) {
+        if (!current() ||
+            publication.request.ownerId != _preparationOwner ||
+            publication.request.revision != revision ||
+            publication.request.effectiveSourceRevision !=
+                request.effectiveSourceRevision ||
+            publication.request.watchSession != watchSession ||
+            publication.sequence != _publicationSequence + 1) {
+          return;
+        }
+        if (_publicationSequence == 0) {
+          _sessionDocumentId = publication.registry.documentId;
+        }
+        _mergeDiscoveredCast(publication.registry);
+        _documentLoadStageLabel =
+            'Discovered ${discoveredCastEntries.length - 1} characters; refining dialogue';
         notifyListeners();
       },
       onPublication: (publication) async {
@@ -829,29 +1166,25 @@ class ReaderController extends ChangeNotifier {
             if (!current()) return;
           }
         }
+        // Validate the provider boundary before admitting the prepared range.
+        _mergeDiscoveredCast(
+          publication.fragment.characterCastRegistry,
+          document: publication.fragment,
+        );
         _publicationSequence = publication.sequence;
+        _recordPreparationOutcome(request, OperationState.running);
         _preparedWordCount = publication.range.wordEnd;
         _preparedRanges.add(publication);
         _signalRanges();
-        final registry = publication.fragment.characterCastRegistry;
-        for (final entry in registry.entries) {
-          _discoveredCast[entry.castId] = entry;
-        }
-        for (final redirect in registry.castIdRedirects.entries) {
-          _castRedirects[redirect.key] = redirect.value;
-          _discoveredCast.remove(redirect.key);
-          // Preserve both explicit choices when they conflict. Future binding
-          // follows the surviving identity; current speech remains unchanged.
-          final priorChoice = _castVoiceOverrides[redirect.key];
-          if (priorChoice != null) {
-            _castVoiceOverrides.putIfAbsent(redirect.value, () => priorChoice);
-          }
-        }
         for (final progress in publication.progress) {
           if (publication.coverage.contains(progress.stage) ||
               progress.scope == 'cache' ||
               !_preparationProgress.containsKey(progress.stage)) {
-            _preparationProgress[progress.stage] = progress;
+            _recordPreparationProgress(
+              progress,
+              operationId: request.operationId,
+              epoch: revision,
+            );
           }
         }
         _documentLoadStageLabel =
@@ -870,28 +1203,42 @@ class ReaderController extends ChangeNotifier {
           for (final stage in [
             PreparationStage.acquisition,
             PreparationStage.parsing,
+            PreparationStage.normalization,
+            PreparationStage.mapping,
+            PreparationStage.analysis,
+            PreparationStage.pronunciation,
             PreparationStage.persistence,
           ]) {
             final progress = _preparationProgress[stage];
             if (progress != null &&
-                progress.state != PreparationWorkState.complete) {
+                !progress.isTerminal &&
+                progress.operationId == request.operationId) {
               paused.add(stage);
-              _preparationProgress[stage] = progress.withState(
-                PreparationWorkState.waiting,
-                waitingReason: reason,
+              _recordPreparationProgress(
+                progress.withState(
+                  PreparationWorkState.waiting,
+                  waitingReason: reason,
+                  operationState: OperationState.idleDemand,
+                ),
+                operationId: request.operationId,
+                epoch: revision,
               );
             }
           }
           final credit = _rangeCredit = Completer<void>();
+          _recordPreparationOutcome(request, OperationState.idleDemand);
           _signalRanges(); // Wake demand that arrived before credit existed.
           notifyListeners();
           await credit.future;
           if (!current()) return;
+          _recordPreparationOutcome(request, OperationState.running);
           for (final stage in paused) {
             final progress = _preparationProgress[stage];
             if (progress?.waitingReason == reason) {
-              _preparationProgress[stage] = progress!.withState(
-                PreparationWorkState.working,
+              _recordPreparationProgress(
+                progress!.withState(PreparationWorkState.working),
+                operationId: request.operationId,
+                epoch: revision,
               );
             }
           }
@@ -924,16 +1271,17 @@ class ReaderController extends ChangeNotifier {
             PreparationStage.pronunciation,
           ]) {
             final prior = _preparationProgress[stage];
-            if (prior != null) {
-              _preparationProgress[stage] = PreparationProgress(
-                stage: stage,
-                state: PreparationWorkState.complete,
-                completed: prior.completed,
-                total: prior.completed,
-                unit: prior.unit,
+            if (prior != null &&
+                prior.operationId == request.operationId &&
+                prior.scope != 'deep') {
+              _recordPreparationProgress(
+                prior.withState(PreparationWorkState.complete),
+                operationId: request.operationId,
+                epoch: revision,
               );
             }
           }
+          _recordPreparationOutcome(request, OperationState.succeeded);
         } else {
           final error = result.outcome == DocumentPreparationOutcome.cancelled
               ? const _SupersededPreparation()
@@ -943,19 +1291,35 @@ class ReaderController extends ChangeNotifier {
                     );
           _preparationError = error;
           _preparationFailed = true;
+          _operations.cancelOwner(
+            OperationOwnerKind.document,
+            exceptStage: 'preparation',
+          );
+          _recordPreparationOutcome(
+            request,
+            result.outcome == DocumentPreparationOutcome.cancelled
+                ? OperationState.cancelled
+                : OperationState.failed,
+            error: result.outcome == DocumentPreparationOutcome.cancelled
+                ? null
+                : '$error',
+          );
           _signalRanges();
           if (!first.isCompleted) {
             first.completeError(error);
           } else {
             _statusMessage = '$error';
-            _preparationProgress[PreparationStage.parsing] =
-                PreparationProgress(
-                  stage: PreparationStage.parsing,
-                  state: PreparationWorkState.failed,
-                  completed: _publicationSequence,
-                  unit: 'ranges',
-                  error: '$error',
-                );
+            _recordPreparationProgress(
+              PreparationProgress(
+                stage: PreparationStage.parsing,
+                state: PreparationWorkState.failed,
+                completed: _publicationSequence,
+                unit: 'ranges',
+                error: '$error',
+              ),
+              operationId: request.operationId,
+              epoch: revision,
+            );
           }
         }
         notifyListeners();
@@ -966,18 +1330,61 @@ class ReaderController extends ChangeNotifier {
 
   final DocumentAccessService _documentAccessService;
   final ReaderPreferencesService _preferencesService;
+  final QualifiedEngineSelectionService _defaultEngineSelection;
+  bool _hasExplicitEngineChoice = false;
+  String? _engineSelectionReason;
+  String? get engineSelectionReason => _engineSelectionReason;
   ReaderPreferences? _pendingPreferences;
   Future<void>? _preferenceSavePump;
   int _preferenceSnapshotRevision = 0;
   final TtsEngine? _providedTtsEngine;
+  final TtsEngine Function(String, int)? _engineFactory;
+  Future<void>? _engineSwitch;
+  bool _runningEngineRetired = false;
+  int _engineEpoch = 0;
+  int _previewRevision = 0;
+  String _loadingEngineId = ReaderPreferences.defaultTtsEngineId;
+  int _loadingBits = 0;
+  EngineSession _engineSession = const EngineSession();
+  EngineSession get engineSession => _engineSession;
+  final Map<String, String> _narratorVoiceIds = {};
+  String get _narratorScope => _selectedTtsEngineId == 'voxtral_4b'
+      ? '$_selectedTtsEngineId:$_voxtralQuantizationBits'
+      : _selectedTtsEngineId;
+
+  void _publishEnginePhase(EngineSessionPhase phase) {
+    if (phase == EngineSessionPhase.cancelled ||
+        phase == EngineSessionPhase.stopping ||
+        phase == EngineSessionPhase.unloading) {
+      _operations.retireOwner(OperationOwnerKind.model);
+    }
+    _engineSession = EngineSession(
+      epoch: _engineEpoch,
+      selected: EngineSessionIdentity(
+        _selectedTtsEngineId,
+        _voxtralQuantizationBits,
+      ),
+      active: phase == EngineSessionPhase.active ? _engineSession.active : null,
+      lastWorking: _engineSession.lastWorking,
+      phase: phase,
+    );
+  }
+
+  bool _ownsEngine(TtsEngine engine, int epoch) =>
+      !_disposed &&
+      epoch == _engineEpoch &&
+      !_runningEngineRetired &&
+      identical(engine, _ttsEngine);
+  bool get isSwitchingEngine => _engineSwitch != null;
+  TtsEngine _createEngine(String id, int bits) =>
+      _engineFactory?.call(id, id == 'voxtral_4b' ? bits : 0) ??
+      createDefaultTtsEngine(engineId: id, voxtralQuantizationBits: bits);
   TtsEngine _ttsEngine;
   String _selectedTtsEngineId = ReaderPreferences.defaultTtsEngineId;
   int _voxtralQuantizationBits = 0;
   int _runningVoxtralQuantizationBits = 0;
   String _runningTtsEngineId = ReaderPreferences.defaultTtsEngineId;
   final bool _enablePlatformIntakeChannels;
-  final CastVoiceAssignmentService _castVoiceAssignmentService =
-      const CastVoiceAssignmentService();
   final EnglishPronunciationProfileSelector _pronunciationProfileSelector =
       const EnglishPronunciationProfileSelector();
   final PronunciationResourceLayeringService
@@ -997,14 +1404,26 @@ class ReaderController extends ChangeNotifier {
   final Map<String, double> _voiceSpeeds = <String, double>{};
   String _fontFamily = ReaderPreferences.defaultFontFamily;
   double _fontScale = ReaderPreferences.defaultFontScale;
+  bool _activityExpanded = false;
+  bool get activityExpanded => _activityExpanded;
+  Future<void> setActivityExpanded(bool value) async {
+    if (_activityExpanded == value) return;
+    _activityExpanded = value;
+    notifyListeners();
+    await _persistPreferences();
+  }
+
   ReaderAppearanceMode _appearanceMode = ReaderAppearanceMode.system;
   bool _isMultiVoiceEnabled = ReaderPreferences.defaultMultiVoiceEnabled;
   String? _lastOpenedDocumentPath;
   String? _lastOpenedDocumentAccessToken;
   String? _lastOpenedDirectoryPath;
   String? _lastOpenedDirectoryAccessToken;
-  final Map<String, Map<String, String>> _storedDocumentCastVoiceAssignments =
-      <String, Map<String, String>>{};
+  WorkCharacterStore _characters = WorkCharacterStore();
+  Map<String, Map<String, String>> get _storedDocumentCastVoiceAssignments =>
+      _characters.legacySelections;
+  String? _characterAnalysisKey;
+  int _characterDeltaSequence = 0;
   ReaderResumeState? _resumeState;
   String? _currentDocumentPath;
   String? _liveReadFilePath;
@@ -1027,14 +1446,34 @@ class ReaderController extends ChangeNotifier {
   ReaderPlaybackPrimaryState _playbackState = ReaderPlaybackPrimaryState.idle;
   TtsPlaybackActivity _playbackActivity = const TtsPlaybackActivity.idle();
 
-  String? _statusMessage;
+  String? _statusMessageValue;
+  String? _statusOperationKey;
+  String? get _statusMessage => _statusMessageValue;
+  set _statusMessage(String? value) {
+    _statusMessageValue = value;
+    _statusOperationKey = null;
+  }
+
+  bool get statusOwnedByInlineFailure =>
+      _statusMessage != null &&
+      feedbackOperations.any(
+        (operation) =>
+            operation.key == _statusOperationKey &&
+            operation.readerBlocking &&
+            operation.state == OperationState.failed,
+      );
   TtsResourceProgress? _speechResourceProgress;
   NarrationState _narrationState = NarrationState.initial();
   VoiceSessionRealization? _currentRealization;
   ChunkPlan? _currentChunkPlan;
   final Map<String, SpokenChunkRecord> _spokenChunkRecords =
       <String, SpokenChunkRecord>{};
-  final Map<String, String> _castVoiceOverrides = <String, String>{};
+  final Set<String> _editedCastIds = {};
+  Map<String, String> get _castVoiceOverrides => Map.unmodifiable({
+    for (final e in _characters.selections(_voicePreferenceDocumentId).entries)
+      if (_editedCastIds.contains(e.key)) e.key: e.value,
+  });
+  final Map<String, String> _sourceVoiceDocumentIds = {};
   String? _activeSpokenChunkId;
   String? _ttsDebugTraceLogPath;
   DateTime? _ttsDebugTraceStartedAt;
@@ -1047,6 +1486,7 @@ class ReaderController extends ChangeNotifier {
   DateTime? _lastFollowerProgressAppliedAt;
 
   int _currentWordIndex = 0;
+  ({int revision, int? rangeSequence, int word})? _explicitTextSeek;
   double _wordsPerSecond = 2.8;
 
   int _utteranceStartOffset = 0;
@@ -1194,22 +1634,122 @@ class ReaderController extends ChangeNotifier {
 
   Future<void> initialize() async {
     _initializationStarted = true;
-    final preferences = await _preferencesService.load();
+    late final ReaderPreferences preferences;
+    try {
+      preferences = await _preferencesService.load();
+    } catch (error) {
+      _startupError =
+          'Could not read saved character choices. Stored data has been preserved. $error';
+      _statusMessage = _startupError;
+      _isInitializing = false;
+      if (!_preferencesReady.isCompleted) _preferencesReady.complete();
+      notifyListeners();
+      return;
+    }
     _voxtralQuantizationBits = preferences.voxtralQuantizationBits;
     _runningVoxtralQuantizationBits = _voxtralQuantizationBits;
-    _selectedTtsEngineId = _knownTtsEngineIds.contains(preferences.ttsEngineId)
+    if (_disposed) return;
+    if (preferences.chapterAnalysisEnabled) characterAnalysis.enable();
+    _hasExplicitEngineChoice = preferences.hasExplicitTtsEngineChoice;
+    _selectedTtsEngineId = _hasExplicitEngineChoice
         ? preferences.ttsEngineId
         : ReaderPreferences.defaultTtsEngineId;
-    if (_providedTtsEngine == null) {
-      _ttsEngine = createDefaultTtsEngine(
-        engineId: _selectedTtsEngineId,
-        voxtralQuantizationBits: _voxtralQuantizationBits,
+    final launchEngine = Platform.isMacOS
+        ? Platform.environment['READALOUD_TTS_ENGINE']?.trim()
+        : null;
+    if (_providedTtsEngine == null &&
+        _knownTtsEngineIds.contains(launchEngine)) {
+      _selectedTtsEngineId = launchEngine!;
+      _hasExplicitEngineChoice = true;
+    } else if (!_hasExplicitEngineChoice && _providedTtsEngine == null) {
+      final selection = await _defaultEngineSelection.select();
+      if (_disposed) return;
+      _selectedTtsEngineId = selection.engineId;
+      _engineSelectionReason = selection.reason;
+    }
+    if (!_knownTtsEngineIds.contains(_selectedTtsEngineId)) {
+      _engineSelectionReason =
+          'Saved engine $_selectedTtsEngineId is unavailable in this application. Choose an available engine in Settings; your saved choice is preserved.';
+    }
+    if (!_modelPreparationCancelled &&
+        _providedTtsEngine == null &&
+        _knownTtsEngineIds.contains(_selectedTtsEngineId)) {
+      _ttsEngine.dispose();
+      _ttsEngine = _createEngine(
+        _selectedTtsEngineId,
+        _voxtralQuantizationBits,
       );
     }
     _runningTtsEngineId = _ttsEngine is TtsEngineIdentityCapable
         ? (_ttsEngine as TtsEngineIdentityCapable).engineId
         : _selectedTtsEngineId;
+    _loadingEngineId = _selectedTtsEngineId;
+    _loadingBits = _voxtralQuantizationBits;
+    _publishEnginePhase(
+      _modelPreparationCancelled
+          ? EngineSessionPhase.cancelled
+          : deferInitialSynthesis
+          ? EngineSessionPhase.deferred
+          : EngineSessionPhase.loading,
+    );
+    if (!_modelPreparationCancelled) _bindEngineCallbacks();
+
+    _narratorVoiceIds.addAll(preferences.narratorVoiceIds);
+    // Migrate the saved legacy choice into its engine's scope once.
+    if (preferences.selectedVoiceId case final voice?) {
+      final legacyEngine = preferences.hasExplicitTtsEngineChoice
+          ? preferences.ttsEngineId
+          : ReaderPreferences.defaultTtsEngineId;
+      final legacyScope = legacyEngine == 'voxtral_4b'
+          ? '$legacyEngine:${preferences.voxtralQuantizationBits}'
+          : legacyEngine;
+      _narratorVoiceIds.putIfAbsent(legacyScope, () => voice);
+    }
+    _selectedVoiceId = _narratorVoiceIds[_narratorScope];
+    _voiceSpeeds
+      ..clear()
+      ..addAll(preferences.voiceSpeeds);
+    _fontFamily = preferences.fontFamily;
+    _activityExpanded = preferences.activityExpanded;
+    _fontScale = preferences.fontScale;
+    _appearanceMode = preferences.appearanceMode;
+    _isMultiVoiceEnabled = preferences.multiVoiceEnabled;
+    _characters = preferences.characterSnapshot == null
+        ? WorkCharacterStore()
+        : preferences.characterSnapshot!.restore();
+    if (preferences.characterSnapshot == null) {
+      _characters.migrateLegacy(preferences.storedDocumentCastVoiceAssignments);
+    }
+    _sourceVoiceDocumentIds
+      ..clear()
+      ..addAll(preferences.sourceVoiceDocumentIds);
+    _resumeState = preferences.resumeState;
+    _lastOpenedDocumentPath = preferences.lastOpenedDocumentPath;
+    _lastOpenedDocumentAccessToken = preferences.lastOpenedDocumentAccessToken;
+    _lastOpenedDirectoryPath = preferences.lastOpenedDirectoryPath;
+    _lastOpenedDirectoryAccessToken =
+        preferences.lastOpenedDirectoryAccessToken;
+    if (!_preferencesReady.isCompleted) _preferencesReady.complete();
+    if (deferInitialSynthesis || _modelPreparationCancelled) {
+      _isInitializing = false;
+      notifyListeners();
+    }
+
+    final startup = deferInitialSynthesis || _modelPreparationCancelled
+        ? Future<void>.value()
+        : retryInitialization();
+    if (_enablePlatformIntakeChannels) {
+      await _initializeIntakeChannels();
+    }
+    if (!_intakeReady.isCompleted) _intakeReady.complete();
+    await startup;
+  }
+
+  void _bindEngineCallbacks() {
+    final engine = _ttsEngine;
+    final epoch = _engineEpoch;
     _ttsEngine.onStart = () {
+      if (!_ownsEngine(engine, epoch)) return;
       if (_activePreviewVoiceId != null) {
         _isVoicePreviewLoading = false;
         _isVoicePreviewPlaying = true;
@@ -1225,13 +1765,16 @@ class ReaderController extends ChangeNotifier {
         return;
       }
       _isPlaying = true;
+      _explicitTextSeek = null;
       _playbackState = ReaderPlaybackPrimaryState.playing;
       _readingFocusState = _readingFocusState.copyWith(playbackActive: true);
       _recordFirstAudioLatency();
       notifyListeners();
     };
     _ttsEngine.onStatus = (message) {
-      if (_activePreviewVoiceId != null) {
+      if (!_ownsEngine(engine, epoch)) return;
+      if (_activePreviewVoiceId != null ||
+          (_startupSupersededByBook && _engineStartup != null)) {
         return;
       }
       _statusMessage = message;
@@ -1240,12 +1783,45 @@ class ReaderController extends ChangeNotifier {
     if (_ttsEngine is TtsResourceProgressCapable) {
       (_ttsEngine as TtsResourceProgressCapable).onResourceProgress =
           (progress) {
+            if (!_ownsEngine(engine, epoch)) return;
             if (_disposed) return;
-            _speechResourceProgress = progress;
+            // A legacy clear is not a terminal receipt, and cannot clear a
+            // newer owned attempt. New producers always publish an outcome.
+            if (progress == null) return;
+            var operation = progress.toOperation(
+              epoch: (epoch << 32) + progress.ownerEpoch,
+            );
+            if (_startupSupersededByBook) {
+              operation = operation.withState(
+                operation.state,
+                readerBlocking: false,
+                updatedAt: operation.updatedAt,
+              );
+            }
+            final accepted = _recordOperation(operation);
+            if (!accepted) return;
+            _speechResourceProgress =
+                _startupSupersededByBook ||
+                    (progress.state.isTerminal &&
+                        progress.state != OperationState.failed)
+                ? null
+                : progress;
+            if (!_startupSupersededByBook &&
+                _isInitializing &&
+                !progress.state.isTerminal) {
+              _publishEnginePhase(
+                progress.stage.toLowerCase().contains('download') ||
+                        progress.stage == 'acquiring' ||
+                        progress.stage == 'modelCache'
+                    ? EngineSessionPhase.acquiring
+                    : EngineSessionPhase.loading,
+              );
+            }
             notifyListeners();
           };
     }
     _ttsEngine.onComplete = () {
+      if (!_ownsEngine(engine, epoch)) return;
       if (_activePreviewVoiceId != null) {
         _resetPreviewState();
         unawaited(_restoreSelectedVoiceEngineState());
@@ -1278,6 +1854,7 @@ class ReaderController extends ChangeNotifier {
       notifyListeners();
     };
     _ttsEngine.onError = (message) {
+      if (!_ownsEngine(engine, epoch)) return;
       if (_activePreviewVoiceId != null) {
         _resetPreviewState();
         unawaited(_restoreSelectedVoiceEngineState());
@@ -1302,18 +1879,28 @@ class ReaderController extends ChangeNotifier {
       }
       unawaited(_flushResumePersistence());
       _statusMessage = message;
+      // A terminal error ends this intent, including late preparation/ready
+      // callbacks. Play must create a new attempt, not toggle stale buffering.
+      _advancePlaybackIntent();
+      _resumeAfterPreparation = false;
+      _pendingPlayUntilReady = false;
+      _playbackStartPending = false;
       _activePlaybackDocumentId = null;
       _isPlaying = false;
       _isFadingOut = false;
       _playbackRequestedAt = null;
-      _playbackState = _playbackActivity.isPlaying
-          ? ReaderPlaybackPrimaryState.playing
-          : ReaderPlaybackPrimaryState.failed;
+      _playbackActivity = const TtsPlaybackActivity.idle();
+      _playbackState = ReaderPlaybackPrimaryState.failed;
       _readingFocusState = _readingFocusState.copyWith(playbackActive: false);
       notifyListeners();
     };
-    _ttsEngine.onProgress = _handleProgress;
+    _ttsEngine.onProgress = (progress) {
+      if (_ownsEngine(engine, epoch)) {
+        _handleProgress(progress);
+      }
+    };
     _ttsEngine.onActivity = (activity) {
+      if (!_ownsEngine(engine, epoch)) return;
       if (_activePreviewVoiceId != null) {
         switch (activity.phase) {
           case TtsPlaybackPhase.buffering:
@@ -1345,6 +1932,7 @@ class ReaderController extends ChangeNotifier {
       notifyListeners();
     };
     _ttsEngine.onDebugTrace = (trace) {
+      if (!_ownsEngine(engine, epoch)) return;
       _ttsDebugTraceLogPath = trace.logPath;
       _ttsDebugTraceStartedAt = trace.startedAt;
       _ttsDebugTraceVoiceId = trace.voiceId;
@@ -1354,78 +1942,189 @@ class ReaderController extends ChangeNotifier {
 
     if (_ttsEngine is VoiceLibraryCapable) {
       _voiceLibraryCapable = _ttsEngine as VoiceLibraryCapable
-        ..onVoiceLibraryChanged = _handleVoiceLibraryChanged;
+        ..onVoiceLibraryChanged = () {
+          if (_ownsEngine(engine, epoch)) _handleVoiceLibraryChanged();
+        };
       _voiceLibrary = _voiceLibraryCapable!.voiceLibrary;
     }
+  }
 
-    _selectedVoiceId = preferences.selectedVoiceId;
-    _voiceSpeeds
-      ..clear()
-      ..addAll(preferences.voiceSpeeds);
-    _fontFamily = preferences.fontFamily;
-    _fontScale = preferences.fontScale;
-    _appearanceMode = preferences.appearanceMode;
-    _isMultiVoiceEnabled = preferences.multiVoiceEnabled;
-    _storedDocumentCastVoiceAssignments
-      ..clear()
-      ..addAll(preferences.storedDocumentCastVoiceAssignments);
-    _resumeState = preferences.resumeState;
-    _lastOpenedDocumentPath = preferences.lastOpenedDocumentPath;
-    _lastOpenedDocumentAccessToken = preferences.lastOpenedDocumentAccessToken;
-    _lastOpenedDirectoryPath = preferences.lastOpenedDirectoryPath;
-    _lastOpenedDirectoryAccessToken =
-        preferences.lastOpenedDirectoryAccessToken;
-    if (!_preferencesReady.isCompleted) _preferencesReady.complete();
-
-    final startup = retryInitialization();
-    if (_enablePlatformIntakeChannels) {
-      await _initializeIntakeChannels();
+  void _detachEngineCallbacks(TtsEngine engine) {
+    engine.onStart = null;
+    engine.onStatus = null;
+    engine.onComplete = null;
+    engine.onError = null;
+    engine.onProgress = null;
+    engine.onActivity = null;
+    engine.onDebugTrace = null;
+    if (engine is TtsResourceProgressCapable) {
+      (engine as TtsResourceProgressCapable).onResourceProgress = null;
     }
-    if (!_intakeReady.isCompleted) _intakeReady.complete();
-    await startup;
+    if (engine is VoiceLibraryCapable) {
+      (engine as VoiceLibraryCapable).onVoiceLibraryChanged = null;
+    }
+    _voiceLibraryCapable = null;
   }
 
   /// One startup attempt owns all callbacks and publication. Failed attempts
   /// expose their root cause independently of playback and can be retried.
-  Future<void> retryInitialization() => _engineStartup ??= _initializeEngine()
-      .whenComplete(() => _engineStartup = null);
+  Future<void> retryInitialization() => _retryInitialization();
+
+  Future<void> _retryInitialization({bool Function()? isCurrent}) async {
+    if (_modelPreparationCancelled) return _resumeModelPreparation();
+    if (_runningEngineRetired && _engineSwitch == null) return _switchEngine();
+    final pending = _engineStartup;
+    if (pending != null) {
+      if (!_startupSupersededByBook) return pending;
+      // The older attempt may already have captured another narrator. Join
+      // its drain before starting an attempt for the book's own voice intent.
+      final documentRevision = _documentRevision;
+      final engineEpoch = _engineEpoch;
+      await pending;
+      if (_disposed ||
+          engineEpoch != _engineEpoch ||
+          documentRevision != _documentRevision ||
+          isCurrent?.call() == false) {
+        return;
+      }
+      return _retryInitialization(isCurrent: isCurrent);
+    }
+    _startupDocumentRevision = _documentRevision;
+    return _engineStartup = _initializeEngine().whenComplete(
+      () => _engineStartup = null,
+    );
+  }
+
+  bool _modelPreparationCancelled = false;
+  int _modelPreparationResumeRevision = 0;
+
+  /// Cancels the resource owner without changing selection, narrator intent,
+  /// or the reading anchor. Epoch fencing takes effect before native drain.
+  Future<void> cancelSpeechResourcePreparation() {
+    ++_modelPreparationResumeRevision;
+    if (_modelPreparationCancelled) {
+      _isInitializing = false;
+      _statusMessage = 'Speech engine preparation cancelled. Retry to resume.';
+      _publishEnginePhase(EngineSessionPhase.cancelled);
+      notifyListeners();
+      return _engineSwitch ?? Future.value();
+    }
+    if (!_isInitializing) return Future.value();
+    _requestEngineReplacement();
+    _modelPreparationCancelled = true;
+    _speechResourceProgress = null;
+    _isInitializing = false;
+    _statusMessage = 'Speech engine preparation cancelled. Retry to resume.';
+    _publishEnginePhase(EngineSessionPhase.cancelled);
+    final drain = _switchEngine();
+    notifyListeners();
+    return drain;
+  }
+
+  Future<void> _resumeModelPreparation() async {
+    final epoch = _engineEpoch;
+    final revision = _modelPreparationResumeRevision;
+    // Hydration owns the saved/default selection. Joining it before replacement
+    // prevents an early Retry from constructing the placeholder default.
+    await _preferencesReady.future;
+    await _engineSwitch;
+    if (_disposed ||
+        epoch != _engineEpoch ||
+        revision != _modelPreparationResumeRevision ||
+        !_modelPreparationCancelled) {
+      return;
+    }
+    _modelPreparationCancelled = false;
+    await _switchEngine();
+  }
 
   Future<void> _initializeEngine() async {
     final revision = ++_startupRevision;
-    bool current() => !_disposed && revision == _startupRevision;
+    final epoch = _engineEpoch;
+    final engine = _ttsEngine;
+    final identity = EngineSessionIdentity(_loadingEngineId, _loadingBits);
+    bool ownsAttempt() =>
+        _ownsEngine(engine, epoch) && revision == _startupRevision;
+    bool current() => ownsAttempt() && !_startupSupersededByBook;
     _isInitializing = true;
     _startupError = null;
+    _synthesisInitialized = false;
+    _publishEnginePhase(EngineSessionPhase.loading);
     notifyListeners();
     try {
-      await _ttsEngine.initialize().timeout(const Duration(seconds: 30));
+      if (!_knownTtsEngineIds.contains(_loadingEngineId)) {
+        throw StateError(
+          _engineSelectionReason ?? 'Selected engine is unavailable.',
+        );
+      }
+      await engine.initialize().timeout(const Duration(seconds: 30));
       if (!current()) return;
-      final voices = await _ttsEngine.loadVoices();
+      final voices = await engine.loadVoices();
       if (!current()) return;
-      _voices = voices;
-      _voiceLibrary = _voiceLibraryCapable?.voiceLibrary ?? _voiceLibrary;
-      if (_voices.isEmpty) {
+      if (voices.isEmpty) {
         throw StateError('No installed speech voices are available.');
       }
-      final initialVoice = _findVoiceById(_selectedVoiceId) ?? _voices.first;
-      _selectedVoiceId = initialVoice.id;
+      final requestedVoice =
+          _selectedVoiceId ?? _narratorVoiceIds[_narratorScope];
+      final savedVoice = voices
+          .where((v) => v.id == requestedVoice)
+          .firstOrNull;
+      if (_audioBook != null && requestedVoice != null && savedVoice == null) {
+        throw StateError(
+          'Install the saved voice $requestedVoice to render this passage.',
+        );
+      }
+      final initialVoice = savedVoice ?? voices.first;
+      await engine.selectVoice(initialVoice);
+      if (!current()) return;
+      await engine.setSpeechRate(_voiceSpeeds[initialVoice.id] ?? 1.0);
+      if (!current()) return;
+      if (engine is ModelPreparationCapable) {
+        await (engine as ModelPreparationCapable).prepareSelectedModel();
+      }
+      if (!current()) return;
+      _publishEnginePhase(EngineSessionPhase.validating);
+      notifyListeners();
+      // Publish validated identity/voices together. An unavailable explicit
+      // narrator remains unresolved; the temporary engine default is not intent.
+      _voices = voices;
+      _voiceLibrary = _voiceLibraryCapable?.voiceLibrary ?? _voiceLibrary;
+      _selectedVoiceId = requestedVoice ?? initialVoice.id;
+      _narratorVoiceIds.putIfAbsent(_narratorScope, () => initialVoice.id);
       _voiceSpeeds.putIfAbsent(_selectedVoiceId!, () => 1.0);
-      await _ttsEngine.selectVoice(initialVoice);
-      if (!current()) return;
-      await _ttsEngine.setSpeechRate(currentSpeed);
-      if (!current()) return;
+      _runningTtsEngineId = identity.engineId;
+      _runningVoxtralQuantizationBits = identity.quantizationBits;
+      _engineSession = EngineSession(
+        epoch: epoch,
+        selected: EngineSessionIdentity(
+          _selectedTtsEngineId,
+          _voxtralQuantizationBits,
+        ),
+        active: identity,
+        lastWorking: identity,
+        phase: EngineSessionPhase.active,
+      );
       _startupError = null;
-      _statusMessage = null;
+      _synthesisInitialized = true;
+      _statusMessage = savedVoice == null && requestedVoice != null
+          ? 'Saved narrator $requestedVoice is unavailable. Choose a voice to continue.'
+          : null;
       unawaited(_persistPreferences());
     } catch (error) {
       if (!current()) return;
       _startupError = error is MissingPluginException
           ? 'Text to speech is unavailable on this platform.'
           : 'Speech startup failed: $error';
+      _publishEnginePhase(EngineSessionPhase.failed);
       _statusMessage = _startupError;
       _pendingPlayUntilReady = false;
     } finally {
-      if (current()) {
+      if (ownsAttempt()) {
+        _speechResourceProgress = null;
         _isInitializing = false;
+        if (_startupSupersededByBook) {
+          _publishEnginePhase(EngineSessionPhase.deferred);
+        }
         notifyListeners();
         _resumePendingPlay();
       }
@@ -1579,6 +2278,9 @@ class ReaderController extends ChangeNotifier {
   }
 
   Future<bool> restoreLastOpenedDocument() async {
+    // Native Open can already own intake before the screen's first frame.
+    // Startup restore is a fallback for an untouched document session.
+    if (_disposed || _documentRevision != 0) return false;
     final lastPath = _lastOpenedDocumentPath;
     if (lastPath == null || lastPath.trim().isEmpty) {
       _logRestoreDiagnostic(
@@ -1809,7 +2511,7 @@ class ReaderController extends ChangeNotifier {
   }
 
   Future<void> togglePlayback() async {
-    if (_playbackActivity.isBuffering || _pendingPlayUntilReady) {
+    if (_playbackActivity.isBuffering || hasPendingPlaybackIntent) {
       await pausePlayback();
       return;
     }
@@ -1822,6 +2524,26 @@ class ReaderController extends ChangeNotifier {
 
   Future<void> startPlayback() async {
     if (_disposed) return;
+    _playbackRequestedAt ??= DateTime.now();
+    if (_audioBook != null && isDocumentPrepared) {
+      _audioBook?.cancelRender();
+      _resumeAfterPreparation = true;
+      _advancePlaybackIntent();
+      _playbackStartPending = true;
+      await _drivePlaybackStarts();
+      return;
+    }
+    // Intake may still resolve to verified saved audio. Defer the synthesis
+    // decision until the current document can admit playback.
+    if (isDocumentPrepared &&
+        !_synthesisInitialized &&
+        !_isInitializing &&
+        _startupError == null) {
+      _pendingPlayUntilReady = true;
+      _resumeAfterPreparation = true;
+      await retryInitialization();
+      return;
+    }
     if (!isDocumentPrepared || _isInitializing) {
       _pendingPlayUntilReady = true;
       _resumeAfterPreparation = true;
@@ -1850,7 +2572,7 @@ class ReaderController extends ChangeNotifier {
     if (voiceAssignmentState.requestedDefaultVoiceId == null) {
       _captureRequestedVoiceChoices(initialBuffering: true);
     }
-    ++_playbackIntent;
+    _advancePlaybackIntent();
     _playbackStartPending = true;
     await _drivePlaybackStarts();
   }
@@ -1889,6 +2611,10 @@ class ReaderController extends ChangeNotifier {
 
   Future<void> _startPlaybackOnce(int playbackIntent) async {
     if (_disposed || !isDocumentPrepared) return;
+    if (_audioBook case final book?) {
+      if (await _startAudioBookPlayback(book, playbackIntent)) return;
+      if (playbackIntent != _playbackIntent || !_resumeAfterPreparation) return;
+    }
     final documentRevision = _documentRevision;
     final assignmentRevision = voiceAssignmentState.requestedRevision;
     bool current() =>
@@ -1914,6 +2640,11 @@ class ReaderController extends ChangeNotifier {
       notifyListeners();
       return;
     }
+    await _awaitChapterAnalysis(
+      _document,
+      current: current,
+      cancelled: _playbackCancellation.future,
+    );
     if (_preparedAssignmentRevision != assignmentRevision ||
         _resourceBindings.any(
           (binding) =>
@@ -1923,7 +2654,7 @@ class ReaderController extends ChangeNotifier {
     }
     if (!isResourcesReady) {
       try {
-        await _prepareResourceBindings(_documentRevision);
+        await _prepareResourceBindings(documentRevision, isCurrent: current);
       } on _SupersededPreparation {
         return;
       } catch (error) {
@@ -1973,7 +2704,7 @@ class ReaderController extends ChangeNotifier {
     _utteranceStartOffset = _document.charOffsetForWord(_currentWordIndex);
     _utteranceStartedAt = DateTime.now();
     _playbackState = ReaderPlaybackPrimaryState.bufferingFirstChunk;
-    _playbackRequestedAt = DateTime.now();
+    _playbackRequestedAt ??= DateTime.now();
     _recordPositionMapConfidenceIfNeeded();
     _activePlaybackDocumentId = _document.displayDocument.documentId;
     _activeAssignmentRevision = assignmentRevision;
@@ -2011,6 +2742,7 @@ class ReaderController extends ChangeNotifier {
         rangeSequence: initialRange?.sequence ?? 0,
         sourceWordOffset: initialRange?.range.wordStart ?? 0,
         continuation: continuation,
+        onRenderedScene: _renderedSceneWriter(),
         isCurrent: current,
         onPlaybackReady: (ack) {
           if (!current() ||
@@ -2080,6 +2812,11 @@ class ReaderController extends ChangeNotifier {
               'Prepared range has missing or stale source coverage.',
             );
           }
+          await _awaitChapterAnalysis(
+            range.fragment,
+            current: current,
+            cancelled: cancelled,
+          );
           final context = _planningContext(
             fromStart: true,
             document: range.fragment,
@@ -2141,6 +2878,10 @@ class ReaderController extends ChangeNotifier {
             rangeSequence: range.sequence,
             sourceWordOffset: range.range.wordStart,
             continuation: continuation,
+            onRenderedScene: _renderedSceneWriter(
+              document: range.fragment,
+              sourceWordOffset: range.range.wordStart,
+            ),
             isCurrent: current,
             onRangeActive: () {
               if (!current() || identical(_activePreparedRange, range)) return;
@@ -2166,6 +2907,8 @@ class ReaderController extends ChangeNotifier {
   }
 
   Future<void> pausePlayback() async {
+    _audioBook?.cancelRender();
+    unawaited(_audioBook?.package.cancelAndDrain());
     _pendingPlayUntilReady = false;
     final engine = _ttsEngine;
     if (engine is VoiceAssignmentPlaybackCapable) {
@@ -2175,7 +2918,7 @@ class ReaderController extends ChangeNotifier {
         _pausedVoiceReplayAnchor = anchor;
       }
     }
-    ++_playbackIntent;
+    final intent = _advancePlaybackIntent();
     _planning.cancel();
     _playbackStartPending = false;
     _resumeAfterPreparation = false;
@@ -2187,7 +2930,9 @@ class ReaderController extends ChangeNotifier {
     _readingFocusState = _readingFocusState.copyWith(playbackActive: false);
     notifyListeners(); // Intent cancellation must not wait for native drain.
     await _ttsEngine.pause();
+    if (_disposed || intent != _playbackIntent) return;
     await _flushResumePersistence();
+    if (_disposed || intent != _playbackIntent) return;
     _finalizeActiveSpokenChunk();
     _activePlaybackDocumentId = null;
     _isPlaying = false;
@@ -2198,16 +2943,110 @@ class ReaderController extends ChangeNotifier {
 
   Future<void> jumpBySeconds(int seconds) async {
     if (_document.wordCount == 0 || _playbackActivity.isBuffering) return;
-    _pausedVoiceReplayAnchor = null;
-    _assignmentReplayWord = null;
-    _explicitVoiceRebuffer = false;
     final deltaWords = (seconds * _wordsPerSecond).round();
     final targetWord = (_currentWordIndex + deltaWords).clamp(
       0,
       math.max(_document.wordCount - 1, 0),
     );
-    final snappedTarget = _snapWordIndexToSegmentStart(targetWord.toInt());
-    _currentWordIndex = snappedTarget;
+    _setPlaybackWord(_snapWordIndexToSegmentStart(targetWord.toInt()));
+    _statusMessage =
+        'Jumped ${seconds.abs()} seconds ${seconds < 0 ? 'back' : 'forward'}.';
+    if (_isPlaying) {
+      await _ttsEngine.stop();
+      _isPlaying = false;
+      await startPlayback();
+      return;
+    }
+    _playbackState = ReaderPlaybackPrimaryState.paused;
+    notifyListeners();
+  }
+
+  /// Seeks using the immutable publication already displayed by the viewport.
+  Future<void> seekToWord(
+    int word, {
+    required ReaderDocument document,
+    DocumentPreparationPublication? range,
+  }) async {
+    if (_disposed ||
+        !isDocumentPrepared ||
+        word < 0 ||
+        word >= document.wordCount) {
+      return;
+    }
+    if (range == null) {
+      if (hasRangeDocument || !identical(document, _document)) return;
+    } else if (!hasRangeDocument ||
+        range.request.ownerId != _preparationOwner ||
+        range.request.revision != _documentRevision ||
+        !identical(range.fragment, document) ||
+        !range.isPreparationReady) {
+      return;
+    }
+
+    final resume =
+        _isPlaying || hasPendingPlaybackIntent || _playbackActivity.isBuffering;
+    final intent = _advancePlaybackIntent();
+    _planning.cancel();
+    _audioBook?.cancelRender();
+    _audioGapWord = null;
+    _pendingPlayUntilReady = false;
+    _playbackStartPending = false;
+    _resumeAfterPreparation = resume;
+    _isPlaying = false;
+    _playbackActivity = const TtsPlaybackActivity.idle();
+    _playbackState = ReaderPlaybackPrimaryState.paused;
+    _finalizeActiveSpokenChunk();
+    _document = document;
+    _activePreparedRange = range;
+    _setPlaybackWord(word);
+    _explicitTextSeek = (
+      revision: _documentRevision,
+      rangeSequence: range?.sequence,
+      word: word,
+    );
+    final span = document.wordSpans[word];
+    _spokenSelection = _spokenSelectionMapperService.map(
+      SpokenSelectionMapperInput(
+        displayDocument: document.displayDocument,
+        speechDocument: document.speechDocument,
+        positionMap: document.positionMap,
+        progress: TtsProgressUpdate(
+          startOffset: span.start,
+          endOffset: span.end,
+          word: document.speakableText.substring(span.start, span.end),
+          wordStartIndex: word,
+          wordEndIndex: word + 1,
+        ),
+      ),
+    );
+    _readingFocusState = _readingFocusState.copyWith(
+      activeDisplayBlockId: _spokenSelection.displayBlockId,
+    );
+    _statusMessage = 'Moved playback to the selected text.';
+    _scheduleResumePersistence();
+    final stop = resume ? _stopSupersededStartup() : null;
+    notifyListeners();
+    if (stop == null) return;
+    try {
+      await stop;
+      if (!_disposed && intent == _playbackIntent) await startPlayback();
+    } catch (error) {
+      if (_disposed || intent != _playbackIntent) return;
+      _resumeAfterPreparation = false;
+      _playbackState = ReaderPlaybackPrimaryState.failed;
+      _statusMessage = 'Could not jump during playback: $error';
+      notifyListeners();
+    }
+  }
+
+  void _setPlaybackWord(int word) {
+    _currentWordIndex = word;
+    _explicitTextSeek = null;
+    _pausedVoiceReplayAnchor = null;
+    _assignmentReplayWord = null;
+    _explicitVoiceRebuffer = false;
+    _offerLegacyPortableAnalysis();
+    _prioritizeChapterAtCurrentPosition();
     _playbackEndedAtDocumentEnd = false;
     _activeSpokenChunkId = null;
     _resetFollowerProgressSynchronization();
@@ -2221,20 +3060,7 @@ class ReaderController extends ChangeNotifier {
         );
     _currentRealization = null;
     _currentChunkPlan = null;
-    _statusMessage =
-        'Jumped ${seconds.abs()} seconds ${seconds < 0 ? 'back' : 'forward'}.';
     _activePlaybackDocumentId = null;
-
-    if (_isPlaying) {
-      await _ttsEngine.stop();
-      _isPlaying = false;
-      await startPlayback();
-      return;
-    }
-
-    _playbackState = ReaderPlaybackPrimaryState.paused;
-
-    notifyListeners();
   }
 
   void suspendReaderFollow() {
@@ -2271,6 +3097,7 @@ class ReaderController extends ChangeNotifier {
       return;
     }
     _selectedVoiceId = voiceId;
+    _narratorVoiceIds[_narratorScope] = voiceId;
     _voiceSpeeds.putIfAbsent(voiceId, () => 1.0);
     await _voiceChoicesEdited();
   }
@@ -2285,14 +3112,18 @@ class ReaderController extends ChangeNotifier {
 
   Future<void> installVoice(String voiceId) async {
     final voiceLibraryCapable = _voiceLibraryCapable;
+    final engine = _ttsEngine;
+    final epoch = _engineEpoch;
     if (voiceLibraryCapable == null) {
       return;
     }
 
     try {
       await voiceLibraryCapable.installVoice(voiceId);
+      if (!_ownsEngine(engine, epoch)) return;
       await _refreshVoiceLibraryState();
     } catch (error) {
+      if (!_ownsEngine(engine, epoch)) return;
       _statusMessage =
           'Could not install the selected voice right now. Try again.';
       notifyListeners();
@@ -2309,55 +3140,56 @@ class ReaderController extends ChangeNotifier {
   }
 
   Future<void> previewVoice(String voiceId) async {
-    if (_isPlaying || _playbackActivity.isBuffering) {
-      await pausePlayback();
-    }
-
-    final voice = _voices
-        .where((candidate) => candidate.id == voiceId)
-        .firstOrNull;
-    if (voice == null) {
-      return;
-    }
-
+    final engine = _ttsEngine;
+    final epoch = _engineEpoch;
+    final preview = ++_previewRevision;
+    bool current() => _ownsEngine(engine, epoch) && preview == _previewRevision;
+    if (_isPlaying || _playbackActivity.isBuffering) await pausePlayback();
+    if (!current() || _isInitializing) return;
+    final voice = _voices.where((v) => v.id == voiceId).firstOrNull;
+    if (voice == null) return;
     if (_activePreviewVoiceId != null) {
-      await stopVoicePreview(notify: false);
+      await engine.stop();
+      if (!current()) return;
     }
-
     _activePreviewVoiceId = voiceId;
     _invalidateResourceBindings();
     _isVoicePreviewLoading = true;
     _isVoicePreviewPlaying = false;
     notifyListeners();
-
     try {
-      await _ttsEngine.selectVoice(voice);
-      await _ttsEngine.setSpeechRate(_voiceSpeeds[voiceId] ?? 1.0);
-      await _ttsEngine.setVolume(1.0);
-      await _ttsEngine.speak(
+      await engine.selectVoice(voice);
+      if (!current()) return;
+      await engine.setSpeechRate(_voiceSpeeds[voiceId] ?? 1.0);
+      if (!current()) return;
+      await engine.setVolume(1.0);
+      if (!current()) return;
+      await engine.speak(
         const TtsSpeakRequest(
           text: 'Hello. This is Read Aloud previewing this voice.',
           documentId: 'voice-preview',
         ),
       );
     } catch (_) {
+      if (!current()) return;
       _resetPreviewState();
       await _restoreSelectedVoiceEngineState();
+      if (!current()) return;
       _statusMessage = 'Voice preview failed.';
       notifyListeners();
     }
   }
 
   Future<void> stopVoicePreview({bool notify = true}) async {
-    if (_activePreviewVoiceId == null) {
-      return;
-    }
-    await _ttsEngine.stop();
+    ++_previewRevision;
+    final engine = _ttsEngine;
+    final epoch = _engineEpoch;
+    if (_activePreviewVoiceId == null) return;
     _resetPreviewState();
+    if (notify && !_disposed) notifyListeners();
+    await engine.stop();
+    if (!_ownsEngine(engine, epoch)) return;
     await _restoreSelectedVoiceEngineState();
-    if (notify) {
-      notifyListeners();
-    }
   }
 
   Future<void> setVoiceSpeed(double speed) async {
@@ -2377,7 +3209,7 @@ class ReaderController extends ChangeNotifier {
         _playbackActivity.isBuffering ||
         _playbackState == ReaderPlaybackPrimaryState.bufferingFirstChunk;
     if (restart) {
-      ++_playbackIntent;
+      _advancePlaybackIntent();
       await _ttsEngine.stop();
       _isPlaying = false;
     }
@@ -2401,22 +3233,10 @@ class ReaderController extends ChangeNotifier {
         _voices.every((voice) => voice.id != voiceId)) {
       return;
     }
-    final automaticAssignments = _castVoiceAssignmentService.resolve(
-      CastVoiceAssignmentInput(
-        characterCastRegistry: _document.characterCastRegistry,
-        availableVoices: _voices,
-        fallbackVoiceId: _selectedVoiceId!,
-        preferredNarratorVoiceId: _selectedVoiceId,
-      ),
-    );
-    final automaticAssignment = automaticAssignments.forCastId(castId);
-    if (automaticAssignment?.effectiveVoiceId == voiceId) {
-      _castVoiceOverrides.remove(castId);
-      _clearStoredCastVoiceAssignment(castId);
-    } else {
-      _castVoiceOverrides[castId] = voiceId;
-      _storeCastVoiceAssignment(castId, voiceId);
-    }
+    // Selecting a voice expresses intent even when it matches today's
+    // automatic assignment. Only Reset returns the role to automatic routing.
+    _editedCastIds.add(castId);
+    _storeCastVoiceAssignment(castId, voiceId);
     await _voiceChoicesEdited();
   }
 
@@ -2426,7 +3246,7 @@ class ReaderController extends ChangeNotifier {
         !storedAssignments.containsKey(castId)) {
       return;
     }
-    _castVoiceOverrides.remove(castId);
+    _editedCastIds.remove(castId);
     _clearStoredCastVoiceAssignment(castId);
     await _voiceChoicesEdited();
   }
@@ -2440,23 +3260,163 @@ class ReaderController extends ChangeNotifier {
     notifyListeners();
   }
 
-  Future<void> setTtsEngineId(String engineId) async {
+  Future<void> setTtsEngineId(String engineId) => _setTtsEngineId(engineId);
+
+  Future<void> _setTtsEngineId(
+    String engineId, {
+    bool preserveBookPlay = false,
+  }) async {
     await _preferencesReady.future;
-    if (!_knownTtsEngineIds.contains(engineId) ||
-        _selectedTtsEngineId == engineId) {
+    if (!_knownTtsEngineIds.contains(engineId)) return;
+    final newlyExplicit = !_hasExplicitEngineChoice;
+    _hasExplicitEngineChoice = true;
+    _engineSelectionReason = null;
+    if (_selectedTtsEngineId == engineId &&
+        _startupError == null &&
+        !_modelPreparationCancelled) {
+      if (newlyExplicit) {
+        await _persistPreferences();
+        if (!_disposed) notifyListeners();
+      }
       return;
     }
+    _rememberNarratorIntent();
+    final publishedNarrator = preserveBookPlay ? _selectedVoiceId : null;
+    if (_audioBook case final book?
+        when !preserveBookPlay && _selectedTtsEngineId != engineId) {
+      book.publicationEngineOverride = engineId;
+    }
     _selectedTtsEngineId = engineId;
+    if (publishedNarrator != null) {
+      _narratorVoiceIds[_narratorScope] = publishedNarrator;
+    }
+    if (_providedTtsEngine != null && _engineFactory == null) {
+      _publishEnginePhase(_engineSession.phase);
+      await _persistPreferences();
+      notifyListeners();
+      return;
+    }
+    _requestEngineReplacement(preserveBookPlay: preserveBookPlay);
+    final transition = _switchEngine();
     await _persistPreferences();
-    notifyListeners();
+    await transition;
   }
 
   Future<void> setVoxtralQuantizationBits(int bits) async {
     await _preferencesReady.future;
     if (bits != 0 && bits != 4) return;
+    if (_voxtralQuantizationBits == bits && _startupError == null) return;
+    _rememberNarratorIntent();
     _voxtralQuantizationBits = bits;
+    if (_providedTtsEngine != null && _engineFactory == null) {
+      _publishEnginePhase(_engineSession.phase);
+      await _persistPreferences();
+      notifyListeners();
+      return;
+    }
+    _requestEngineReplacement();
+    final transition = _switchEngine();
     await _persistPreferences();
+    await transition;
+  }
+
+  void _requestEngineReplacement({bool preserveBookPlay = false}) {
+    _modelPreparationCancelled = false;
+    ++_engineEpoch;
+    ++_startupRevision;
+    ++_previewRevision;
+    _advancePlaybackIntent();
+    _pendingPlayUntilReady = false;
+    if (!preserveBookPlay) _resumeAfterPreparation = false;
+    _playbackStartPending = false;
+    _runningEngineRetired = true;
+    _synthesisInitialized = false;
+    _selectedVoiceId = _narratorVoiceIds[_narratorScope];
+    _planning.cancel();
+    _resetPreviewState();
+    _publishEnginePhase(EngineSessionPhase.stopping);
+    _startupError = null;
+    _statusMessage = _isExporting
+        ? 'Audio export cancelled because the speech engine changed.'
+        : 'Switching speech engine…';
     notifyListeners();
+    // Interrupt an in-flight model acquisition through the existing out-of-band
+    // owner. The serialized replacement joins this same idempotent shutdown.
+    final retiringEngine = _ttsEngine;
+    if (_engineSwitch != null && retiringEngine is ResourcePreparationCapable) {
+      unawaited(
+        (retiringEngine as ResourcePreparationCapable)
+            .shutdownResources()
+            .catchError((Object _) {}),
+      );
+    }
+  }
+
+  Future<void> _switchEngine() {
+    if (_providedTtsEngine != null && _engineFactory == null) {
+      return Future.value();
+    }
+    return _engineSwitch ??= _replaceEngine().whenComplete(() {
+      _engineSwitch = null;
+      if (!_disposed) notifyListeners();
+    });
+  }
+
+  Future<void> _replaceEngine() async {
+    _isInitializing = !_modelPreparationCancelled;
+    _invalidateResourceBindings();
+    _currentRealization = null;
+    notifyListeners();
+    try {
+      while (!_disposed &&
+          (ttsEngineRestartRequired || _runningEngineRetired)) {
+        final old = _ttsEngine;
+        _detachEngineCallbacks(old);
+        if (!_modelPreparationCancelled) {
+          _publishEnginePhase(EngineSessionPhase.unloading);
+        }
+        notifyListeners();
+        if (old is ResourcePreparationCapable) {
+          // This owner cancels export/generation out of band before joining
+          // native release. Never queue a separate stop ahead of shutdown.
+          await (old as ResourcePreparationCapable).shutdownResources();
+        } else {
+          await old.stop();
+        }
+        await _engineStartup;
+        if (_disposed || _modelPreparationCancelled) return;
+        old.dispose();
+        _resetPreviewState();
+        _isPlaying = false;
+        _activePlaybackDocumentId = null;
+        _playbackActivity = const TtsPlaybackActivity.idle();
+        _playbackState = ReaderPlaybackPrimaryState.paused;
+        _speechResourceProgress = null;
+        _readingFocusState = _readingFocusState.copyWith(playbackActive: false);
+        final epoch = _engineEpoch;
+        _loadingEngineId = _selectedTtsEngineId;
+        _loadingBits = _voxtralQuantizationBits;
+        _ttsEngine = _createEngine(_loadingEngineId, _loadingBits);
+        _runningEngineRetired = false;
+        _voices = const [];
+        _voiceLibrary = const [];
+        _bindEngineCallbacks();
+        await retryInitialization();
+        // A current failed target waits for explicit retry. An obsolete target
+        // drains and reloads the latest choice, including A → B → A.
+        if (epoch == _engineEpoch) break;
+      }
+    } catch (error) {
+      if (_disposed || _modelPreparationCancelled) return;
+      _startupError = 'Speech engine switch failed: $error';
+      _publishEnginePhase(EngineSessionPhase.failed);
+      _statusMessage = _startupError;
+    } finally {
+      if (!_disposed) {
+        _isInitializing = false;
+        notifyListeners();
+      }
+    }
   }
 
   Future<void> setFontScale(double fontScale) async {
@@ -2529,19 +3489,25 @@ class ReaderController extends ChangeNotifier {
     if (selected == null) {
       return;
     }
-    await _ttsEngine.selectVoice(selected);
-    await _ttsEngine.setSpeechRate(currentSpeed);
+    final engine = _ttsEngine;
+    final epoch = _engineEpoch;
+    final preview = _previewRevision;
+    try {
+      await engine.selectVoice(selected);
+      if (!_ownsEngine(engine, epoch) || preview != _previewRevision) return;
+      await engine.setSpeechRate(currentSpeed);
+    } catch (_) {
+      if (!_ownsEngine(engine, epoch) || preview != _previewRevision) return;
+      _statusMessage =
+          'Could not restore the narrator voice. Choose a voice to retry.';
+      notifyListeners();
+    }
   }
 
   Future<TtsExportResult?> exportAudioToPath(String outputPath) async {
     if (!hasCompleteDocumentSnapshot) {
       _statusMessage =
           'A complete document snapshot is required before saving whole-document audio.';
-      notifyListeners();
-      return null;
-    }
-    if (voiceAssignmentState.hasPending) {
-      _statusMessage = 'Apply pending voice choices before saving audio.';
       notifyListeners();
       return null;
     }
@@ -2577,64 +3543,241 @@ class ReaderController extends ChangeNotifier {
       return null;
     }
 
+    final exportEpoch = _engineEpoch;
+    final exportEngine = _ttsEngine;
     final exportRevision = _documentRevision;
     final exportAssignmentRevision = voiceAssignmentState.requestedRevision;
+    final exportRate = currentSpeed;
+    final exportBindingIntent = _resourceBindingIntent;
+    final exportBook = _audioBook;
+    var exportActive = true;
+    var exportCancelled = false;
+    bool ownsContext() =>
+        _ownsEngine(exportEngine, exportEpoch) &&
+        exportRevision == _documentRevision;
+    bool ownsPublicationIntent() =>
+        ownsContext() &&
+        exportAssignmentRevision == voiceAssignmentState.requestedRevision &&
+        exportRate == currentSpeed &&
+        exportBindingIntent == _resourceBindingIntent;
+    bool current() => exportActive && !exportCancelled && ownsContext();
+    void requireCurrent() {
+      if (!current()) throw const PlanningCancelled();
+    }
+
+    void requireCapturedIntent() {
+      requireCurrent();
+      if (!ownsPublicationIntent()) throw const PlanningCancelled();
+    }
+
     _isExporting = true;
     _statusMessage = 'Saving audio with ${voice.displayName}...';
-    notifyListeners();
+    final exportTicket = beginReadingStage(
+      PreparationStage.persistence,
+      producerId: 'audio-export',
+      scope: 'Save audio',
+    );
+    var completedScenes = 0;
+    var progressSettled = false;
+    RadocPackageProgress? bookProgress;
+    void reportExport(PreparationWorkState state, {String? error}) {
+      if (progressSettled) return;
+      progressSettled =
+          state == PreparationWorkState.complete ||
+          state == PreparationWorkState.failed ||
+          state == PreparationWorkState.cancelled;
+      publishReadingStage(
+        exportTicket,
+        PreparationProgress(
+          stage: PreparationStage.persistence,
+          state: state,
+          completed: bookProgress?.completed ?? completedScenes,
+          total: state == PreparationWorkState.complete && completedScenes > 0
+              ? completedScenes
+              : bookProgress?.total,
+          unit: bookProgress?.unit ?? 'scenes',
+          waitingReason: progressSettled
+              ? null
+              : bookProgress?.stage ??
+                    'Saving audio; total scene count unknown',
+          error: error,
+        ),
+      );
+    }
 
+    reportExport(PreparationWorkState.working);
+
+    var exportStage = 'destination';
     try {
       await requirePreservedDocumentExportPath(
         normalizedPath,
         sourcePath: _currentDocumentPath,
       );
-      _requireRevision(exportRevision);
-      final document = await _completeExportDocument(exportRevision);
-      _requireRevision(exportRevision);
+      requireCapturedIntent();
+      exportStage = 'document';
+      final document = exportBook != null && !_hasCompleteDocumentSnapshot
+          ? await _completeBookExportDocument(
+              exportBook,
+              isCurrent: () => current() && ownsPublicationIntent(),
+              onProgress: (progress) {
+                bookProgress = progress;
+                reportExport(PreparationWorkState.working);
+              },
+            )
+          : await _completeExportDocument(exportRevision);
+      requireCapturedIntent();
+      if (bookProgress != null) {
+        bookProgress = null;
+        reportExport(PreparationWorkState.working);
+      }
       if (exportAssignmentRevision != voiceAssignmentState.requestedRevision) {
         throw const PlanningCancelled();
       }
-      if (!isResourcesReady || !_hasCompleteDocumentSnapshot) {
-        await _prepareResourceBindings(exportRevision, document: document);
+      exportStage = 'chapter analysis';
+      await _awaitChapterAnalysis(
+        document,
+        current: () => current() && ownsPublicationIntent(),
+        completeBook: true,
+      );
+      if (!isResourcesReady ||
+          _preparedAssignmentRevision != exportAssignmentRevision ||
+          !_hasCompleteDocumentSnapshot) {
+        exportStage = 'resources';
+        await _prepareResourceBindings(
+          exportRevision,
+          document: document,
+          isCurrent: () =>
+              current() &&
+              ownsPublicationIntent() &&
+              exportRevision == _documentRevision &&
+              _voiceAssignments.isCurrent(exportAssignmentRevision),
+        );
       }
 
-      _requireRevision(exportRevision);
+      requireCapturedIntent();
       if (exportAssignmentRevision != voiceAssignmentState.requestedRevision) {
         throw StateError(
           'Voice choices changed before export preparation completed.',
         );
       }
+      exportStage = 'planning';
+      // Export plans the complete source, even when the reader displays a later
+      // prepared range. Capture intent now and keep its coordinates at zero.
+      final writeScene = _renderedSceneWriter(
+        document: document,
+        sourceWordOffset: 0,
+        isCurrent: ownsPublicationIntent,
+        onPersisted: () {
+          ++completedScenes;
+          reportExport(PreparationWorkState.working);
+        },
+      );
+      var observingCancellation = false;
       final exportRequest = await _buildExportRequest(
         normalizedPath,
         document: document,
+        assignmentRevision: exportAssignmentRevision,
+        isCurrent: current,
+        isPreparationCurrent: ownsPublicationIntent,
+        onRenderedScene: (scene) async {
+          requireCurrent();
+          if (!observingCancellation) {
+            observingCancellation = true;
+            unawaited(
+              scene.cancelled.then((_) {
+                if (!exportActive) return;
+                exportCancelled = true;
+                reportExport(PreparationWorkState.cancelled);
+              }),
+            );
+          }
+          // The WAV retains its accepted snapshot after a playback edit. Its
+          // old-intent scenes must not supersede the reader's newer choices.
+          if (!ownsPublicationIntent()) return;
+          await writeScene(scene);
+          requireCurrent();
+          if (!scene.isCurrent()) throw const PlanningCancelled();
+        },
       );
-      _requireRevision(exportRevision);
+      requireCapturedIntent();
+      exportStage = 'rendering-and-assembly';
       final result = await exporter.exportAudio(exportRequest);
-      _requireRevision(exportRevision);
-      if (exportRevision == _documentRevision) {
+      requireCurrent();
+      // Finalized scene callbacks precede assembly and atomic WAV/JSON commit.
+      reportExport(PreparationWorkState.complete);
+      if (ownsPublicationIntent()) {
         _statusMessage = 'Saved audio to ${result.outputPath}.';
       }
       return result;
-    } catch (error) {
-      if (exportRevision == _documentRevision) {
-        _recordCheckpointExportFailure(error);
+    } catch (error, stack) {
+      final cancelled =
+          !current() ||
+          error is PlanningCancelled ||
+          error is _SupersededPreparation ||
+          error is RenderedSceneCancelled ||
+          error is RadocPackageCancelled ||
+          (error is StateError &&
+              (error.message == 'Export cancelled.' ||
+                  error.message == 'Export cancelled or superseded.'));
+      reportExport(
+        cancelled
+            ? PreparationWorkState.cancelled
+            : PreparationWorkState.failed,
+        error: cancelled ? null : '$error',
+      );
+      if (cancelled && exportActive && ownsPublicationIntent()) {
+        _statusMessage = 'Audio export cancelled.';
+      }
+      if (current() && !cancelled && ownsPublicationIntent()) {
+        _instrumentation.recordMetric(
+          metric: 'audioExportFailed',
+          documentId: _document.displayDocument.documentId,
+          sessionId: 'export-$exportEpoch-$exportRevision',
+          voiceId: voice.id,
+          engineId: _engineId(),
+          value: <String, Object?>{
+            'stage': exportStage,
+            'error': '$error',
+            'stack': '$stack',
+          },
+        );
+        developer.log(
+          'Audio export failed during $exportStage.',
+          name: 'read_aloud.reader',
+          error: error,
+          stackTrace: stack,
+        );
+        if (exportBook == null) _recordCheckpointExportFailure(error);
         _statusMessage = _preparationFailed
             ? 'The prepared checkpoint is damaged. Retry document preparation before saving.'
+            : exportBook != null && exportStage == 'document'
+            ? 'Could not read the complete audio book. Reopen it and try again.'
+            : error is PlatformException &&
+                  error.code.startsWith('audio_export_')
+            ? error.message ??
+                  'Could not save audio at this location. Choose another location and try again.'
             : 'Could not save audio right now. Try again.';
       }
       return null;
     } finally {
+      // Ticket generation admission prevents late cleanup from settling a
+      // successor. Playback edits alone do not retire a dispatched WAV export.
+      reportExport(PreparationWorkState.cancelled);
+      exportActive = false;
       _isExporting = false;
-      notifyListeners();
+      if (!_disposed) notifyListeners();
     }
   }
 
-  /// Exports a regular v2 snapshot that the normal Open Document route reads.
+  /// Exports a regular v4 snapshot that the normal Open Document route reads.
   /// Only a complete in-memory graph or complete committed checkpoint qualifies.
   /// Replacement/cancellation suppresses the atomic rename of a staged export.
-  Future<File?> exportDocumentToPath(String outputPath) async {
+  Future<File?> exportDocumentToPath(
+    String outputPath, {
+    bool audioBook = false,
+  }) async {
     if (_documentExportWork != null) return null;
-    final work = _exportDocumentToPath(outputPath);
+    final work = _exportDocumentToPath(outputPath, forceAudioBook: audioBook);
     _documentExportWork = work;
     try {
       return await work;
@@ -2643,32 +3786,87 @@ class ReaderController extends ChangeNotifier {
     }
   }
 
-  Future<File?> _exportDocumentToPath(String outputPath) async {
+  Future<File?> _exportDocumentToPath(
+    String outputPath, {
+    bool forceAudioBook = false,
+  }) async {
     if (!hasCompleteDocumentSnapshot || _isExporting) return null;
     final revision = _documentRevision;
-    final assignments = Map<String, String>.unmodifiable({
-      ..._currentStoredCastVoiceAssignments(),
-      ..._castVoiceOverrides,
-    });
+    final epoch = _engineEpoch;
+    ReadingStageTicket? packageOperation;
+    final assignments = Map<String, String>.unmodifiable(
+      _characters.selections(_voicePreferenceDocumentId),
+    );
+    final characters = _characters.registry(
+      _voicePreferenceDocumentId,
+      documentId: sessionDocumentId,
+    );
     _isExporting = true;
-    bool current() => !_disposed && revision == _documentRevision;
+    bool current() =>
+        !_disposed && revision == _documentRevision && epoch == _engineEpoch;
+    void requireCurrent() {
+      if (!current()) throw const PlanningCancelled();
+    }
+
     notifyListeners();
     try {
       await requirePreservedDocumentExportPath(
         outputPath,
         sourcePath: _currentDocumentPath,
       );
-      _requireRevision(revision);
+      requireCurrent();
+      final audioBook = await _exportAudioBookToPath(
+        outputPath,
+        revision,
+        force: forceAudioBook,
+        onOperation: (ticket) {
+          packageOperation = ticket;
+          // This callback precedes publication of the new attempt, while the
+          // failed predecessor still owns its lane and any duplicate status.
+          final previous = _operations.currentInLane(
+            '${OperationOwnerKind.readingStage.name}:${ticket.stage.name}:${ticket.scope}',
+          );
+          if (current() &&
+              previous != null &&
+              previous.state == OperationState.failed &&
+              previous.ownerEpoch == ticket.documentRevision &&
+              previous.attempt < ticket.generation &&
+              previous.operationId ==
+                  _readingStageOperationId(
+                    ticket,
+                    generation: previous.attempt,
+                  ) &&
+              _statusOperationKey == previous.key) {
+            _statusMessage = null;
+          }
+        },
+      );
+      if (audioBook != null) return audioBook;
       final request = _activePreparationRequest;
       final repository = _preparation.repository;
+      final recordMap = {
+        for (final record in _document.analysisRecords) record.key: record,
+      };
+      if (repository != null) {
+        for (final record in await repository.analysis.recordsForSource(
+          request?.effectiveSourceRevision ??
+              _document.normalizedImportResult.sourceFingerprint,
+        )) {
+          recordMap[record.key] = record;
+        }
+      }
+      requireCurrent();
+      final analysisRecords = List<DocumentAnalysisRecord>.unmodifiable(
+        recordMap.values,
+      );
       if (!_hasCompleteDocumentSnapshot &&
           request != null &&
           repository != null) {
         final cache = await repository.open(
-          sourceKey: request.effectiveSourceRevision,
+          sourceKey: request.preparedCacheKey,
           sourceRevision: request.effectiveSourceRevision,
         );
-        _requireRevision(revision);
+        requireCurrent();
         if (cache == null) {
           throw const FormatException('Prepared checkpoint unavailable');
         }
@@ -2678,6 +3876,8 @@ class ReaderController extends ChangeNotifier {
           outputPath: outputPath,
           isCurrent: current,
           userVoiceAssignments: assignments,
+          characters: characters,
+          analysisRecords: analysisRecords,
         );
       }
       final document = await _completeExportDocument(revision);
@@ -2686,13 +3886,25 @@ class ReaderController extends ChangeNotifier {
         outputPath: outputPath,
         isCurrent: current,
         userVoiceAssignments: assignments,
+        characters: characters,
+        analysisRecords: analysisRecords,
       );
     } catch (error) {
       if (current()) {
+        _logDiagnostic('Document publication failed', error: error);
         _recordCheckpointExportFailure(error);
         _statusMessage = _preparationFailed
             ? 'The prepared checkpoint is damaged. Retry document preparation before saving.'
             : 'Could not save the complete document.';
+        if (packageOperation case final ticket?) {
+          final operation = _operations.currentInLane(
+            '${OperationOwnerKind.readingStage.name}:${ticket.stage.name}:${ticket.scope}',
+          );
+          if (operation?.operationId == _readingStageOperationId(ticket) &&
+              operation?.state == OperationState.failed) {
+            _statusOperationKey = operation!.key;
+          }
+        }
       }
       return null;
     } finally {
@@ -2718,7 +3930,7 @@ class ReaderController extends ChangeNotifier {
       throw StateError('A complete prepared checkpoint is required');
     }
     final cache = await repository.open(
-      sourceKey: request.effectiveSourceRevision,
+      sourceKey: request.preparedCacheKey,
       sourceRevision: request.effectiveSourceRevision,
     );
     _requireRevision(revision);
@@ -2851,7 +4063,15 @@ class ReaderController extends ChangeNotifier {
     Future<Uint8List> Function()? acquireBytes,
     String? sourcePath,
   }) async {
+    await _audioBookRetirement;
+    _requireRevision(revision);
     if (p.extension(fileName).toLowerCase() == '.radoc') {
+      if (sourcePath != null &&
+          await RadocAudioPackage.isPackage(File(sourcePath))) {
+        _requireRevision(revision);
+        await _openAudioBook(sourcePath, revision);
+        return;
+      }
       final serializedBytes = bytes ?? await acquireBytes!();
       _requireRevision(revision);
       late final ({
@@ -2882,9 +4102,10 @@ class ReaderController extends ChangeNotifier {
         sourcePath: sourcePath,
         revision: revision,
         restoredVoiceAssignments: restored.userVoiceAssignments,
+        restoreCharacters: true,
       );
       _requireRevision(revision);
-      if (restored.userVoiceAssignments.isNotEmpty) await _persistPreferences();
+      await _persistPreferences();
       _requireRevision(revision);
       await _rememberOpenedDocumentPath(sourcePath, revision: revision);
       return;
@@ -2932,23 +4153,12 @@ class ReaderController extends ChangeNotifier {
   Future<void> _prepareResourceBindings(
     int revision, {
     ReaderDocument? document,
+    required bool Function() isCurrent,
   }) async {
-    while (true) {
-      try {
-        await _prepareResourceBindingsOnce(revision, document: document);
-        return;
-      } on _SupersededPreparation {
-        // A newer cast/voice intent on the same analyzed document must retry;
-        // a replacement document still terminates this owner immediately.
-        _requireRevision(revision);
-      }
-    }
-  }
-
-  Future<void> _prepareResourceBindingsOnce(
-    int revision, {
-    ReaderDocument? document,
-  }) async {
+    // One attempt per owner. The playback pump admits newer intent. An obsolete
+    // document must not retry inside a suspended resource-preparation frame.
+    _requireRevision(revision);
+    if (!isCurrent()) throw const _SupersededPreparation();
     final resourceDocument = document ?? _document;
     final intent = _resourceBindingIntent;
     final assignmentRevision = voiceAssignmentState.requestedRevision;
@@ -2973,6 +4183,25 @@ class ReaderController extends ChangeNotifier {
           unit: 'voices',
         ),
       );
+      void requireCurrent() {
+        _requireRevision(revision);
+        if (!isCurrent() ||
+            intent != _resourceBindingIntent ||
+            !_voiceAssignments.isCurrent(assignmentRevision)) {
+          publishReadingStage(
+            ticket,
+            const PreparationProgress(
+              stage: PreparationStage.resources,
+              state: PreparationWorkState.cancelled,
+              completed: 0,
+              unit: 'voices',
+            ),
+          );
+          throw const _SupersededPreparation();
+        }
+      }
+
+      requireCurrent();
       final bindings = await (resourceEngine as ResourcePreparationCapable)
           .prepareDocumentResources(
             documentId: resourceDocument.displayDocument.documentId,
@@ -2984,11 +4213,7 @@ class ReaderController extends ChangeNotifier {
             pronunciationProfileId: _selectedPronunciationProfile().profileId,
           )
           .catchError((Object error) {
-            _requireRevision(revision);
-            if (intent != _resourceBindingIntent ||
-                !_voiceAssignments.isCurrent(assignmentRevision)) {
-              throw const _SupersededPreparation();
-            }
+            requireCurrent();
             publishReadingStage(
               ticket,
               PreparationProgress(
@@ -3001,11 +4226,7 @@ class ReaderController extends ChangeNotifier {
             );
             throw error;
           });
-      _requireRevision(revision);
-      if (intent != _resourceBindingIntent ||
-          !_voiceAssignments.isCurrent(assignmentRevision)) {
-        throw const _SupersededPreparation();
-      }
+      requireCurrent();
       if (bindings.any(
         (binding) =>
             binding.documentId != resourceDocument.displayDocument.documentId ||
@@ -3018,16 +4239,6 @@ class ReaderController extends ChangeNotifier {
         );
       }
       _resourceBindings = List.unmodifiable(bindings);
-      publishReadingStage(
-        ticket,
-        PreparationProgress(
-          stage: PreparationStage.resources,
-          state: PreparationWorkState.complete,
-          completed: bindings.length,
-          total: bindings.length,
-          unit: 'voices',
-        ),
-      );
       _preparedAssignmentRevision = assignmentRevision;
       _resolvedResourceBindings = List.unmodifiable([
         for (final assignment
@@ -3040,6 +4251,16 @@ class ReaderController extends ChangeNotifier {
                 documentRevision: revision,
               ),
       ]);
+      publishReadingStage(
+        ticket,
+        PreparationProgress(
+          stage: PreparationStage.resources,
+          state: PreparationWorkState.complete,
+          completed: bindings.length,
+          total: bindings.length,
+          unit: 'voices',
+        ),
+      );
     }
   }
 
@@ -3049,6 +4270,7 @@ class ReaderController extends ChangeNotifier {
     String? statusMessage,
     String? sourcePath,
     Map<String, String> restoredVoiceAssignments = const {},
+    bool restoreCharacters = false,
   }) async {
     _requireRevision(revision);
     _activePlaybackDocumentId = null;
@@ -3056,6 +4278,22 @@ class ReaderController extends ChangeNotifier {
     _requireRevision(revision);
     _finalizeActiveSpokenChunk();
     _document = document;
+    characterAnalysis.restoreRecords(document.analysisRecords);
+    _useLegacyPortableAnalysis =
+        restoreCharacters &&
+        !isDramaEngine(_engineId()) &&
+        document.analysisRecords.any(
+          (r) => r.windowPolicy == 'paragraph-context-v2',
+        ) &&
+        !document.analysisRecords.any(
+          (r) => r.windowPolicy == 'chapter-context-v1',
+        );
+    _analysisContentSource = restoreCharacters
+        ? document.analysisRecords
+              .where((r) => r.reusable)
+              .firstOrNull
+              ?.sourceRevision
+        : null;
     _activePreparedRange = _preparedRanges
         .where((range) => identical(range.fragment, document))
         .firstOrNull;
@@ -3064,16 +4302,16 @@ class ReaderController extends ChangeNotifier {
         _preparationComplete && _publicationSequence <= 1;
     final initialId = document.displayDocument.documentId;
     _sessionDocumentId = _documentIdentityRedirects[initialId] ?? initialId;
-    if (restoredVoiceAssignments.isNotEmpty) {
-      final choices = _storedDocumentCastVoiceAssignments.putIfAbsent(
-        sessionDocumentId,
-        () => {},
+    if (restoreCharacters) {
+      _characters.restoreDocument(
+        _voicePreferenceDocumentId,
+        document.characterCastRegistry,
       );
-      for (final choice in restoredVoiceAssignments.entries) {
-        // Existing local edits take precedence over an exported snapshot.
-        choices.putIfAbsent(choice.key, () => choice.value);
-      }
     }
+    _characters.migrateLegacy({
+      _voicePreferenceDocumentId: restoredVoiceAssignments,
+    });
+    _mergeDiscoveredCast(document.characterCastRegistry, document: document);
     _voiceAssignments.resetDocument();
     _pausedVoiceReplayAnchor = null;
     _assignmentReplayWord = null;
@@ -3095,7 +4333,7 @@ class ReaderController extends ChangeNotifier {
     _activeSpokenChunkId = null;
     _resetFollowerProgressSynchronization();
     _spokenSelection = const SpokenSelection.none();
-    _castVoiceOverrides.clear();
+    _editedCastIds.clear();
     _readingFocusState = const ReadingFocusState();
     _utteranceStartOffset = 0;
     _utteranceStartWordIndex = 0;
@@ -3117,6 +4355,8 @@ class ReaderController extends ChangeNotifier {
           'Loaded ${document.title}, but no readable text was extracted yet.';
     }
     notifyListeners();
+    _startChapterAnalysis();
+    _offerLegacyPortableAnalysis();
     _resumePendingPlay();
   }
 
@@ -3151,27 +4391,30 @@ class ReaderController extends ChangeNotifier {
   }
 
   Future<void> _refreshVoiceLibraryState() async {
-    _voiceLibrary = _voiceLibraryCapable?.voiceLibrary ?? const [];
-    _voices = await _ttsEngine.loadVoices();
-
-    if (_voices.isEmpty) {
-      _selectedVoiceId = null;
+    final engine = _ttsEngine;
+    final epoch = _engineEpoch;
+    final library = _voiceLibraryCapable;
+    try {
+      final voices = await engine.loadVoices();
+      if (!_ownsEngine(engine, epoch)) return;
+      _voiceLibrary = library?.voiceLibrary ?? const [];
+      _voices = voices;
+      if (_selectedVoiceId == null && voices.isNotEmpty) {
+        _selectedVoiceId = voices.first.id;
+        _narratorVoiceIds[_narratorScope] = voices.first.id;
+        await engine.selectVoice(voices.first);
+        if (!_ownsEngine(engine, epoch)) return;
+        await engine.setSpeechRate(currentSpeed);
+        if (!_ownsEngine(engine, epoch)) return;
+        await _persistPreferences();
+      }
+      if (!_ownsEngine(engine, epoch)) return;
       notifyListeners();
-      return;
+    } catch (_) {
+      if (!_ownsEngine(engine, epoch)) return;
+      _statusMessage = 'Could not refresh speech voices. Try again.';
+      notifyListeners();
     }
-
-    final resolvedVoice = _findVoiceById(_selectedVoiceId) ?? _voices.first;
-    final needsSelectionUpdate = _selectedVoiceId != resolvedVoice.id;
-    _selectedVoiceId = resolvedVoice.id;
-    _voiceSpeeds.putIfAbsent(resolvedVoice.id, () => 1.0);
-
-    if (needsSelectionUpdate) {
-      await _ttsEngine.selectVoice(resolvedVoice);
-      await _ttsEngine.setSpeechRate(currentSpeed);
-      await _persistPreferences();
-    }
-
-    notifyListeners();
   }
 
   void _handleProgress(TtsProgressUpdate update) {
@@ -3184,9 +4427,12 @@ class ReaderController extends ChangeNotifier {
         updateDocumentId != activePlaybackDocumentId) {
       return;
     }
+    _recordProgress(update);
+    update = _mapCrossRangeBookProgress(update);
     final wordOffset = _activePreparedRange?.range.wordStart ?? 0;
     if (wordOffset != 0 && update.wordStartIndex != null) {
       update = TtsProgressUpdate(
+        sceneTurns: update.sceneTurns,
         startOffset: update.startOffset,
         endOffset: update.endOffset,
         word: update.word,
@@ -3206,7 +4452,6 @@ class ReaderController extends ChangeNotifier {
         dialogueSpanId: update.dialogueSpanId,
       );
     }
-    _recordProgress(update);
     final globalOffset = _utteranceStartOffset + update.endOffset;
     final nextWordIndex =
         update.wordEndIndex ?? _document.wordIndexForOffset(globalOffset);
@@ -3239,9 +4484,26 @@ class ReaderController extends ChangeNotifier {
 
   @override
   void dispose() {
+    characterAnalysis.removeListener(_onChapterAnalysisChanged);
+    _resetChapterAnalysis();
+    _advancePlaybackIntent();
+    characterAnalysis.dispose();
     unawaited(_planning.shutdown());
     unawaited(_exportPlanner?.shutdown());
     _disposed = true;
+    ++_engineEpoch;
+    ++_previewRevision;
+    _publishEnginePhase(EngineSessionPhase.cancelled);
+    final book = _audioBook;
+    _audioBook = null;
+    if (book != null) {
+      book.current = false;
+      unawaited(_ttsEngine.stop().then((_) => book.dispose()));
+    }
+    unawaited(() async {
+      await _renderedScenes?.dispose();
+      await _renderedScenePublication;
+    }());
     releasePreparedRange(_publicationSequence);
     ++_documentRevision;
     ++_watchSession;
@@ -3267,27 +4529,24 @@ class ReaderController extends ChangeNotifier {
     super.dispose();
   }
 
-  VoiceProfile? _findVoiceById(String? voiceId) {
-    if (voiceId == null) {
-      return null;
+  void _rememberNarratorIntent() {
+    if (!_runningEngineRetired && _selectedVoiceId != null) {
+      _narratorVoiceIds[_narratorScope] = _selectedVoiceId!;
     }
-
-    for (final voice in _voices) {
-      if (voice.id == voiceId) {
-        return voice;
-      }
-    }
-
-    return null;
   }
 
   Future<void> _persistPreferences() async {
+    // Published book import may install narrator intent through the existing
+    // document owner, so include that choice in the same scoped snapshot.
+    _rememberNarratorIntent();
     _pendingPreferences = ReaderPreferences(
       voxtralQuantizationBits: _voxtralQuantizationBits,
-      ttsEngineId: _selectedTtsEngineId,
+      ttsEngineId: _hasExplicitEngineChoice ? _selectedTtsEngineId : '',
       selectedVoiceId: _selectedVoiceId,
+      narratorVoiceIds: Map.unmodifiable(_narratorVoiceIds),
       voiceSpeeds: Map.unmodifiable(_voiceSpeeds),
       fontFamily: _fontFamily,
+      activityExpanded: _activityExpanded,
       fontScale: _fontScale,
       appearanceMode: _appearanceMode,
       multiVoiceEnabled: _isMultiVoiceEnabled,
@@ -3295,6 +4554,8 @@ class ReaderController extends ChangeNotifier {
         for (final entry in _storedDocumentCastVoiceAssignments.entries)
           entry.key: Map<String, String>.unmodifiable(entry.value),
       }),
+      sourceVoiceDocumentIds: Map.unmodifiable(_sourceVoiceDocumentIds),
+      characterSnapshot: _characters.snapshot(),
       resumeState: _resumeState,
       lastOpenedDocumentPath: _lastOpenedDocumentPath,
       lastOpenedDocumentAccessToken: _lastOpenedDocumentAccessToken,
@@ -3317,13 +4578,17 @@ class ReaderController extends ChangeNotifier {
           voxtralQuantizationBits: value.voxtralQuantizationBits,
           ttsEngineId: value.ttsEngineId,
           selectedVoiceId: value.selectedVoiceId,
+          narratorVoiceIds: value.narratorVoiceIds,
           voiceSpeeds: value.voiceSpeeds,
           fontFamily: value.fontFamily,
+          activityExpanded: value.activityExpanded,
           fontScale: value.fontScale,
           appearanceMode: value.appearanceMode,
           multiVoiceEnabled: value.multiVoiceEnabled,
           storedDocumentCastVoiceAssignments:
               value.storedDocumentCastVoiceAssignments,
+          sourceVoiceDocumentIds: value.sourceVoiceDocumentIds,
+          characterSnapshot: value.characterSnapshot,
           resumeState: value.resumeState,
           lastOpenedDocumentPath: value.lastOpenedDocumentPath,
           lastOpenedDocumentAccessToken: value.lastOpenedDocumentAccessToken,
@@ -3832,8 +5097,18 @@ class ReaderController extends ChangeNotifier {
     ++_watchSession;
     await _cancelLiveReadWatch();
     await _preparation.shutdown();
+    await shutdownChapterAnalysis();
     await _sourceRevisionWork;
     await _documentExportWork;
+    await _audioBookRetirement;
+    await _renderedScenes?.cancelAndDrain();
+    await _renderedScenePublication;
+  }
+
+  Future<void> shutdownChapterAnalysis() async {
+    _resetChapterAnalysis();
+    await characterAnalysis.shutdown();
+    await _chapterDriver;
   }
 
   void _clearDocumentLoadStage() {
@@ -3915,6 +5190,7 @@ class ReaderController extends ChangeNotifier {
 
   SpeechPlanningContext? _planningContext({
     bool fromStart = false,
+    int? startWordIndex,
     ReaderDocument? document,
     String? voiceId,
     double? rate,
@@ -3929,17 +5205,23 @@ class ReaderController extends ChangeNotifier {
         : document.segmentForWordIndex(_currentWordIndex);
     if (voiceId == null || start == null) return null;
     final profile = _selectedPronunciationProfile(voiceId: voiceId);
+    final useChapterAnalysis = _usesChapterVoiceRoutes;
+    final attribution = _voiceAttributionFor(document);
     final assignments =
         (multiVoice ?? _isMultiVoiceEnabled) && _voices.isNotEmpty
-        ? _castVoiceAssignmentService.resolve(
-            CastVoiceAssignmentInput(
-              characterCastRegistry: document.characterCastRegistry,
-              availableVoices: _voices,
-              fallbackVoiceId: voiceId,
-              preferredNarratorVoiceId: voiceId,
-              storedAssignments: stored ?? _currentStoredCastVoiceAssignments(),
-              userOverrides: overrides ?? _castVoiceOverrides,
-            ),
+        ? _characters.resolve(
+            workId: _voicePreferenceDocumentId,
+            engineId: _runningTtsEngineId,
+            voices: _voices,
+            narratorVoiceId: voiceId,
+            evidence: _castingRegistryFor(document),
+            speakingCastIds: useChapterAnalysis
+                ? _speakingCastIds(attribution)
+                : null,
+            editedCastIds: overrides?.keys.toSet() ?? _editedCastIds,
+            capturedChoices: overrides == null && stored == null
+                ? null
+                : {...?stored, ...?overrides},
           )
         : null;
     return SpeechPlanningContext(
@@ -3956,17 +5238,31 @@ class ReaderController extends ChangeNotifier {
         mergedPronunciationResources: _mergedPronunciationResources(profile),
       ),
       engineVersion: _engineVersion(),
+      startWordIndex: startWordIndex,
+      fishSceneBoundaries: {
+        if (useChapterAnalysis)
+          for (final segment in document.speechDocument.segments)
+            segment.segmentId: ?_fishSceneBoundaries[segment.segmentId],
+      },
       routes: assignments == null
           ? null
           : CastAwareSpeechRouteInput(
-              documentVoiceAttribution: document.documentVoiceAttribution,
+              documentVoiceAttribution: attribution,
               castVoiceAssignments: assignments,
             ),
     );
   }
 
   Future<void> _primePlaybackPreparation() async {
-    final context = _planningContext();
+    final seek = _explicitTextSeek;
+    final startWordIndex =
+        seek != null &&
+            seek.revision == _documentRevision &&
+            seek.rangeSequence == _activePreparedRange?.sequence &&
+            seek.word == _currentWordIndex
+        ? seek.word
+        : null;
+    final context = _planningContext(startWordIndex: startWordIndex);
     if (context == null) {
       _currentRealization = null;
       _currentChunkPlan = null;
@@ -3989,10 +5285,7 @@ class ReaderController extends ChangeNotifier {
       ),
     );
     try {
-      final window = await _planning.plan(
-        context,
-        maxChunks: _engineId() == 'kokoro' ? 3 : 1000000,
-      );
+      final window = await _planning.plan(context, maxChunks: 3);
       if (_disposed ||
           revision != _documentRevision ||
           intent != _resourceBindingIntent) {
@@ -4012,7 +5305,28 @@ class ReaderController extends ChangeNotifier {
         ),
       );
     } on PlanningCancelled {
+      publishReadingStage(
+        ticket,
+        const PreparationProgress(
+          stage: PreparationStage.planning,
+          state: PreparationWorkState.cancelled,
+          completed: 0,
+          unit: 'chunks',
+        ),
+      );
       return;
+    } catch (error) {
+      publishReadingStage(
+        ticket,
+        PreparationProgress(
+          stage: PreparationStage.planning,
+          state: PreparationWorkState.failed,
+          completed: 0,
+          unit: 'chunks',
+          error: '$error',
+        ),
+      );
+      rethrow;
     }
   }
 
@@ -4061,6 +5375,10 @@ class ReaderController extends ChangeNotifier {
   Future<TtsExportRequest> _buildExportRequest(
     String outputPath, {
     required ReaderDocument document,
+    required int assignmentRevision,
+    required bool Function() isCurrent,
+    required bool Function() isPreparationCurrent,
+    required Future<void> Function(TtsFinalizedAudioScene) onRenderedScene,
   }) async {
     final revision = _documentRevision;
     final intent = _resourceBindingIntent;
@@ -4071,7 +5389,11 @@ class ReaderController extends ChangeNotifier {
     try {
       final window = context == null ? null : await planner.plan(context);
       _requireRevision(revision);
-      if (intent != _resourceBindingIntent) throw const PlanningCancelled();
+      if (!isCurrent() ||
+          !isPreparationCurrent() ||
+          intent != _resourceBindingIntent) {
+        throw const PlanningCancelled();
+      }
       return TtsExportRequest(
         text: document.speakableText,
         outputPath: outputPath,
@@ -4084,6 +5406,9 @@ class ReaderController extends ChangeNotifier {
         speechDocument: document.speechDocument,
         ttsArtifactSet: window?.realization.ttsArtifactSet,
         planningContext: context,
+        onRenderedScene: onRenderedScene,
+        assignmentRevision: assignmentRevision,
+        isCurrent: isCurrent,
         preparedResources: _ttsEngine is ResourcePreparationCapable
             ? bindings
             : null,
@@ -4102,43 +5427,141 @@ class ReaderController extends ChangeNotifier {
       return null;
     }
 
-    return _castVoiceAssignmentService.resolve(
-      CastVoiceAssignmentInput(
-        characterCastRegistry: (document ?? _document).characterCastRegistry,
-        availableVoices: _voices,
-        fallbackVoiceId: preferredNarratorVoiceId,
-        preferredNarratorVoiceId: preferredNarratorVoiceId,
-        storedAssignments: _currentStoredCastVoiceAssignments(),
-        userOverrides: _castVoiceOverrides,
-      ),
+    return _characters.resolve(
+      workId: _voicePreferenceDocumentId,
+      engineId: _runningTtsEngineId,
+      voices: _voices,
+      narratorVoiceId: preferredNarratorVoiceId,
+      editedCastIds: _editedCastIds,
+      evidence: document == null
+          ? characterCastRegistry
+          : _castingRegistryFor(document),
+      speakingCastIds: !_usesChapterVoiceRoutes
+          ? null
+          : document != null
+          ? _speakingCastIds(_voiceAttributionFor(document))
+          : _audioBook == null
+          ? _chapterSpeakers
+          : null,
     );
   }
 
+  bool get _usesChapterVoiceRoutes =>
+      characterAnalysis.enabled && isDramaEngine(_engineId());
+
+  DocumentVoiceAttributionSet _voiceAttributionFor(ReaderDocument document) {
+    if (!_usesChapterVoiceRoutes) return document.documentVoiceAttribution;
+    return refineCharacterRoutes(
+      document.documentVoiceAttribution,
+      [
+        for (final segment in document.speechDocument.segments)
+          ...?_chapterQuoteRoutes[segment.segmentId],
+      ],
+      speechDocument: document.speechDocument,
+      protectedSpanIds: _chapterProtectedSpans,
+      checkedSegmentIds: _readyChapterSegments,
+    );
+  }
+
+  Set<String> _speakingCastIds(DocumentVoiceAttributionSet attribution) => {
+    for (final range in attribution.ranges)
+      if (range.kind == DocumentVoiceAttributionKind.attributedDialogue)
+        range.castId,
+  };
+
   Map<String, String> _currentStoredCastVoiceAssignments() {
     return Map<String, String>.unmodifiable(
-      _storedDocumentCastVoiceAssignments[sessionDocumentId] ??
+      _storedDocumentCastVoiceAssignments[_voicePreferenceDocumentId] ??
           const <String, String>{},
     );
   }
 
+  void _mergeDiscoveredCast(
+    CharacterCastRegistry registry, {
+    ReaderDocument? document,
+  }) {
+    final key = _voicePreferenceDocumentId;
+    if (_activeSourceRevision case final source?) {
+      _sourceVoiceDocumentIds.putIfAbsent(source, () => key);
+    }
+    final analysisKey =
+        '$_documentRevision:${_characters.workId(key)}:$_characterSourceRevision';
+    if (_characterAnalysisKey != analysisKey) {
+      _characterAnalysisKey = analysisKey;
+      _characters.begin(
+        workId: key,
+        sourceRevision: _characterSourceRevision,
+        analysisRevision: _documentRevision,
+      );
+    }
+    const adapter = CharacterAnalysisAdapter();
+    final delta = document == null
+        ? adapter.discovery(
+            workId: key,
+            sourceRevision: _characterSourceRevision,
+            analysisRevision: _documentRevision,
+            sequence: ++_characterDeltaSequence,
+            registry: registry,
+          )
+        : adapter.refined(
+            workId: key,
+            sourceRevision: _characterSourceRevision,
+            analysisRevision: _documentRevision,
+            sequence: ++_characterDeltaSequence,
+            document: document,
+          );
+    _characters.apply(delta);
+    _refreshCharacterProjection();
+    _castRedirects
+      ..clear()
+      ..addAll(_characters.redirects(key));
+  }
+
+  CharacterCastRegistry _castingRegistryFor(ReaderDocument document) {
+    if (_discoveredCast.isEmpty) return document.characterCastRegistry;
+    return CharacterCastRegistry(
+      documentId: document.characterCastRegistry.documentId,
+      registryVersion: document.characterCastRegistry.registryVersion,
+      entries:
+          {
+                for (final entry in document.characterCastRegistry.entries)
+                  entry.castId: entry,
+                ..._discoveredCast,
+              }.values
+              .where((entry) => !_castRedirects.containsKey(entry.castId))
+              .toList(),
+      castIdRedirects: {
+        ...document.characterCastRegistry.castIdRedirects,
+        ..._castRedirects,
+      },
+    );
+  }
+
+  String get _voicePreferenceDocumentId =>
+      _sourceVoiceDocumentIds[_activeSourceRevision] ?? sessionDocumentId;
+
   void _storeCastVoiceAssignment(String castId, String voiceId) {
-    final documentId = sessionDocumentId;
-    final assignments =
-        _storedDocumentCastVoiceAssignments[documentId] ?? <String, String>{};
-    assignments[castId] = voiceId;
-    _storedDocumentCastVoiceAssignments[documentId] = assignments;
+    final key = _voicePreferenceDocumentId;
+    if (_activeSourceRevision case final source?) {
+      _sourceVoiceDocumentIds[source] = key;
+    }
+    _characters.select(key, castId, voiceId);
+    _refreshCharacterProjection();
   }
 
   void _clearStoredCastVoiceAssignment(String castId) {
-    final documentId = sessionDocumentId;
-    final assignments = _storedDocumentCastVoiceAssignments[documentId];
-    if (assignments == null) {
-      return;
-    }
-    assignments.remove(castId);
-    if (assignments.isEmpty) {
-      _storedDocumentCastVoiceAssignments.remove(documentId);
-    }
+    _characters.select(_voicePreferenceDocumentId, castId, null);
+    _refreshCharacterProjection();
+  }
+
+  void _refreshCharacterProjection() {
+    _discoveredCast
+      ..clear()
+      ..addEntries(
+        _characters
+            .entries(_voicePreferenceDocumentId)
+            .map((e) => MapEntry(e.castId, e)),
+      );
   }
 
   void _recordFirstAudioLatency() {
@@ -4234,7 +5657,6 @@ class ReaderController extends ChangeNotifier {
         documentId == null ||
         wordStartIndex == null ||
         wordEndIndex == null ||
-        chunkAudioDuration == null ||
         voiceId == null ||
         rate == null) {
       return;
@@ -4246,6 +5668,7 @@ class ReaderController extends ChangeNotifier {
 
     final existing = _spokenChunkRecords[chunkId];
     _spokenChunkRecords[chunkId] = SpokenChunkRecord(
+      sceneTurns: update.sceneTurns,
       chunkId: chunkId,
       documentId: documentId,
       segmentIds:
@@ -4259,8 +5682,15 @@ class ReaderController extends ChangeNotifier {
       wordCount:
           (math.max(existing?.endWordIndex ?? wordEndIndex, wordEndIndex) -
                   (existing?.startWordIndex ?? wordStartIndex))
-              .clamp(1, _document.wordCount),
-      audioDuration: chunkAudioDuration,
+              .clamp(
+                1,
+                _audioBook?.book.manifest.totalWords ?? _document.wordCount,
+              ),
+      // Early packets establish source ownership before a scene duration is
+      // known. Zero on an incomplete record is unknown, not measured silence;
+      // replace it with the real total once final publication supplies it.
+      audioDuration:
+          chunkAudioDuration ?? existing?.audioDuration ?? Duration.zero,
       playbackOffset: update.elapsedInChunk ?? Duration.zero,
       voiceId: voiceId,
       rate: rate,
@@ -4471,6 +5901,7 @@ class ReaderController extends ChangeNotifier {
         .where(
           (record) =>
               record.completed &&
+              record.sceneTurns.map((t) => t.voiceId).toSet().length <= 1 &&
               record.voiceId == voiceId &&
               (record.rate - rate).abs() < 0.001 &&
               record.audioDuration.inMilliseconds > 0 &&

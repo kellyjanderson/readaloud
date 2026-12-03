@@ -1,7 +1,15 @@
+import 'native_speech_work_activity.dart';
+import '../models/reader_operation.dart';
+import 'speech_audio_packet.dart';
+import 'runtime_memory_policy.dart';
+import 'runtime_memory_registry.dart';
+import '../models/speech_engine_catalog.dart';
 import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
+import 'dart:isolate';
 
+import 'package:crypto/crypto.dart';
 import 'package:flutter/services.dart';
 import 'package:path_provider/path_provider.dart';
 
@@ -11,19 +19,221 @@ import 'audio_artifact_store.dart';
 import 'speech_worker_pipeline.dart';
 import 'tts_engine.dart';
 import 'mlx_voice_library.dart';
+import 'packaged_python_runtime.dart';
+import 'fish_drama_catalog_store.dart';
+import 'qualified_engine_selection_service.dart';
 
-const String mlxTtsModelVersion = 'mlx-audio-0.6.3-mlx-0.32.4-voices-v2';
-String mlxTtsVersionFor(int bits) => '$mlxTtsModelVersion-q$bits';
+const String mlxTtsModelVersion = 'mlx-audio-0.6.3-mlx-0.32.4-complete-v3';
+String mlxTtsVersionFor(
+  int bits, {
+  String? engineId,
+  bool nativeScenes = true,
+}) =>
+    '$mlxTtsModelVersion-q$bits${isDramaEngine(engineId ?? '') ? (engineId == 'fish_drama3' && bits == 0 && nativeScenes ? '-native-scene-v2' : '-native-cast-v1') : ''}';
 const MethodChannel _mlxLifecycleChannel = MethodChannel(
   'read_aloud/mlx_tts_lifecycle',
 );
+
+/// Raw native input identity. A planner key also contains initial/resumed join
+/// policy; including it here regenerates the same stochastic voice on seek.
+/// Those policies belong to the existing boundary-derivative cache instead.
+String mlxRawAudioIdentity({
+  required SpeechWorkerChunkRequest request,
+  required PreparedVoiceBinding binding,
+  required String engineId,
+  required String engineVersion,
+  required String? modelIdentity,
+  required List<String> referenceDigests,
+}) => artifactIdentity(<String, Object?>{
+  'schema': 'mlx-python-raw-v2',
+  'engineId': engineId,
+  'engineVersion': engineVersion,
+  'modelIdentity': modelIdentity,
+  'voiceId': request.voiceId,
+  'voiceDigest': binding.voiceDigest,
+  if (referenceDigests.isNotEmpty) 'referenceSet': referenceDigests,
+  'rate': request.rate.toString(),
+  'language': request.languageTag,
+  'normalizationVersion': request.normalizationVersion,
+  'capabilityProfileId': request.capabilityProfileId,
+  'speakText': request.speakText,
+  if (request.sceneTurns.isNotEmpty)
+    'sceneTurns': request.sceneTurns
+        .map(
+          (t) => {
+            'voice': t.voiceId,
+            'text': t.text,
+            'directions': t.directions,
+          },
+        )
+        .toList(),
+  'pronunciationArtifacts': request.pronunciationArtifacts,
+  'synthesisIdentity': request.synthesisIdentity,
+});
+
+// Keep isolate closures outside the processor's method context. Dart closures
+// can retain that entire context, including unsendable process completers.
+Future<AudioArtifact?> _lookupArtifact(String root, String identity) =>
+    Isolate.run(() => AudioArtifactStore(Directory(root)).lookup(identity));
+
+Future<AudioArtifact> _publishArtifact(
+  String root,
+  String identity,
+  String attemptPath,
+  int expectedSampleRate,
+  Map<String, dynamic> metadata,
+  List<String> packetPaths,
+) => Isolate.run(() {
+  // Keep complete PCM reads and publication inside the worker. The immutable
+  // attempt stays owned until this future drains, including on cancellation.
+  final wav = File(attemptPath).readAsBytesSync();
+  if (AudioArtifactStore.validateWav(wav).sampleRate != expectedSampleRate) {
+    throw StateError('Model response and emitted WAV sample rates differ.');
+  }
+  if (packetPaths.isNotEmpty) {
+    var offset = 44;
+    for (final path in packetPaths) {
+      final packet = File(path).readAsBytesSync();
+      if (AudioArtifactStore.validateWav(packet).sampleRate !=
+          expectedSampleRate) {
+        throw const FormatException(
+          'Packet sample rate changed before publication.',
+        );
+      }
+      if (offset + packet.length - 44 > wav.length) {
+        throw const FormatException('Packet PCM exceeds finalized scene.');
+      }
+      for (var index = 44; index < packet.length; index++) {
+        if (packet[index] != wav[offset++]) {
+          throw const FormatException(
+            'Packet PCM differs from finalized scene.',
+          );
+        }
+      }
+    }
+    if (offset != wav.length) {
+      throw const FormatException('Finalized scene has undelivered PCM.');
+    }
+  }
+  final artifact = AudioArtifactStore(
+    Directory(root),
+  ).publish(identity: identity, wav: wav, metadata: metadata);
+  if (packetPaths.isNotEmpty &&
+      sha256.convert(wav) !=
+          sha256.convert(File(artifact.audioPath).readAsBytesSync())) {
+    throw StateError(
+      'A concurrent cache publication differs from streamed PCM.',
+    );
+  }
+  return artifact;
+});
+
+/// Invoked in an isolate: identity and cheap size checks precede PCM reads.
+SpeechAudioPacket validateMlxAudioPacket(Map<String, Object?> input) {
+  final response = Map<String, Object?>.from(input['response'] as Map);
+  for (final key in [
+    'sessionId',
+    'generationId',
+    'chunkId',
+    'synthesisIdentity',
+    'bindingFingerprint',
+    'bindingRevision',
+  ]) {
+    if (response[key] != input[key]) {
+      throw FormatException('Wrong audio packet $key.');
+    }
+  }
+  final packet = SpeechAudioPacket.fromMap(response);
+  if (packet.packetIndex != input['packetIndex'] ||
+      packet.frameStart != input['frameStart'] ||
+      (input['sampleRate'] != null &&
+          packet.sampleRate != input['sampleRate'])) {
+    throw const FormatException('Non-contiguous audio packet sequence/format.');
+  }
+  final root = Directory(
+    input['attemptPath'] as String,
+  ).resolveSymbolicLinksSync();
+  final expected =
+      '$root/packet-${packet.packetIndex.toString().padLeft(4, '0')}.wav';
+  final file = File(packet.audioPath);
+  if (packet.audioPath != expected ||
+      FileSystemEntity.typeSync(expected, followLinks: false) !=
+          FileSystemEntityType.file ||
+      file.resolveSymbolicLinksSync() != expected ||
+      file.lengthSync() != 44 + packet.frameCount * 2) {
+    throw const FormatException('Audio packet is not an owned canonical WAV.');
+  }
+  final format = AudioArtifactStore.validateWav(file.readAsBytesSync());
+  if (format.sampleRate != packet.sampleRate ||
+      format.frames != packet.frameCount) {
+    throw const FormatException(
+      'Audio packet WAV format differs from envelope.',
+    );
+  }
+  return packet;
+}
+
+Future<SpeechAudioPacket> _validatePacket(Map<String, Object?> input) =>
+    Isolate.run(() => validateMlxAudioPacket(input));
+
+Future<bool> _sameRenderedAudio(String attempt, String published) =>
+    Isolate.run(() {
+      try {
+        return sha256.convert(File(attempt).readAsBytesSync()) ==
+            sha256.convert(File(published).readAsBytesSync());
+      } on FileSystemException {
+        return false; // Unverifiable publication never authorizes removal.
+      }
+    });
+
+/// Durable, incomplete request output, separate from complete cache entries.
+/// Failed/cancelled attempts keep rendered WAVs; only empty attempts or copies
+/// already published to the immutable artifact store are removed. Streamed
+/// packet spools (including onset derivatives) remain retained even on success:
+/// native queue pins can outlive producer completion. This owner never evicts
+/// retained output or delegates deletion to a playback callback.
+class MlxSynthesisAttempt {
+  MlxSynthesisAttempt._(this.directory);
+  final Directory directory;
+  File get audio => File('${directory.path}/speech.wav');
+
+  static Future<MlxSynthesisAttempt> create(
+    Directory store,
+    Map<String, Object?> metadata,
+  ) async {
+    final retained = Directory('${store.path}/incomplete');
+    await retained.create(recursive: true);
+    final directory = await retained.createTemp('attempt-');
+    await File(
+      '${directory.path}/request.json',
+    ).writeAsString(jsonEncode({...metadata, 'complete': false}), flush: true);
+    return MlxSynthesisAttempt._(directory);
+  }
+
+  Future<void> finish({String? publishedAudioPath}) async {
+    if (!await directory.exists()) return;
+    final exactCopyPublished =
+        publishedAudioPath != null &&
+        await audio.exists() &&
+        await _sameRenderedAudio(audio.path, publishedAudioPath);
+    await for (final entry in directory.list(followLinks: false)) {
+      if (entry is File &&
+          entry.path.endsWith('.wav') &&
+          (!exactCopyPublished || entry.path != audio.path)) {
+        return;
+      }
+    }
+    await directory.delete(recursive: true);
+  }
+}
 
 /// Owns one persistent Python process. Inference runs outside the Flutter
 /// isolate; the existing Dart pipeline retains cache, admission and playback.
 class MlxSpeechWorkerChunkProcessor
     implements
         SpeechWorkerResourceOwner,
-        CancellableSpeechWorkerChunkProcessor {
+        CancellableSpeechWorkerChunkProcessor,
+        StreamingSpeechWorkerChunkProcessor {
   MlxSpeechWorkerChunkProcessor({
     required this.engineId,
     required this.modelPath,
@@ -31,15 +241,25 @@ class MlxSpeechWorkerChunkProcessor
     this.quantizationBits = 0,
     this.onStatus,
     this.onResourceProgress,
+    this.runtimeMemorySampler,
+    FishDramaCatalogStore? catalogStore,
     AudioArtifactStore? artifactStore,
-  }) : _store = artifactStore {
+  }) : _store = artifactStore,
+       _catalogStore = catalogStore {
     _activeInstance = this;
-    _mlxLifecycleChannel.setMethodCallHandler((call) async {
-      if (call.method == 'shutdown') await _shutdownForApplicationTermination();
-    });
+    if (!_lifecycleInstalled) {
+      _lifecycleInstalled = true;
+      _mlxLifecycleChannel.setMethodCallHandler((call) async {
+        if (call.method == 'shutdown') {
+          await _activeInstance?._shutdownForApplicationTermination();
+        }
+      });
+    }
   }
 
+  static bool _lifecycleInstalled = false;
   static MlxSpeechWorkerChunkProcessor? _activeInstance;
+  static bool _catalogRefreshStarted = false;
 
   final String engineId;
   final String modelPath;
@@ -47,12 +267,40 @@ class MlxSpeechWorkerChunkProcessor
   final int quantizationBits;
   final void Function(String? message)? onStatus;
   final void Function(TtsResourceProgress? progress)? onResourceProgress;
+  final Future<RuntimeMemorySnapshot> Function()? runtimeMemorySampler;
   AudioArtifactStore? _store;
   MlxTtsPythonProcess? _process;
+  FishDramaCatalogStore? _catalogStore;
+  int _retainedPeakRuntimeBytes = 0;
+  int get peakRuntimeBytes {
+    final current = _process?.peakRuntimeBytes ?? 0;
+    return current > _retainedPeakRuntimeBytes
+        ? current
+        : _retainedPeakRuntimeBytes;
+  }
+
+  static RuntimeMemorySnapshot? get debugNativeMemorySnapshot =>
+      MlxTtsPythonProcess.observedLastMemorySnapshot;
   String? _modelRoot;
   String? _helperPath;
   String? _resolvedPythonPath;
+  String? _resolvedPythonHome;
+  PackagedRuntimeLease? _runtimeLease;
+  String? _modelIdentity;
+  bool supportsNativeScenes = false;
+  String get runtimeVersion => mlxTtsVersionFor(
+    quantizationBits,
+    engineId: engineId,
+    nativeScenes: supportsNativeScenes,
+  );
+  String? get modelContentIdentity => _modelIdentity;
+  String? _activeGeneration;
+  Future<void>? _closing;
+  final _closedSignal = Completer<void>();
   bool _closed = false;
+  static int _resourceEpoch = 0;
+  String? _lastFailedResource;
+  final _failedVoiceResources = <String, String>{};
   final Set<String> _cancelledGenerations = <String>{};
   final Map<String, PreparedVoiceBinding> _bindings =
       <String, PreparedVoiceBinding>{};
@@ -65,83 +313,74 @@ class MlxSpeechWorkerChunkProcessor
     required Iterable<String> voiceIds,
     String pronunciationProfileId = 'mlx-default',
   }) async {
-    if (_closed) throw StateError('MLX inference owner is closed.');
-    if (usesReferenceVoiceLibrary(engineId)) await MlxVoiceLibrary.load();
-    if (!<String>{
-      'qwen3_tts_1_7b',
-      'qwen3_tts_base_1_7b',
-      'voxtral_4b',
-      'moss_tts_8b',
-    }.contains(engineId)) {
-      throw StateError('Unknown MLX TTS engine: $engineId');
-    }
-    final supportDirectory = await getApplicationSupportDirectory();
-    final mlxRoot = Directory(
-      '${supportDirectory.path}${Platform.pathSeparator}read_aloud${Platform.pathSeparator}mlx-tts',
-    );
-    await mlxRoot.create(recursive: true);
-    final modelDirectory = await _findInstalledModelDirectory(mlxRoot);
-    final installedHelper = File(
-      '${mlxRoot.path}${Platform.pathSeparator}mlx_tts_worker.py',
-    );
-    final helperBytes = await rootBundle.load('assets/mlx_tts_worker.py');
-    await installedHelper.writeAsBytes(
-      helperBytes.buffer.asUint8List(
-        helperBytes.offsetInBytes,
-        helperBytes.lengthInBytes,
-      ),
-      flush: true,
-    );
-    _helperPath = installedHelper.path;
-    _modelRoot = mlxRoot.path;
-    _resolvedPythonPath = await _findPythonRuntime(mlxRoot);
-
-    final support = await getApplicationSupportDirectory();
-    _store ??= AudioArtifactStore(
-      Directory(
-        '${support.path}${Platform.pathSeparator}generated-audio${Platform.pathSeparator}mlx-raw-v1',
-      ),
-    );
-    final worker = _process ??= MlxTtsPythonProcess(
-      pythonPath: _resolvedPythonPath!,
-      helperPath: _helperPath!,
-      privateCacheDirectory: Directory(
-        '${mlxRoot.path}${Platform.pathSeparator}runtime-cache',
-      ),
-    );
+    await prepareModel();
+    final mlxRoot = Directory(_modelRoot!);
     final engineName = _engineDisplayName(engineId);
-    onStatus?.call('Preparing $engineName model…');
-    onResourceProgress?.call(
-      TtsResourceProgress(
-        stage: 'modelCache',
-        message:
-            'Checking local files and the shared Hugging Face cache for $engineName…',
-      ),
-    );
-    try {
-      await worker.loadModel(
-        modelId: engineId,
-        modelPath: modelDirectory?.path ?? '',
-        quantizationBits: quantizationBits,
-        privateCachePath:
-            '${mlxRoot.path}${Platform.pathSeparator}runtime-cache${Platform.pathSeparator}hub',
-        onProgress: _handleModelLoadProgress,
-      );
-    } finally {
-      onResourceProgress?.call(null);
-      onStatus?.call(null);
-    }
-
     final result = <PreparedVoiceBinding>[];
-    for (final voiceId in voiceIds.toSet()) {
+    final requestedVoices = voiceIds.toSet();
+    for (final voiceId in requestedVoices) {
       final voices = mlxVoicesFor(engineId);
       if (!voices.any((v) => v.id == voiceId)) {
         throw StateError('Unknown voice for $engineName: $voiceId');
       }
       if (usesReferenceVoiceLibrary(engineId)) {
-        final reference = await MlxVoiceLibrary.prepare(voiceId, mlxRoot);
-        if (_closed) throw StateError('MLX inference owner is closed.');
-        _referencePaths[voiceId] = reference.path;
+        final epoch = ++_resourceEpoch;
+        final operationId = '$engineId:voice:$epoch';
+        final retryOf = _failedVoiceResources[voiceId];
+        onResourceProgress?.call(
+          TtsResourceProgress(
+            operationId: operationId,
+            ownerEpoch: epoch,
+            retryOf: retryOf,
+            stage: 'voiceDownload',
+            message:
+                'Preparing selected voice ${result.length + 1} of ${requestedVoices.length}…',
+            completed: result.length,
+            total: requestedVoices.length,
+            unit: 'voices',
+          ),
+        );
+        try {
+          final reference = await MlxVoiceLibrary.prepare(
+            voiceId,
+            mlxRoot,
+            cancelled: _closedSignal.future,
+          );
+          if (_closed) throw StateError('MLX inference owner is closed.');
+          _referencePaths[voiceId] = reference.path;
+          onResourceProgress?.call(
+            TtsResourceProgress(
+              operationId: operationId,
+              ownerEpoch: epoch,
+              retryOf: retryOf,
+              stage: 'voiceDownload',
+              message: 'Selected voice ready',
+              completed: result.length + 1,
+              total: requestedVoices.length,
+              unit: 'voices',
+              state: OperationState.succeeded,
+            ),
+          );
+          _failedVoiceResources.remove(voiceId);
+        } catch (error) {
+          if (!_closed && error is! MlxTtsRequestCancelled) {
+            _failedVoiceResources[voiceId] = operationId;
+          }
+          onResourceProgress?.call(
+            TtsResourceProgress(
+              operationId: operationId,
+              ownerEpoch: epoch,
+              retryOf: retryOf,
+              stage: 'voiceDownload',
+              message: 'Voice preparation stopped',
+              error: '$error',
+              state: _closed || error is MlxTtsRequestCancelled
+                  ? OperationState.cancelled
+                  : OperationState.failed,
+            ),
+          );
+          rethrow;
+        }
       }
       final binding = PreparedVoiceBinding(
         voiceId: voiceId,
@@ -153,9 +392,10 @@ class MlxSpeechWorkerChunkProcessor
         }),
         modelDigest: artifactIdentity(<String, Object?>{
           'engineId': engineId,
-          'engineVersion': mlxTtsVersionFor(quantizationBits),
+          'engineVersion': runtimeVersion,
+          'modelIdentity': _modelIdentity,
         }),
-        engineVersion: mlxTtsVersionFor(quantizationBits),
+        engineVersion: runtimeVersion,
         pronunciationProfileId: pronunciationProfileId,
         bindingRevision: revision,
         documentId: documentId,
@@ -166,7 +406,207 @@ class MlxSpeechWorkerChunkProcessor
     return List<PreparedVoiceBinding>.unmodifiable(result);
   }
 
-  Future<Directory?> _findInstalledModelDirectory(Directory mlxRoot) async {
+  Future<void> prepareModel() async {
+    if (_closed) throw StateError('MLX inference owner is closed.');
+    if (_modelIdentity != null) return;
+    // Runtime acquisition and verification precede the Python request. Keep
+    // their native scheduling activity owned until all preparation drains too.
+    final activity = await NativeSpeechWorkActivity.begin();
+    final epoch = ++_resourceEpoch;
+    final operationId = '$engineId:model:$epoch';
+    final retryOf = _lastFailedResource;
+    onResourceProgress?.call(
+      TtsResourceProgress(
+        operationId: operationId,
+        ownerEpoch: epoch,
+        retryOf: retryOf,
+        stage: 'modelCache',
+        message: 'Checking speech model resources…',
+        state: OperationState.queued,
+      ),
+    );
+    try {
+      await _prepareModel(operationId, epoch);
+      onResourceProgress?.call(
+        TtsResourceProgress(
+          operationId: operationId,
+          ownerEpoch: epoch,
+          retryOf: retryOf,
+          stage: 'modelReady',
+          message: 'Speech model ready',
+          state: OperationState.succeeded,
+        ),
+      );
+      _lastFailedResource = null;
+    } catch (error) {
+      final cancelled = _closed || error is MlxTtsRequestCancelled;
+      if (!cancelled) _lastFailedResource = operationId;
+      onResourceProgress?.call(
+        TtsResourceProgress(
+          operationId: operationId,
+          ownerEpoch: epoch,
+          retryOf: retryOf,
+          stage: 'modelLoad',
+          message: cancelled
+              ? 'Model preparation cancelled'
+              : 'Model preparation failed',
+          state: cancelled ? OperationState.cancelled : OperationState.failed,
+          error: cancelled ? null : '$error',
+        ),
+      );
+      rethrow;
+    } finally {
+      await activity.release();
+    }
+  }
+
+  Future<void> _prepareModel(String operationId, int epoch) async {
+    if (_closed) throw StateError('MLX inference owner is closed.');
+    if (usesReferenceVoiceLibrary(engineId)) await MlxVoiceLibrary.load();
+    if (!isMlxEngine(engineId)) {
+      throw StateError('Unknown MLX TTS engine: $engineId');
+    }
+    final supportDirectory = await getApplicationSupportDirectory();
+    final mlxRoot = Directory(
+      '${supportDirectory.path}${Platform.pathSeparator}read_aloud${Platform.pathSeparator}mlx-tts',
+    );
+    await mlxRoot.create(recursive: true);
+    if (_closed) throw const MlxTtsRequestCancelled();
+    final catalogStore = _catalogStore ??= FishDramaCatalogStore(
+      root: mlxRoot,
+      bundledModelsJson: await rootBundle.loadString(
+        'assets/fish_drama_models.json',
+      ),
+      bundledChecksumsJson: await rootBundle.loadString(
+        'assets/fish_drama_model_checksums.json',
+      ),
+      bundledManifestJson: await rootBundle.loadString(
+        'assets/fish_drama_catalog_update.json',
+      ),
+    );
+    final snapshot = await catalogStore.load();
+    if (_closed) throw const MlxTtsRequestCancelled();
+    final variant = isDramaEngine(engineId)
+        ? snapshot.catalog.variants[engineId]!
+        : null;
+    if (!_catalogRefreshStarted &&
+        Platform.environment['HF_HUB_OFFLINE'] != '1' &&
+        Platform.environment['FLUTTER_TEST'] != 'true') {
+      _catalogRefreshStarted = true;
+      // Refresh is owned by this session and can only affect a later one.
+      // Neither network completion nor refreshed data gates the current load.
+      unawaited(
+        catalogStore.refresh().then((result) {
+          if (result.error != null && !_closed) {
+            stderr.writeln(
+              'Fish catalog retained previous valid data: ${result.error}',
+            );
+          }
+        }),
+      );
+    }
+    // Explicit developer folders retain their unqualified provenance. Normal
+    // installed/cache discovery must establish the exact pinned bytes before
+    // the child can become the prepared model owner.
+    final requireVerifiedAssets = variant != null && modelPath.isEmpty;
+    if (requireVerifiedAssets && variant.integrityManifest == null) {
+      throw StateError(
+        'No pinned integrity manifest is available for $engineId.',
+      );
+    }
+    // Model startup needs no voice recordings. prepareResources materializes
+    // only voices bound to the demanded scene, including cancellation.
+    if (_closed) throw StateError('MLX inference owner is closed.');
+    final modelDirectory = await _findInstalledModelDirectory(mlxRoot, variant);
+    final helperBytes = await rootBundle.load('assets/mlx_tts_worker.py');
+    final bytes = helperBytes.buffer.asUint8List(
+      helperBytes.offsetInBytes,
+      helperBytes.lengthInBytes,
+    );
+    // A worker imports its captured JSON siblings. Refresh must never rewrite
+    // those files under a running child or change its expected RPC identity.
+    final helperRoot = Directory(
+      '${mlxRoot.path}/catalog-helpers/${snapshot.identity}-${sha256.convert(bytes)}',
+    );
+    await helperRoot.create(recursive: true);
+    final installedHelper = File('${helperRoot.path}/mlx_tts_worker.py');
+    await installedHelper.writeAsBytes(
+      helperBytes.buffer.asUint8List(
+        helperBytes.offsetInBytes,
+        helperBytes.lengthInBytes,
+      ),
+      flush: true,
+    );
+    await File(
+      '${helperRoot.path}/fish_drama_models.json',
+    ).writeAsString(snapshot.modelsJson, flush: true);
+    await File(
+      '${helperRoot.path}/fish_drama_model_checksums.json',
+    ).writeAsString(snapshot.checksumsJson, flush: true);
+    _helperPath = installedHelper.path;
+    _modelRoot = mlxRoot.path;
+    _resolvedPythonPath = await _findPythonRuntime(mlxRoot, operationId, epoch);
+
+    final support = await getApplicationSupportDirectory();
+    _store ??= AudioArtifactStore(
+      Directory(
+        '${support.path}${Platform.pathSeparator}generated-audio${Platform.pathSeparator}mlx-raw-v1',
+      ),
+    );
+    if (_closed) throw StateError('MLX inference owner is closed.');
+    final worker = _process ??= MlxTtsPythonProcess(
+      runtimeMemorySampler: runtimeMemorySampler,
+      pythonPath: _resolvedPythonPath!,
+      pythonHome: _resolvedPythonHome,
+      helperPath: _helperPath!,
+      privateCacheDirectory: Directory(
+        '${mlxRoot.path}${Platform.pathSeparator}runtime-cache',
+      ),
+    );
+    final engineName = _engineDisplayName(engineId);
+    onStatus?.call('Preparing $engineName model…');
+    onResourceProgress?.call(
+      TtsResourceProgress(
+        operationId: operationId,
+        ownerEpoch: epoch,
+        stage: 'modelCache',
+        message:
+            'Checking local files and the shared Hugging Face cache for $engineName…',
+      ),
+    );
+    try {
+      final loaded = await worker.loadModel(
+        modelId: engineId,
+        modelPath: modelDirectory?.path ?? '',
+        quantizationBits: quantizationBits,
+        privateCachePath:
+            '${mlxRoot.path}${Platform.pathSeparator}runtime-cache${Platform.pathSeparator}hub',
+        onProgress: (event) =>
+            _handleModelLoadProgress(event, operationId, epoch),
+        requireVerifiedModelAssets: requireVerifiedAssets,
+        expectedVerifiedModelIdentity: requireVerifiedAssets
+            ? variant.pinnedIdentity
+            : null,
+        sizingEstimateBytes: variant?.estimatedPeakBytes,
+        modelCacheDirectories: variant == null
+            ? const []
+            : [
+                '${mlxRoot.path}/models',
+                '${mlxRoot.parent.parent.parent.path}/read_aloud/mlx-tts/models',
+              ],
+      );
+      _modelIdentity = loaded['modelIdentity'] as String;
+      supportsNativeScenes = loaded['nativeScenesQualified'] == true;
+      if (_closed) throw StateError('MLX inference owner is closed.');
+    } finally {
+      onStatus?.call(null);
+    }
+  }
+
+  Future<Directory?> _findInstalledModelDirectory(
+    Directory mlxRoot,
+    FishDramaVariantDescriptor? variant,
+  ) async {
     if (modelPath.isNotEmpty) {
       final explicit = Directory(modelPath);
       if (!await File(
@@ -179,6 +619,9 @@ class MlxSpeechWorkerChunkProcessor
       return explicit;
     }
 
+    // Managed Hub snapshots stay with the Python acquisition owner, including
+    // those in older app-support roots. Passing one as an explicit folder would
+    // bypass that owner's corrupt-file repair and retry path.
     final candidates = <Directory>[
       Directory('${mlxRoot.path}${Platform.pathSeparator}$engineId'),
       // path_provider appends the bundle ID; the runtime installer predates
@@ -199,32 +642,54 @@ class MlxSpeechWorkerChunkProcessor
       if (await File(
         '${candidate.path}${Platform.pathSeparator}config.json',
       ).exists()) {
-        return candidate;
+        var complete = true;
+        for (final file in variant?.requiredFiles ?? const <String>[]) {
+          if (!await File('${candidate.path}/$file').exists()) {
+            complete = false;
+            break;
+          }
+        }
+        if (complete) return candidate;
       }
     }
     return null;
   }
 
-  Future<String> _findPythonRuntime(Directory mlxRoot) async {
+  Future<String> _findPythonRuntime(
+    Directory mlxRoot,
+    String operationId,
+    int epoch,
+  ) async {
     if (pythonPath.isNotEmpty) return pythonPath;
-    final candidates = <String>[
-      '${File(Platform.resolvedExecutable).parent.parent.path}/Resources/mlx-python/bin/python3.12',
-      '${mlxRoot.path}${Platform.pathSeparator}runtime${Platform.pathSeparator}venv${Platform.pathSeparator}bin${Platform.pathSeparator}python',
-      '${mlxRoot.parent.parent.parent.path}/read_aloud/mlx-tts/runtime/venv/bin/python',
-    ];
-    final home = Platform.environment['HOME'];
-    if (home != null && home.isNotEmpty) {
-      candidates.add(
-        '$home${Platform.pathSeparator}Library${Platform.pathSeparator}Containers${Platform.pathSeparator}com.kellyjanderson.readAloud${Platform.pathSeparator}Data${Platform.pathSeparator}Library${Platform.pathSeparator}Application Support${Platform.pathSeparator}read_aloud${Platform.pathSeparator}mlx-tts${Platform.pathSeparator}runtime${Platform.pathSeparator}venv${Platform.pathSeparator}bin${Platform.pathSeparator}python',
-      );
+    final support = await getApplicationSupportDirectory();
+    if (_closed) throw StateError('MLX inference owner is closed.');
+    final lease = _runtimeLease = PackagedPythonRuntimeOwner.shared.acquire(
+      runtimeId: 'mlx',
+      resources: Directory(
+        '${File(Platform.resolvedExecutable).parent.parent.path}/Resources',
+      ),
+      support: support,
+      consumerRevision: '$engineId/${_activeGeneration ?? 'prepare'}',
+      onProgress: (progress) {
+        if (!_closed) _handleModelLoadProgress(progress, operationId, epoch);
+      },
+    );
+    try {
+      final runtime = await lease.runtime;
+      if (_closed) throw StateError('MLX inference owner is closed.');
+      _resolvedPythonHome = runtime.pythonHome;
+      return runtime.executable;
+    } finally {
+      await lease.cancelAndDrain();
+      if (identical(_runtimeLease, lease)) _runtimeLease = null;
     }
-    for (final candidate in candidates) {
-      if (await File(candidate).exists()) return candidate;
-    }
-    return candidates.first;
   }
 
-  void _handleModelLoadProgress(Map<String, Object?> event) {
+  void _handleModelLoadProgress(
+    Map<String, Object?> event,
+    String operationId,
+    int epoch,
+  ) {
     final stage = event['stage'] as String? ?? 'modelLoad';
     final message = event['message'] as String? ?? 'Preparing speech model…';
     final completed = (event['completed'] as num?)?.toInt();
@@ -233,11 +698,21 @@ class MlxSpeechWorkerChunkProcessor
     onStatus?.call(message);
     onResourceProgress?.call(
       TtsResourceProgress(
+        operationId: operationId,
+        ownerEpoch: epoch,
         stage: stage,
         message: message,
         completed: completed,
         total: total,
         unit: unit,
+        state: stage == 'memoryAdmissionWait'
+            ? OperationState.waiting
+            : completed != null &&
+                  total != null &&
+                  total > 0 &&
+                  completed == total
+            ? OperationState.finalizing
+            : OperationState.running,
       ),
     );
   }
@@ -250,6 +725,7 @@ class MlxSpeechWorkerChunkProcessor
 
   @override
   void cancelGeneration(String generationId) {
+    if (_activeGeneration != generationId) return;
     _cancelledGenerations.add(generationId);
     _process?.cancelActiveRequest();
   }
@@ -258,6 +734,19 @@ class MlxSpeechWorkerChunkProcessor
   Future<void> process(
     SpeechWorkerChunkRequest request,
     void Function(SpeechWorkerEvent event) emit,
+  ) => _processRequest(request, emit, null);
+
+  @override
+  Future<void> processWithAudioPackets(
+    SpeechWorkerChunkRequest request,
+    void Function(SpeechWorkerEvent event) emit,
+    Future<void> Function(SpeechAudioPacket packet) onAudioPacket,
+  ) => _processRequest(request, emit, onAudioPacket);
+
+  Future<void> _processRequest(
+    SpeechWorkerChunkRequest request,
+    void Function(SpeechWorkerEvent event) emit,
+    Future<void> Function(SpeechAudioPacket packet)? onAudioPacket,
   ) async {
     bool isCancelled() =>
         _closed || _cancelledGenerations.contains(request.generationId);
@@ -268,6 +757,8 @@ class MlxSpeechWorkerChunkProcessor
       Duration? duration,
       String? message,
       int? elapsedMillis,
+      int streamedPacketCount = 0,
+      int streamedFrameCount = 0,
     }) {
       emit(
         SpeechWorkerEvent(
@@ -281,164 +772,292 @@ class MlxSpeechWorkerChunkProcessor
           duration: duration,
           message: message,
           elapsedMillis: elapsedMillis,
+          streamedPacketCount: streamedPacketCount,
+          streamedFrameCount: streamedFrameCount,
         ),
       );
     }
 
-    if (isCancelled()) {
-      event(SpeechWorkerEventType.cancelled, stage: 'cancelled');
-      return;
-    }
-    final binding = _bindings[request.voiceId];
-    if (binding == null ||
-        binding.fingerprint != request.expectedBindingFingerprint ||
-        binding.bindingRevision != request.expectedBindingRevision ||
-        binding.documentId != request.documentId) {
-      event(
-        SpeechWorkerEventType.failed,
-        stage: 'bindingValidation',
-        message: 'The MLX voice binding changed before inference.',
-      );
-      return;
-    }
-    final identity = artifactIdentity(<String, Object?>{
-      'schema': 'mlx-python-raw-v1',
-      'engineId': engineId,
-      'engineVersion': mlxTtsVersionFor(quantizationBits),
-      'cacheKey': request.cacheKey,
-      'voiceId': request.voiceId,
-      'voiceDigest': binding.voiceDigest,
-      'rate': request.rate.toString(),
-      'language': request.languageTag,
-      'speakText': request.speakText,
-      'pronunciationArtifacts': request.pronunciationArtifacts,
-      'synthesisIdentity': request.synthesisIdentity,
-    });
-    final store = _store;
-    if (store == null) {
-      event(
-        SpeechWorkerEventType.failed,
-        stage: 'cacheInitialization',
-        message: 'MLX audio cache is unavailable.',
-      );
-      return;
-    }
-    final cached = store.lookup(identity);
-    if (cached != null) {
-      event(
-        SpeechWorkerEventType.cacheHit,
-        stage: 'cacheLookup',
-        audioPath: cached.audioPath,
-        duration: cached.duration,
-      );
-      event(
-        SpeechWorkerEventType.completed,
-        stage: 'completed',
-        audioPath: cached.audioPath,
-        duration: cached.duration,
-      );
-      return;
-    }
-
-    final temporaryDirectory = await getTemporaryDirectory();
-    final temporaryAudio = File(
-      '${temporaryDirectory.path}${Platform.pathSeparator}mlx-$identity.wav',
-    );
-    final worker = _process ??= MlxTtsPythonProcess(
-      pythonPath: _resolvedPythonPath ?? pythonPath,
-      helperPath: _helperPath ?? '',
-      privateCacheDirectory: Directory(
-        '${_modelRoot ?? ''}${Platform.pathSeparator}runtime-cache',
-      ),
-    );
-    final stopwatch = Stopwatch()..start();
+    _activeGeneration = request.generationId;
     try {
-      event(SpeechWorkerEventType.inferencing, stage: 'inferencing');
-      final response = await worker.synthesize(
-        requestId: request.synthesisIdentity,
-        modelId: engineId,
-        sessionId: request.sessionId,
-        generationId: request.generationId,
-        chunkId: request.chunkId,
-        bindingFingerprint: request.expectedBindingFingerprint ?? '',
-        bindingRevision: request.expectedBindingRevision ?? -1,
-        text: request.speakText,
-        voice: _nativeVoice(engineId, request.voiceId),
-        referenceAudioPath: _referencePaths[request.voiceId],
-        referenceText: usesReferenceVoiceLibrary(engineId)
-            ? MlxVoiceLibrary.voice(request.voiceId).rawValue['referenceText']
-                  as String
-            : null,
-        language: _nativeLanguage(request.languageTag),
-        outputPath: temporaryAudio.path,
-      );
       if (isCancelled()) {
         event(SpeechWorkerEventType.cancelled, stage: 'cancelled');
         return;
       }
-      if (response['audioPath'] != temporaryAudio.path ||
-          response['sampleRate'] != 24000 ||
-          response['synthesisIdentity'] != request.synthesisIdentity ||
-          response['sessionId'] != request.sessionId ||
-          response['generationId'] != request.generationId ||
-          response['chunkId'] != request.chunkId ||
-          response['bindingFingerprint'] != binding.fingerprint ||
-          response['bindingRevision'] != binding.bindingRevision ||
-          !await temporaryAudio.exists()) {
-        throw StateError(
-          'MLX response identity or 24 kHz WAV validation failed.',
+      final binding = _bindings[request.voiceId];
+      if (binding == null ||
+          binding.fingerprint != request.expectedBindingFingerprint ||
+          binding.bindingRevision != request.expectedBindingRevision ||
+          binding.documentId != request.documentId) {
+        event(
+          SpeechWorkerEventType.failed,
+          stage: 'bindingValidation',
+          message: 'The MLX voice binding changed before inference.',
         );
+        return;
       }
-      event(SpeechWorkerEventType.serializing, stage: 'serializing');
-      final artifact = store.publish(
-        identity: identity,
-        wav: await temporaryAudio.readAsBytes(),
-        metadata: <String, dynamic>{
-          'chunkId': request.chunkId,
-          'cacheKey': request.cacheKey,
+      if (request.sceneTurns.isNotEmpty) {
+        if (!supportsNativeScenes ||
+            engineId != 'fish_drama3' ||
+            quantizationBits != 0 ||
+            request.sceneTurns.length > 16) {
+          throw StateError('Native scenes are unsupported for this target.');
+        }
+        int? nextWord;
+        for (final turn in request.sceneTurns) {
+          final bound = _bindings[turn.voiceId];
+          if (bound == null ||
+              bound.fingerprint != turn.bindingFingerprint ||
+              bound.bindingRevision != turn.bindingRevision ||
+              bound.bindingRevision != binding.bindingRevision ||
+              bound.documentId != request.documentId ||
+              turn.endWord <= turn.startWord ||
+              (nextWord != null && nextWord != turn.startWord)) {
+            throw StateError(
+              'Native scene has stale bindings or non-contiguous source turns.',
+            );
+          }
+          nextWord = turn.endWord;
+        }
+      }
+      final referenceIds = request.sceneTurns.isNotEmpty
+          ? (request.sceneTurns.map((t) => t.voiceId).toSet().toList()..sort())
+          : isDramaEngine(engineId)
+          ? (_bindings.values
+                .where(
+                  (b) =>
+                      b.documentId == request.documentId &&
+                      b.bindingRevision == binding.bindingRevision,
+                )
+                .map((b) => b.voiceId)
+                .toList()
+              ..sort())
+          : <String>[];
+      // Fish slots are scene-local. Partition large casts rather than imposing
+      // the backend's 16-slot limit on the work or falling back to another voice.
+      final firstReference = referenceIds.isEmpty
+          ? 0
+          : (referenceIds.indexOf(request.voiceId) ~/ 16) * 16;
+      if (request.sceneTurns.isNotEmpty && referenceIds.length > 16) {
+        throw StateError('Native scene exceeds reference capacity.');
+      }
+      final references = referenceIds
+          .skip(firstReference)
+          .take(16)
+          .map(
+            (id) => <String, Object?>{
+              'voice': id,
+              'referenceAudioPath': _referencePaths[id],
+              'referenceText': MlxVoiceLibrary.voice(
+                id,
+              ).rawValue['referenceText'],
+            },
+          )
+          .toList();
+      final identity = mlxRawAudioIdentity(
+        request: request,
+        binding: binding,
+        engineId: engineId,
+        engineVersion: runtimeVersion,
+        modelIdentity: _modelIdentity,
+        referenceDigests: [
+          for (final ref in references) _bindings[ref['voice']]!.voiceDigest,
+        ],
+      );
+      final store = _store;
+      if (store == null) {
+        event(
+          SpeechWorkerEventType.failed,
+          stage: 'cacheInitialization',
+          message: 'MLX audio cache is unavailable.',
+        );
+        return;
+      }
+      final storePath = store.directory.path;
+      final cached = await _lookupArtifact(storePath, identity);
+      if (isCancelled()) return;
+      if (cached != null) {
+        event(
+          SpeechWorkerEventType.cacheHit,
+          stage: 'cacheLookup',
+          audioPath: cached.audioPath,
+          duration: cached.duration,
+        );
+        event(
+          SpeechWorkerEventType.completed,
+          stage: 'completed',
+          audioPath: cached.audioPath,
+          duration: cached.duration,
+        );
+        return;
+      }
+
+      final attempt = await MlxSynthesisAttempt.create(Directory(storePath), {
+        'artifactIdentity': identity,
+        'engineId': engineId,
+        'modelIdentity': _modelIdentity,
+        'voiceId': request.voiceId,
+        'sessionId': request.sessionId,
+        'generationId': request.generationId,
+        'chunkId': request.chunkId,
+        'synthesisIdentity': request.synthesisIdentity,
+        'speakText': request.speakText,
+      });
+      final temporaryAudio = attempt.audio;
+      String? publishedAudioPath;
+      final worker = _process ??= MlxTtsPythonProcess(
+        runtimeMemorySampler: runtimeMemorySampler,
+        pythonPath: _resolvedPythonPath ?? pythonPath,
+        pythonHome: _resolvedPythonHome,
+        helperPath: _helperPath ?? '',
+        privateCacheDirectory: Directory(
+          '${_modelRoot ?? ''}${Platform.pathSeparator}runtime-cache',
+        ),
+      );
+      final stopwatch = Stopwatch()..start();
+      final packetPaths = <String>[];
+      var streamedFrames = 0;
+      int? packetRate;
+      final streaming = request.enableAudioPackets && onAudioPacket != null;
+      try {
+        event(SpeechWorkerEventType.inferencing, stage: 'inferencing');
+        final response = await worker.synthesize(
+          requestId: request.synthesisIdentity,
+          modelId: engineId,
+          sessionId: request.sessionId,
+          generationId: request.generationId,
+          chunkId: request.chunkId,
+          bindingFingerprint: request.expectedBindingFingerprint ?? '',
+          bindingRevision: request.expectedBindingRevision ?? -1,
+          text: request.speakText,
+          voice: _nativeVoice(engineId, request.voiceId),
+          referenceAudioPath: _referencePaths[request.voiceId],
+          references: references.isEmpty ? null : references,
+          sceneTurns: request.sceneTurns.isEmpty
+              ? null
+              : request.sceneTurns.map((t) => t.toMap()).toList(),
+          referenceText: usesReferenceVoiceLibrary(engineId)
+              ? MlxVoiceLibrary.voice(request.voiceId).rawValue['referenceText']
+                    as String
+              : null,
+          language: _nativeLanguage(request.languageTag),
+          outputPath: temporaryAudio.path,
+          enableAudioPackets: streaming,
+          onAudioPacket: streaming
+              ? (response) async {
+                  if (isCancelled()) return;
+                  final packet = await _validatePacket({
+                    'response': response,
+                    'attemptPath': attempt.directory.path,
+                    'sessionId': request.sessionId,
+                    'generationId': request.generationId,
+                    'chunkId': request.chunkId,
+                    'synthesisIdentity': request.synthesisIdentity,
+                    'bindingFingerprint': binding.fingerprint,
+                    'bindingRevision': binding.bindingRevision,
+                    'packetIndex': packetPaths.length,
+                    'frameStart': streamedFrames,
+                    'sampleRate': packetRate,
+                  });
+                  if (isCancelled()) return;
+                  packetPaths.add(packet.audioPath);
+                  streamedFrames = packet.frameEnd;
+                  packetRate = packet.sampleRate;
+                  await onAudioPacket(packet);
+                }
+              : null,
+          onProgress: (progress) {
+            if (isCancelled()) return;
+            event(
+              SpeechWorkerEventType.inferencing,
+              stage: progress['stage'] as String? ?? 'inferencing',
+              elapsedMillis: stopwatch.elapsedMilliseconds,
+            );
+          },
+        );
+        if (isCancelled()) {
+          event(SpeechWorkerEventType.cancelled, stage: 'cancelled');
+          return;
+        }
+        if (response['audioPath'] != temporaryAudio.path ||
+            response['sampleRate'] is! int ||
+            (response['sampleRate'] as int) <= 0 ||
+            response['synthesisIdentity'] != request.synthesisIdentity ||
+            response['sessionId'] != request.sessionId ||
+            response['generationId'] != request.generationId ||
+            response['chunkId'] != request.chunkId ||
+            response['bindingFingerprint'] != binding.fingerprint ||
+            response['bindingRevision'] != binding.bindingRevision ||
+            (streaming &&
+                (response['streamedPacketCount'] != packetPaths.length ||
+                    response['streamedFrameCount'] != streamedFrames ||
+                    packetPaths.isEmpty ||
+                    response['sampleRate'] != packetRate)) ||
+            !await temporaryAudio.exists()) {
+          throw StateError('MLX response identity or WAV validation failed.');
+        }
+        event(SpeechWorkerEventType.serializing, stage: 'serializing');
+        final metadata = <String, dynamic>{
           'engineId': engineId,
-          'engineVersion': mlxTtsVersionFor(quantizationBits),
+          'modelIdentity': _modelIdentity,
           'voiceId': request.voiceId,
-          'rate': request.rate,
-          'languageTag': request.languageTag,
-          'documentId': request.documentId,
-          'segmentIds': request.segmentIds,
           'speakText': request.speakText,
-          'pronunciationArtifacts': request.pronunciationArtifacts,
-          'createdAt': DateTime.now().toUtc().toIso8601String(),
-        },
-      );
-      stopwatch.stop();
-      event(
-        SpeechWorkerEventType.completed,
-        stage: 'completed',
-        audioPath: artifact.audioPath,
-        duration: artifact.duration,
-        elapsedMillis: stopwatch.elapsedMilliseconds,
-      );
-    } on MlxTtsRequestCancelled {
-      await worker.reapCancelledProcess();
-      event(SpeechWorkerEventType.cancelled, stage: 'cancelled');
-    } catch (error) {
-      if (isCancelled()) {
+        };
+        final artifact = await _publishArtifact(
+          storePath,
+          identity,
+          temporaryAudio.path,
+          response['sampleRate'] as int,
+          metadata,
+          packetPaths,
+        );
+        publishedAudioPath = artifact.audioPath;
+        if (isCancelled()) return;
+        stopwatch.stop();
+        event(
+          SpeechWorkerEventType.completed,
+          stage: 'completed',
+          audioPath: artifact.audioPath,
+          duration: artifact.duration,
+          elapsedMillis: stopwatch.elapsedMilliseconds,
+          streamedPacketCount: packetPaths.length,
+          streamedFrameCount: streamedFrames,
+        );
+      } on MlxTtsRequestCancelled {
+        await worker.reapCancelledProcess();
         event(SpeechWorkerEventType.cancelled, stage: 'cancelled');
-      } else {
-        event(SpeechWorkerEventType.failed, stage: 'failed', message: '$error');
+      } catch (error) {
+        if (isCancelled()) {
+          event(SpeechWorkerEventType.cancelled, stage: 'cancelled');
+        } else {
+          event(
+            SpeechWorkerEventType.failed,
+            stage: 'failed',
+            message: '$error',
+          );
+        }
+      } finally {
+        await attempt.finish(publishedAudioPath: publishedAudioPath);
       }
     } finally {
+      if (_activeGeneration == request.generationId) _activeGeneration = null;
       _cancelledGenerations.remove(request.generationId);
-      if (await temporaryAudio.exists()) await temporaryAudio.delete();
     }
   }
 
   @override
   Future<void> dispose() => _shutdownForApplicationTermination();
 
-  Future<void> _shutdownForApplicationTermination() async {
+  Future<void> _shutdownForApplicationTermination() => _closing ??= _close();
+  Future<void> _close() async {
     if (_closed) return;
     _closed = true;
+    if (!_closedSignal.isCompleted) _closedSignal.complete();
     _bindings.clear();
+    await _catalogStore?.close();
+    await _runtimeLease?.cancelAndDrain();
     await _process?.shutdown();
+    _retainedPeakRuntimeBytes = peakRuntimeBytes;
     _process = null;
     if (identical(_activeInstance, this)) _activeInstance = null;
   }
@@ -448,47 +1067,98 @@ class MlxTtsRequestCancelled implements Exception {
   const MlxTtsRequestCancelled();
 }
 
-/// A bounded line-oriented protocol. One process handles one request at a time;
-/// malformed output, timeout or cancellation retires that process before retry.
+/// One admitted request, one child, and one shared retirement future. Every
+/// callback captures its child; an obsolete child can never settle a new job.
 class MlxTtsPythonProcess {
   MlxTtsPythonProcess({
     required this.pythonPath,
     required this.helperPath,
     required this.privateCacheDirectory,
+    this.pythonHome,
+    this.memorySampler,
+    this.runtimeMemorySampler,
+    this.deviceIdentitySampler,
+    this.runtimeInstallationDrain,
+    this.qualificationRecords = qualifiedModelMemoryRecords,
   });
-
   final String pythonPath;
+  final String? pythonHome;
   final String helperPath;
   final Directory privateCacheDirectory;
+  final Future<int> Function(int childPid)? memorySampler;
+
+  /// Production samples the complete process tree natively. The integer seam
+  /// above is retained for legacy process tests only, and denotes a total.
+  final Future<RuntimeMemorySnapshot> Function()? runtimeMemorySampler;
+  final Future<String> Function()? deviceIdentitySampler;
+  final Future<void>? Function()? runtimeInstallationDrain;
+  final Iterable<QualifiedModelMemoryRecord> qualificationRecords;
+  static int observedPeakRuntimeBytes = 0;
+  static RuntimeMemorySnapshot? observedLastMemorySnapshot;
+  static const _memoryPolicy = RuntimeMemoryPolicy();
   Process? _child;
+  Future<void>? _starting;
+  Future<void>? _retiring;
+  Future<void>? _shutdown;
   StreamSubscription<String>? _stdoutSubscription;
   StreamSubscription<String>? _stderrSubscription;
   Completer<Map<String, Object?>>? _pendingResponse;
   String? _pendingId;
-  void Function(Map<String, Object?> event)? _pendingProgress;
-  String _stderrTail = '';
-  int _sequence = 0;
+  void Function(Map<String, Object?>)? _pendingProgress;
+  Future<void> Function(Map<String, Object?>)? _pendingAudioPacket;
+  Map<String, Object?>? _loadSpec;
+  String? _modelIdentity;
+  bool _busy = false;
   bool _disposed = false;
-  Future<void>? _shutdown;
+  int _sequence = 0;
+  int _cancelEpoch = 0;
+  Completer<void>? _requestCancellation;
+  Timer? _memoryTimer;
+  bool _samplingMemory = false;
+  Object? _memoryToken;
+  int peakRuntimeBytes = 0;
 
-  Future<void> loadModel({
+  Future<Map<String, Object?>> loadModel({
     required String modelId,
     required String modelPath,
     required int quantizationBits,
     required String privateCachePath,
-    required void Function(Map<String, Object?> event) onProgress,
+    required void Function(Map<String, Object?>) onProgress,
+    bool requireVerifiedModelAssets = false,
+    String? expectedVerifiedModelIdentity,
+    int? sizingEstimateBytes,
+    List<String> modelCacheDirectories = const [],
   }) async {
-    await _request(
-      <String, Object?>{
-        'command': 'load',
-        'modelId': modelId,
-        'modelPath': modelPath,
-        'quantizationBits': quantizationBits,
-        'privateCachePath': privateCachePath,
+    if (requireVerifiedModelAssets &&
+        (expectedVerifiedModelIdentity == null ||
+            expectedVerifiedModelIdentity.isEmpty)) {
+      throw ArgumentError('Verified model loading requires a pinned identity.');
+    }
+    final spec = <String, Object?>{
+      'command': 'load',
+      'modelId': modelId,
+      'modelPath': modelPath,
+      'quantizationBits': quantizationBits,
+      'privateCachePath': privateCachePath,
+      'sizingEstimateBytes': ?sizingEstimateBytes,
+      if (modelCacheDirectories.isNotEmpty)
+        'modelCacheDirectories': List<String>.unmodifiable(
+          modelCacheDirectories,
+        ),
+      if (requireVerifiedModelAssets) ...{
+        'requireVerifiedModelAssets': true,
+        'expectedVerifiedModelIdentity': expectedVerifiedModelIdentity,
       },
-      timeout: const Duration(hours: 2),
+    };
+    final response = await _request(
+      spec,
+      timeout:
+          null, // Hub bounds network requests; selection owns cancellation.
       progress: onProgress,
     );
+    _loadSpec = spec;
+    _modelIdentity = response['modelIdentity'] as String;
+    return response;
   }
 
   Future<Map<String, Object?>> synthesize({
@@ -503,245 +1173,547 @@ class MlxTtsPythonProcess {
     required String? voice,
     String? referenceAudioPath,
     String? referenceText,
+    List<Map<String, Object?>>? references,
+    List<Map<String, Object?>>? sceneTurns,
     required String language,
     required String outputPath,
-  }) => _request(<String, Object?>{
-    'command': 'synthesize',
-    'synthesisIdentity': requestId,
-    'modelId': modelId,
-    'sessionId': sessionId,
-    'generationId': generationId,
-    'chunkId': chunkId,
-    'bindingFingerprint': bindingFingerprint,
-    'bindingRevision': bindingRevision,
-    'text': text,
-    'voice': voice,
-    'referenceAudioPath': referenceAudioPath,
-    'referenceText': referenceText,
-    'language': language,
-    'outputPath': outputPath,
-  }, timeout: const Duration(minutes: 5));
+    bool enableAudioPackets = false,
+    Future<void> Function(Map<String, Object?>)? onAudioPacket,
+    void Function(Map<String, Object?>)? onProgress,
+  }) => _request(
+    <String, Object?>{
+      'command': 'synthesize',
+      'synthesisIdentity': requestId,
+      'modelId': modelId,
+      'sessionId': sessionId,
+      'generationId': generationId,
+      'chunkId': chunkId,
+      'bindingFingerprint': bindingFingerprint,
+      'bindingRevision': bindingRevision,
+      'text': text,
+      'voice': voice,
+      'referenceAudioPath': referenceAudioPath,
+      'referenceText': referenceText,
+      'references': ?references,
+      'sceneTurns': ?sceneTurns,
+      'language': language,
+      'outputPath': outputPath,
+      'enableAudioPackets': enableAudioPackets,
+    },
+    timeout: const Duration(minutes: 5),
+    progress: onProgress,
+    audioPacket: onAudioPacket,
+  );
 
   Future<Map<String, Object?>> _request(
     Map<String, Object?> body, {
-    required Duration timeout,
-    void Function(Map<String, Object?> event)? progress,
+    required Duration? timeout,
+    void Function(Map<String, Object?>)? progress,
+    Future<void> Function(Map<String, Object?>)? audioPacket,
   }) async {
     if (_disposed) throw StateError('MLX Python worker is closed.');
-    await _startIfNeeded();
-    if (_pendingResponse != null) {
+    if (_busy) {
       throw StateError('MLX Python worker already has an active request.');
     }
-    final requestId = 'mlx-${++_sequence}';
-    final completion = Completer<Map<String, Object?>>();
-    _pendingId = requestId;
-    _pendingProgress = progress;
-    _pendingResponse = completion;
-    final child = _child!;
+    _busy = true; // Reserve before the first await, including process start.
+    final epoch = _cancelEpoch;
+    final cancelled = _requestCancellation = Completer<void>();
+    NativeSpeechWorkActivity? activity;
     try {
-      child.stdin.writeln(
-        jsonEncode(<String, Object?>{...body, 'id': requestId}),
+      activity = await NativeSpeechWorkActivity.begin();
+      await _retiring;
+      final needsLoad = _child == null && body['command'] == 'synthesize';
+      final load = body['command'] == 'load'
+          ? body
+          : (needsLoad ? _loadSpec : null);
+      if (load != null) await _admitModelMemory(load, progress, cancelled);
+      if (_disposed || epoch != _cancelEpoch) {
+        throw const MlxTtsRequestCancelled();
+      }
+      await (_starting ??= _start().whenComplete(() => _starting = null));
+      if (_disposed || epoch != _cancelEpoch) {
+        throw const MlxTtsRequestCancelled();
+      }
+      final child = _child!;
+      if (needsLoad) {
+        final spec = _loadSpec;
+        if (spec == null) {
+          throw StateError('Model must be prepared before synthesis.');
+        }
+        final loaded = await _exchange(child, spec, null, progress);
+        if (loaded['modelIdentity'] != _modelIdentity) {
+          throw StateError(
+            'Model changed after cancellation; prepare resources again.',
+          );
+        }
+      }
+      if (_disposed || epoch != _cancelEpoch) {
+        throw const MlxTtsRequestCancelled();
+      }
+      final response = await _exchange(
+        child,
+        body,
+        timeout,
+        progress,
+        audioPacket,
       );
-      await child.stdin.flush();
-      final response = await completion.future.timeout(timeout);
-      if (response['ok'] != true) {
-        throw StateError(
-          'MLX helper failed: ${response['error'] ?? 'unknown error'}',
-        );
+      if (_disposed || epoch != _cancelEpoch) {
+        throw const MlxTtsRequestCancelled();
       }
       return response;
-    } on TimeoutException {
-      await _terminateChild(child);
-      throw TimeoutException(
-        'MLX helper exceeded ${timeout.inSeconds}s. ${_stderrTail.trim()}',
-      );
-    } on MlxTtsRequestCancelled {
+    } catch (_) {
+      await _retire(); // Errors, malformed replies and timeouts poison the child.
       rethrow;
-    } catch (error) {
-      if (error is StateError || error is ProcessException) rethrow;
-      throw StateError(
-        'MLX helper request failed: $error. ${_stderrTail.trim()}',
-      );
     } finally {
-      if (identical(_pendingResponse, completion)) {
-        _pendingResponse = null;
-        _pendingId = null;
-        _pendingProgress = null;
+      try {
+        await activity?.release();
+      } finally {
+        _requestCancellation = null;
+        _busy = false;
       }
     }
   }
 
-  Future<void> _startIfNeeded() async {
+  Future<Map<String, Object?>> _exchange(
+    Process child,
+    Map<String, Object?> body,
+    Duration? timeout,
+    void Function(Map<String, Object?>)? progress, [
+    Future<void> Function(Map<String, Object?>)? audioPacket,
+  ]) async {
+    final completion = Completer<Map<String, Object?>>();
+    final id = 'mlx-${++_sequence}';
+    _pendingId = id;
+    _pendingResponse = completion;
+    _pendingProgress = progress;
+    _pendingAudioPacket = audioPacket;
+    // Attach the error handler before touching stdin (exit may race flush).
+    final responseFuture = timeout == null
+        ? completion.future
+        : completion.future.timeout(timeout);
+    unawaited(
+      responseFuture.then<void>((_) {}, onError: (Object _, StackTrace _) {}),
+    );
+    try {
+      child.stdin.writeln(jsonEncode({...body, 'id': id}));
+      await child.stdin.flush();
+      final response = await responseFuture;
+      if (response['ok'] != true) {
+        throw StateError('${response['error']}');
+      }
+      if (body['command'] == 'load' &&
+          body['requireVerifiedModelAssets'] == true &&
+          (response['modelAssetsVerified'] != true ||
+              response['verifiedModelIdentity'] !=
+                  body['expectedVerifiedModelIdentity'])) {
+        // _request retires and joins the rejected child before another request.
+        // This check also applies to an automatic reload after cancellation.
+        throw StateError(
+          'The worker did not verify the selected pinned model.',
+        );
+      }
+      if (body['command'] == 'load' && memorySampler == null) {
+        final snapshot = await _settledLoadMemorySnapshot();
+        if (!identical(_child, child)) throw const MlxTtsRequestCancelled();
+        _recordMemory(snapshot);
+        final decision = _memoryPolicy.monitor(snapshot, DateTime.now());
+        if (!decision.allowed) throw StateError(decision.reason);
+      }
+      return response;
+    } finally {
+      if (identical(_pendingResponse, completion)) {
+        _pendingId = null;
+        _pendingResponse = null;
+        _pendingProgress = null;
+        _pendingAudioPacket = null;
+      }
+    }
+  }
+
+  Future<void> _start() async {
     if (_child != null) return;
-    final executable = File(pythonPath);
-    final helper = File(helperPath);
-    if (!await executable.exists()) {
-      throw StateError(
-        'Python MLX runtime not found. Set READALOUD_MLX_PYTHON to an arm64 Python with mlx-audio installed.',
-      );
-    }
-    if (!await helper.exists()) {
-      throw StateError('Bundled MLX helper is missing.');
-    }
+    if (_disposed) throw const MlxTtsRequestCancelled();
     await privateCacheDirectory.create(recursive: true);
-    final environment = Map<String, String>.from(Platform.environment)
-      ..['READALOUD_MLX_PRIVATE_CACHE'] =
-          '${privateCacheDirectory.path}${Platform.pathSeparator}hub'
-      ..['PYTHONUNBUFFERED'] = '1'
-      ..['PYTHONDONTWRITEBYTECODE'] = '1';
+    // QA-only scheduling differential. taskpolicy execs the same owned child;
+    // default inference policy is unchanged until native/audio qualification.
+    final diagnosticPolicy =
+        Platform.environment['READALOUD_S7_INFERENCE_POLICY'];
+    final diagnosticUtility =
+        Platform.isMacOS &&
+        (diagnosticPolicy == 'background-utility' ||
+            diagnosticPolicy == 'utility');
     final child = await Process.start(
-      pythonPath,
-      <String>['-u', helperPath],
-      mode: ProcessStartMode.normal,
-      environment: environment,
+      diagnosticUtility ? '/usr/sbin/taskpolicy' : pythonPath,
+      [
+        if (diagnosticUtility) ...[
+          if (diagnosticPolicy == 'background-utility') '-b',
+          '-c',
+          'utility',
+          pythonPath,
+        ],
+        '-u',
+        '-B',
+        helperPath,
+      ],
       workingDirectory: privateCacheDirectory.path,
+      environment: {
+        ...Platform.environment,
+        'PYTHONHOME': ?pythonHome,
+        'PYTHONUNBUFFERED': '1',
+        'PYTHONDONTWRITEBYTECODE': '1',
+        'HF_HUB_CACHE': '${privateCacheDirectory.path}/hub',
+      },
     );
     _child = child;
-    _stderrTail = '';
+    final memoryToken = _memoryToken = RuntimeMemoryRegistry.shared.register(
+      child.pid,
+    );
+    bool current() => identical(_child, child);
     _stdoutSubscription = child.stdout
         .transform(utf8.decoder)
         .transform(const LineSplitter())
         .listen(
-          _handleResponse,
-          onError: _handleStreamError,
+          (line) {
+            if (!current()) return;
+            try {
+              final response = Map<String, Object?>.from(
+                jsonDecode(line) as Map,
+              );
+              if (response['type'] == 'memory') {
+                final footprint = response['footprintBytes'];
+                if (footprint is! int || footprint <= 0) {
+                  throw FormatException('Invalid memory sample: $response');
+                }
+                final sampled = response['sampledUnixMicros'];
+                if (memorySampler == null &&
+                    (sampled is! int || response['processId'] != child.pid)) {
+                  throw const FormatException(
+                    'Unidentified inference memory sample',
+                  );
+                }
+                RuntimeMemoryRegistry.shared.update(
+                  child.pid,
+                  memoryToken,
+                  footprint,
+                  sampledAt: sampled is int
+                      ? DateTime.fromMicrosecondsSinceEpoch(sampled)
+                      : null,
+                );
+                // Self telemetry is diagnostic/trigger only. The native total
+                // already includes this PID, so adding it would double-count.
+                unawaited(_sampleMemory(child));
+                return;
+              }
+              final pending = _pendingResponse;
+              if (pending == null || pending.isCompleted) return;
+              if (response['id'] != _pendingId) {
+                throw const FormatException('Wrong request identity');
+              }
+              if (response['type'] == 'audioPacket') {
+                final deliver = _pendingAudioPacket;
+                if (deliver == null) {
+                  throw const FormatException('Unrequested audio packet');
+                }
+                final subscription = _stdoutSubscription!;
+                subscription.pause();
+                Future<void> handoff() async {
+                  try {
+                    await deliver(response);
+                  } catch (error) {
+                    if (current() && identical(_pendingResponse, pending)) {
+                      _fail(error);
+                      unawaited(_retire());
+                    }
+                  } finally {
+                    subscription.resume();
+                  }
+                }
+
+                unawaited(handoff());
+                return;
+              }
+              if (response['type'] == 'progress') {
+                _pendingProgress?.call(response);
+                return;
+              }
+              pending.complete(response);
+            } catch (error) {
+              _fail(StateError('Invalid MLX helper response: $error'));
+              unawaited(_retire());
+            }
+          },
+          onError: (Object error) {
+            if (current()) _fail(error);
+          },
           onDone: () {
-            _failPending('MLX helper closed its response stream.');
+            if (current()) {
+              _fail(
+                StateError(
+                  'Speech worker stopped responding. Retry speech startup.',
+                ),
+              );
+            }
           },
         );
-    _stderrSubscription = child.stderr.transform(utf8.decoder).listen((chunk) {
-      _stderrTail = (_stderrTail + chunk);
-      if (_stderrTail.length > 8192) {
-        _stderrTail = _stderrTail.substring(_stderrTail.length - 8192);
-      }
-    }, onError: _handleStreamError);
+    _stderrSubscription = child.stderr
+        .transform(utf8.decoder)
+        .listen(
+          (chunk) {
+            if (!current()) return;
+            // Preserve diagnostics in the local application log, rather than
+            // concatenating a Python traceback into user-facing startup text.
+            stderr.write(chunk);
+          },
+          onError: (Object error) {
+            if (current()) _fail(error);
+          },
+        );
     unawaited(
       child.exitCode.then((code) {
-        if (identical(_child, child)) _child = null;
-        _failPending(
-          'MLX helper exited with code $code. ${_stderrTail.trim()}',
-        );
+        if (current()) {
+          stderr.writeln('MLX helper exit: $code');
+          _fail(
+            StateError(
+              'Speech worker stopped unexpectedly. Retry speech startup.',
+            ),
+          );
+          unawaited(_retire());
+        }
       }),
     );
+    _memoryTimer = Timer.periodic(
+      const Duration(seconds: 2),
+      (_) => _sampleMemory(child),
+    );
+    if (_disposed) await _retire();
   }
 
-  void _handleResponse(String line) {
-    final pending = _pendingResponse;
-    if (pending == null) return;
+  Future<void> _sampleMemory(Process child) async {
+    if (_samplingMemory || !identical(_child, child)) return;
+    _samplingMemory = true;
     try {
-      final decoded = jsonDecode(line);
-      if (decoded is! Map) {
-        throw const FormatException('Response must be an object.');
+      final int bytes;
+      RuntimeMemoryDecision? decision;
+      if (memorySampler != null) {
+        bytes = await memorySampler!(child.pid);
+      } else {
+        final snapshot = await _memorySnapshot();
+        if (!identical(_child, child)) return;
+        _recordMemory(snapshot);
+        bytes = snapshot.totalFootprintBytes;
+        decision = _memoryPolicy.monitor(snapshot, DateTime.now());
+        if (!snapshot.complete) throw StateError(decision.reason);
       }
-      final response = Map<String, Object?>.from(decoded);
-      if (response['id'] != _pendingId) {
-        throw const FormatException(
-          'Response identity did not match the active request.',
+      if (!identical(_child, child)) return;
+      if (bytes > observedPeakRuntimeBytes) observedPeakRuntimeBytes = bytes;
+      if (bytes > peakRuntimeBytes) peakRuntimeBytes = bytes;
+      if (decision?.allowed == false || bytes >= 99000000000) {
+        _fail(
+          StateError(
+            decision?.reason ??
+                'Speech runtime reached the 100 GB memory ceiling. Select a smaller Drama variant.',
+          ),
         );
+        unawaited(_retire());
       }
-      if (response['type'] == 'progress') {
-        _pendingProgress?.call(response);
-        return;
-      }
-      if (!pending.isCompleted) pending.complete(response);
     } catch (error) {
-      if (!pending.isCompleted) {
-        pending.completeError(
-          StateError('Invalid MLX helper response: $error'),
-        );
+      if (identical(_child, child)) {
+        _fail(StateError('Speech memory monitoring failed: $error'));
+        unawaited(_retire());
+      }
+    } finally {
+      _samplingMemory = false;
+    }
+  }
+
+  Future<RuntimeMemorySnapshot> _memorySnapshot() async {
+    if (runtimeMemorySampler != null) {
+      return runtimeMemorySampler!().timeout(const Duration(seconds: 3));
+    }
+    final map = await _mlxLifecycleChannel
+        .invokeMapMethod<Object?, Object?>('runtimeMemorySnapshot')
+        .timeout(const Duration(seconds: 3));
+    if (map == null) throw StateError('Missing process-tree memory snapshot');
+    return RuntimeMemoryRegistry.shared.reconcile(map);
+  }
+
+  /// A newly starting analysis child can appear in the native process tree
+  /// before its first self-telemetry sample is available. Hold model admission
+  /// for one bounded telemetry period and require a complete fresh snapshot.
+  Future<RuntimeMemorySnapshot> _settledLoadMemorySnapshot() async {
+    final epoch = _cancelEpoch;
+    final elapsed = Stopwatch()..start();
+    const budget = Duration(milliseconds: 2500);
+    var snapshot = await _memorySnapshot();
+    while (!snapshot.complete && elapsed.elapsed < budget) {
+      if (_disposed || epoch != _cancelEpoch) {
+        throw const MlxTtsRequestCancelled();
+      }
+      await Future<void>.delayed(const Duration(milliseconds: 150));
+      final remaining = budget - elapsed.elapsed;
+      if (remaining <= Duration.zero) break;
+      try {
+        snapshot = await _memorySnapshot().timeout(remaining);
+      } on TimeoutException {
+        break;
       }
     }
+    return snapshot;
   }
 
-  void _handleStreamError(Object error, StackTrace stack) {
-    _failPending('MLX helper stream failed: $error');
+  void _recordMemory(RuntimeMemorySnapshot snapshot) {
+    observedLastMemorySnapshot = snapshot;
+    if (!snapshot.complete) return; // A partial sum is not a measured peak.
+    final bytes = snapshot.totalFootprintBytes;
+    if (bytes > observedPeakRuntimeBytes) observedPeakRuntimeBytes = bytes;
+    if (bytes > peakRuntimeBytes) peakRuntimeBytes = bytes;
   }
 
-  void _failPending(String message) {
-    final pending = _pendingResponse;
-    if (pending != null && !pending.isCompleted) {
-      pending.completeError(StateError(message));
+  Future<void> _admitModelMemory(
+    Map<String, Object?> load,
+    void Function(Map<String, Object?>)? progress,
+    Completer<void> cancelled,
+  ) async {
+    // Legacy process stubs intentionally replace all memory accounting.
+    if (memorySampler != null) return;
+    if (cancelled.isCompleted) throw const MlxTtsRequestCancelled();
+    final modelId = load['modelId'] as String;
+    if (isDramaEngine(modelId)) {
+      // The sandbox can enumerate the installer's ditto/file/codesign children
+      // but cannot measure them. Join existing installs before sampling so a
+      // cold attribution install cannot race Fish admission.
+      final drain =
+          (runtimeInstallationDrain ??
+          PackagedPythonRuntimeOwner.shared.currentInstallationDrain)();
+      if (drain != null) {
+        progress?.call({
+          'type': 'progress',
+          'stage': 'memoryAdmissionWait',
+          'message': 'Waiting for bundled runtime setup before checking memory',
+        });
+        try {
+          await Future.any<void>([
+            drain,
+            cancelled.future,
+          ]).timeout(const Duration(seconds: 30));
+        } on TimeoutException {
+          throw StateError(
+            'Bundled runtime setup is still running. Retry speech after setup finishes.',
+          );
+        }
+        if (cancelled.isCompleted) throw const MlxTtsRequestCancelled();
+      }
     }
+    final snapshot = await _settledLoadMemorySnapshot();
+    RuntimeMemoryDecision decision;
+    var measuredEnvelope = false;
+    if (isDramaEngine(modelId)) {
+      final estimate = load['sizingEstimateBytes'];
+      final pin = load['expectedVerifiedModelIdentity'];
+      final device = deviceIdentitySampler != null
+          ? await deviceIdentitySampler!().timeout(const Duration(seconds: 3))
+          : runtimeMemorySampler != null
+          ? '' // Platform-free injected samples do not invent a hardware ID.
+          : await _mlxLifecycleChannel
+                    .invokeMethod<String>('runtimeDeviceIdentity')
+                    .timeout(const Duration(seconds: 3)) ??
+                '';
+      final identity = '$fishDramaCatalogRuntime|$pin';
+      final envelope = pin is String
+          ? qualifiedMemoryEnvelopeFor(
+              runtimeIdentity: identity,
+              deviceIdentity: device,
+              engineId: modelId,
+              records: qualificationRecords,
+            )
+          : null;
+      measuredEnvelope = envelope != null;
+      // Reapply the exact reviewed envelope at actual load/reload time. An
+      // explicit unqualified choice remains monitored qualification; metadata
+      // estimates cannot become automatic-selection evidence.
+      decision = _memoryPolicy.admit(
+        sample: snapshot,
+        now: DateTime.now(),
+        runtimeIdentity: identity,
+        deviceIdentity: device,
+        envelope: envelope,
+        explicitQualification: true,
+        sizingEstimateBytes: estimate is int ? estimate : null,
+      );
+    } else {
+      decision = _memoryPolicy.monitor(snapshot, DateTime.now());
+    }
+    _recordMemory(snapshot);
+    if (!decision.allowed) throw StateError(decision.reason);
+    load['runtimeMemoryLimitBytes'] = decision.budgetBytes < 85000000000
+        ? decision.budgetBytes
+        : 85000000000;
+    progress?.call({
+      'type': 'progress',
+      'stage': 'memoryAdmission',
+      'message': decision.reason,
+      'processTreeFootprintBytes': snapshot.totalFootprintBytes,
+      'additionalBudgetBytes': decision.budgetBytes,
+      'measuredEnvelope': measuredEnvelope,
+    });
+  }
+
+  void _fail(Object error) {
+    final pending = _pendingResponse;
+    if (pending != null && !pending.isCompleted) pending.completeError(error);
   }
 
   void cancelActiveRequest() {
-    final child = _child;
-    if (child == null || _pendingResponse == null) return;
-    final pending = _pendingResponse;
-    if (pending != null && !pending.isCompleted) {
-      pending.completeError(const MlxTtsRequestCancelled());
+    if (!_busy) return;
+    ++_cancelEpoch;
+    _signalRequestCancellation();
+    _fail(const MlxTtsRequestCancelled());
+    _child?.kill(ProcessSignal.sigterm);
+  }
+
+  void _signalRequestCancellation() {
+    final cancellation = _requestCancellation;
+    if (cancellation != null && !cancellation.isCompleted) {
+      cancellation.complete();
     }
+  }
+
+  Future<void> reapCancelledProcess() => _retire();
+  Future<void> _retire() =>
+      _retiring ??= _terminate().whenComplete(() => _retiring = null);
+  Future<void> _terminate() async {
+    final child = _child;
+    if (child == null) return;
+    _memoryTimer?.cancel();
+    _memoryTimer = null;
     child.kill(ProcessSignal.sigterm);
-  }
-
-  Future<void> reapCancelledProcess() async {
-    final child = _child;
-    if (child == null) {
-      await _closeStreams();
-      return;
-    }
-    await _waitOrKill(child);
-    if (identical(_child, child)) _child = null;
-    await _closeStreams();
-  }
-
-  Future<void> shutdown() => _shutdown ??= _shutdownInternal();
-
-  Future<void> _shutdownInternal() async {
-    _disposed = true;
-    final child = _child;
-    if (child == null) {
-      await _closeStreams();
-      return;
-    }
-    if (_pendingResponse != null) {
-      child.kill(ProcessSignal.sigterm);
-    } else {
-      try {
-        final completion = Completer<Map<String, Object?>>();
-        final requestId = 'mlx-${++_sequence}';
-        _pendingId = requestId;
-        _pendingResponse = completion;
-        child.stdin.writeln(
-          jsonEncode(<String, Object?>{'id': requestId, 'command': 'shutdown'}),
-        );
-        await child.stdin.flush();
-        await completion.future.timeout(const Duration(seconds: 8));
-      } catch (_) {
-        child.kill(ProcessSignal.sigterm);
-      }
-    }
-    await _waitOrKill(child);
-    if (identical(_child, child)) _child = null;
-    await _closeStreams();
-  }
-
-  Future<void> _terminateChild(Process child) async {
-    child.kill(ProcessSignal.sigterm);
-    await _waitOrKill(child);
-    if (identical(_child, child)) _child = null;
-    await _closeStreams();
-  }
-
-  Future<void> _waitOrKill(Process child) async {
     try {
       await child.exitCode.timeout(const Duration(seconds: 3));
     } on TimeoutException {
       child.kill(ProcessSignal.sigkill);
-      try {
-        await child.exitCode.timeout(const Duration(seconds: 3));
-      } on TimeoutException {
-        _failPending('MLX helper did not exit after SIGKILL.');
-      }
+      await child.exitCode.timeout(const Duration(seconds: 3));
     }
-  }
-
-  Future<void> _closeStreams() async {
     await _stdoutSubscription?.cancel();
     await _stderrSubscription?.cancel();
     _stdoutSubscription = null;
     _stderrSubscription = null;
-    _pendingResponse = null;
-    _pendingId = null;
+    if (identical(_child, child)) {
+      final token = _memoryToken;
+      if (token != null) RuntimeMemoryRegistry.shared.remove(child.pid, token);
+      _memoryToken = null;
+      _child = null;
+    }
+  }
+
+  Future<void> shutdown() => _shutdown ??= _close();
+  Future<void> _close() async {
+    _disposed = true;
+    ++_cancelEpoch;
+    _signalRequestCancellation();
+    _fail(const MlxTtsRequestCancelled());
+    _child?.kill(ProcessSignal.sigterm);
+    await _starting;
+    await _retire();
   }
 }
 
@@ -750,25 +1722,40 @@ String? _nativeVoice(String engineId, String voiceId) {
 }
 
 bool usesReferenceVoiceLibrary(String engineId) =>
-    engineId == 'moss_tts_8b' || engineId == 'qwen3_tts_base_1_7b';
+    isDramaEngine(engineId) ||
+    engineId == 'moss_tts_8b' ||
+    engineId == 'qwen3_tts_base_1_7b';
 
-String _engineDisplayName(String engineId) => switch (engineId) {
-  'qwen3_tts_1_7b' => 'Qwen3-TTS 1.7B',
-  'qwen3_tts_base_1_7b' => 'Qwen3-TTS 1.7B Base',
-  'voxtral_4b' => 'Voxtral TTS 4B',
-  'moss_tts_8b' => 'MOSS-TTS 8B',
-  _ => engineId,
-};
-
+String _engineDisplayName(String engineId) =>
+    speechEngineLabels[engineId] ?? engineId;
 String defaultVoiceIdFor(String engineId) => switch (engineId) {
   'qwen3_tts_1_7b' => 'Ryan',
   'qwen3_tts_base_1_7b' => 'library_ava',
   'voxtral_4b' => 'casual_male',
+  'fish_drama3' ||
+  'fish_drama3_8bit' ||
+  'fish_drama3_4bit' => 'library_fishadrian',
   'moss_tts_8b' => 'library_ava',
   _ => 'af_bella',
 };
 
 List<VoiceProfile> mlxVoicesFor(String engineId) {
+  if (isDramaEngine(engineId)) {
+    final voices = MlxVoiceLibrary.profiles;
+    return [
+      ...voices
+          .where((v) => v.id == 'library_fishadrian')
+          .map((v) => v.withAutomaticSelectionPriority(1)),
+      ...voices
+          .where(
+            (v) =>
+                v.rawValue['provider'] == 'Fish Official' &&
+                v.id != 'library_fishadrian',
+          )
+          .map((v) => v.withAutomaticSelectionPriority(1)),
+      ...voices.where((v) => v.rawValue['provider'] != 'Fish Official'),
+    ];
+  }
   if (usesReferenceVoiceLibrary(engineId)) return MlxVoiceLibrary.profiles;
   final definitions = switch (engineId) {
     'qwen3_tts_1_7b' => const <(String, VoiceGender)>[

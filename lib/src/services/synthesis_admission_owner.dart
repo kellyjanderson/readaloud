@@ -1,3 +1,4 @@
+import 'speech_audio_packet.dart';
 import 'dart:async';
 import 'dart:collection';
 import 'speech_worker_pipeline.dart';
@@ -204,11 +205,16 @@ class _Admission {
   final void Function() cancel;
 }
 
-class _Lease implements CancellableSynthesisLease {
+class _Lease
+    implements
+        CancellableSynthesisLease,
+        CancellableSpeechWorkerChunkProcessor,
+        StreamingSpeechWorkerChunkProcessor {
   _Lease(this.owner, this.export);
   final SynthesisAdmissionOwner owner;
   final bool export;
   final Set<Future<void>> _jobs = {};
+  String? _activeGeneration;
   int _epoch = 0;
   bool _closed = false;
   Future<void>? _shutdown;
@@ -217,6 +223,19 @@ class _Lease implements CancellableSynthesisLease {
   Future<void> process(
     SpeechWorkerChunkRequest request,
     void Function(SpeechWorkerEvent) emit,
+  ) => _process(request, emit, null);
+
+  @override
+  Future<void> processWithAudioPackets(
+    SpeechWorkerChunkRequest request,
+    void Function(SpeechWorkerEvent) emit,
+    Future<void> Function(SpeechAudioPacket) onAudioPacket,
+  ) => _process(request, emit, onAudioPacket);
+
+  Future<void> _process(
+    SpeechWorkerChunkRequest request,
+    void Function(SpeechWorkerEvent) emit,
+    Future<void> Function(SpeechAudioPacket)? onAudioPacket,
   ) {
     if (_closed) return Future.error(StateError('Synthesis lease closed.'));
     final epoch = _epoch;
@@ -245,32 +264,56 @@ class _Lease implements CancellableSynthesisLease {
         Object? completionFailure;
         StackTrace? completionFailureStack;
         var completionObserved = false;
-        await owner.processor.process(request, (event) {
-          if (!current() ||
-              event.sessionId != request.sessionId ||
-              event.generationId != request.generationId ||
-              event.chunkId != request.chunkId ||
-              completionFailure != null) {
-            return;
-          }
-          if (event.type == SpeechWorkerEventType.completed) {
-            if (completionObserved) return;
-            completionObserved = true;
-            if (!export) {
-              try {
-                owner.onPlaybackCompleted?.call(event);
-              } catch (error, stack) {
-                // An event listener is not necessarily inside the processor's
-                // Future error route. Retain the callback failure, let native
-                // work drain, and fail this owned process Future afterwards.
-                completionFailure = error;
-                completionFailureStack = stack;
-                return;
+        _activeGeneration = request.generationId;
+        try {
+          void receive(SpeechWorkerEvent event) {
+            if (!current() ||
+                event.sessionId != request.sessionId ||
+                event.generationId != request.generationId ||
+                event.chunkId != request.chunkId ||
+                completionFailure != null) {
+              return;
+            }
+            if (event.type == SpeechWorkerEventType.completed) {
+              if (completionObserved) return;
+              completionObserved = true;
+              if (!export) {
+                try {
+                  owner.onPlaybackCompleted?.call(event);
+                } catch (error, stack) {
+                  // An event listener is not necessarily inside the processor's
+                  // Future error route. Retain the callback failure, let native
+                  // work drain, and fail this owned process Future afterwards.
+                  completionFailure = error;
+                  completionFailureStack = stack;
+                  return;
+                }
               }
             }
+            emit(event);
           }
-          emit(event);
-        });
+
+          final processor = owner.processor;
+          if (request.enableAudioPackets &&
+              onAudioPacket != null &&
+              processor is StreamingSpeechWorkerChunkProcessor) {
+            await (processor as StreamingSpeechWorkerChunkProcessor)
+                .processWithAudioPackets(request, receive, (packet) async {
+                  if (!current() ||
+                      completionObserved ||
+                      packet.sessionId != request.sessionId ||
+                      packet.generationId != request.generationId ||
+                      packet.chunkId != request.chunkId) {
+                    return;
+                  }
+                  await onAudioPacket(packet);
+                });
+          } else {
+            await processor.process(request, receive);
+          }
+        } finally {
+          _activeGeneration = null;
+        }
         if (completionFailure != null) {
           Error.throwWithStackTrace(
             completionFailure!,
@@ -298,7 +341,18 @@ class _Lease implements CancellableSynthesisLease {
   }
 
   @override
+  void cancelGeneration(String generationId) {
+    if (_activeGeneration == generationId &&
+        owner.processor is CancellableSpeechWorkerChunkProcessor) {
+      (owner.processor as CancellableSpeechWorkerChunkProcessor)
+          .cancelGeneration(generationId);
+    }
+  }
+
+  @override
   void cancelPending() {
+    final active = _activeGeneration;
+    if (active != null) cancelGeneration(active);
     ++_epoch;
     owner._cancelQueued((job) => identical(job.lease, this));
     owner.signal();

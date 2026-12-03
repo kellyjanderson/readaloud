@@ -10,6 +10,7 @@ class CastVoiceAssignmentInput {
     this.preferredNarratorVoiceId,
     this.storedAssignments = const <String, String>{},
     this.userOverrides = const <String, String>{},
+    this.automaticAssignments = const <String, String>{},
   });
 
   final CharacterCastRegistry characterCastRegistry;
@@ -18,12 +19,13 @@ class CastVoiceAssignmentInput {
   final String? preferredNarratorVoiceId;
   final Map<String, String> storedAssignments;
   final Map<String, String> userOverrides;
+  final Map<String, String> automaticAssignments;
 }
 
 class CastVoiceAssignmentService {
   const CastVoiceAssignmentService();
 
-  static const assignmentVersion = 'read-aloud-cast-voice-assignments-v2';
+  static const assignmentVersion = 'read-aloud-cast-voice-assignments-v3';
 
   CastVoiceAssignmentSet resolve(CastVoiceAssignmentInput input) {
     final sortedVoices = List<VoiceProfile>.from(input.availableVoices)
@@ -43,20 +45,28 @@ class CastVoiceAssignmentService {
           narratorAutomaticVoiceId,
     };
 
-    final sortedCharacters =
-        input.characterCastRegistry.characterEntries.toList(growable: false)
-          ..sort((left, right) => left.castId.compareTo(right.castId));
-    final usedCharacterVoiceIds = <String>{};
+    // The registry preserves first encounter across incremental publications.
+    // Alphabetical insertion would reassign every later character's voice.
+    final sortedCharacters = input.characterCastRegistry.characterEntries
+        .toList(growable: false);
+    final usedCharacterVoiceIds = <String>{
+      ...input.automaticAssignments.values,
+    };
 
     for (var index = 0; index < sortedCharacters.length; index += 1) {
       final character = sortedCharacters[index];
-      final automaticVoiceId = _chooseAutomaticCharacterVoiceId(
-        voices: sortedVoices,
-        character: character,
-        narratorVoiceId: narratorAutomaticVoiceId,
-        usedCharacterVoiceIds: usedCharacterVoiceIds,
-        fallbackPool: characterVoicePool,
-      );
+      final automaticVoiceId =
+          _validVoiceId(
+            input.automaticAssignments[character.castId],
+            availableVoiceIds,
+          ) ??
+          _chooseAutomaticCharacterVoiceId(
+            voices: sortedVoices,
+            character: character,
+            narratorVoiceId: narratorAutomaticVoiceId,
+            usedCharacterVoiceIds: usedCharacterVoiceIds,
+            fallbackPool: characterVoicePool,
+          );
       automaticAssignments[character.castId] = automaticVoiceId;
       if (automaticVoiceId != null &&
           automaticVoiceId != narratorAutomaticVoiceId) {
@@ -157,9 +167,18 @@ class CastVoiceAssignmentService {
     }
 
     final gender = character.inferredGender;
-    final matching = preferredVoices
+    final matchingCharacters = preferredVoices
         .where((voice) => voice.gender == gender)
         .toList();
+    final matching = matchingCharacters.isNotEmpty
+        ? matchingCharacters
+        : [
+            // Reusing the narrator is preferable to contradicting reliable evidence
+            // when it is the only compatible voice in a small installed catalog.
+            ...voices.where(
+              (voice) => voice.id == narratorVoiceId && voice.gender == gender,
+            ),
+          ];
     final pool =
         gender != null && gender != VoiceGender.neutral && matching.isNotEmpty
         ? matching
@@ -195,6 +214,13 @@ class CastVoiceAssignmentService {
         final rightMatches = right.gender == preferredGender;
         if (leftMatches != rightMatches) return leftMatches ? -1 : 1;
       }
+      final leftRegion = matchesAutomaticRegion(left, narratorVoice);
+      final rightRegion = matchesAutomaticRegion(right, narratorVoice);
+      if (leftRegion != rightRegion) return leftRegion ? -1 : 1;
+      final priority = right.automaticSelectionPriority.compareTo(
+        left.automaticSelectionPriority,
+      );
+      if (priority != 0) return priority;
       final scoreComparison =
           _characterVoiceScore(
             right,
@@ -274,6 +300,10 @@ class CastVoiceAssignmentService {
   }
 
   int _compareVoices(VoiceProfile left, VoiceProfile right) {
+    final priority = right.automaticSelectionPriority.compareTo(
+      left.automaticSelectionPriority,
+    );
+    if (priority != 0) return priority;
     final qualityComparison =
         (_qualityScore(right.qualityGrade) + _usEnglishPreferenceBonus(right))
             .compareTo(
@@ -310,6 +340,12 @@ class CastVoiceAssignmentService {
 
   int _usEnglishPreferenceBonus(VoiceProfile voice) {
     return _englishLocaleFamily(voice.locale) == 'en-us' ? 110 : 0;
+  }
+
+  bool matchesAutomaticRegion(VoiceProfile voice, VoiceProfile? narrator) {
+    final region = _englishLocaleFamily(voice.locale);
+    final preferred = _englishLocaleFamily(narrator?.locale ?? '') ?? 'en-us';
+    return region == null || region == preferred;
   }
 
   bool _regionalEnglishContrastSuppressed(

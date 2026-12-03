@@ -1,3 +1,7 @@
+import '../widgets/modernbooknlp_settings.dart';
+import '../widgets/model_disk_capacity.dart';
+import '../models/engine_session.dart';
+import '../models/speech_engine_catalog.dart';
 import 'dart:async';
 import 'dart:math' as math;
 
@@ -24,11 +28,20 @@ enum _AppMenuAction {
   paste,
   sample,
   saveAudio,
+  saveBook,
   readerOptions,
   settings,
   liveFeed,
   notices,
 }
+
+typedef _DesktopMenuInputs = ({
+  TargetPlatform platform,
+  bool isExporting,
+  bool hasCompleteDocumentSnapshot,
+  bool canExportAudio,
+  bool isLiveReadEnabled,
+});
 
 class ReadAloudScreen extends StatefulWidget {
   const ReadAloudScreen({
@@ -50,9 +63,18 @@ class _ReadAloudScreenState extends State<ReadAloudScreen> {
   bool _isDraggingFiles = false;
   int _intakeIntent = 0;
   bool _noticesOpen = false;
+  _DesktopMenuInputs? _desktopMenuInputs;
+  List<PlatformMenuItem>? _desktopMenus;
 
   @override
   void initState() {
+    const MethodChannel('read_aloud/booknlp_lifecycle').setMethodCallHandler((
+      call,
+    ) async {
+      if (call.method == 'shutdown') {
+        await _controller.shutdownChapterAnalysis();
+      }
+    });
     super.initState();
     _controller = widget.controller ?? ReaderController();
     _ttsTraceScrollController = ScrollController();
@@ -61,6 +83,9 @@ class _ReadAloudScreenState extends State<ReadAloudScreen> {
 
   @override
   void dispose() {
+    const MethodChannel(
+      'read_aloud/booknlp_lifecycle',
+    ).setMethodCallHandler(null);
     _ttsTraceScrollController.dispose();
     if (widget.controller == null) {
       _controller.dispose();
@@ -127,6 +152,11 @@ class _ReadAloudScreenState extends State<ReadAloudScreen> {
                     children: [
                       PreparationStatus(
                         progress: _controller.preparationProgress.values,
+                        operations: _controller.feedbackOperations,
+                        onClearFailure: _controller.clearFeedbackFailure,
+                        activityExpanded: _controller.activityExpanded,
+                        onActivityExpandedChanged: (value) =>
+                            unawaited(_controller.setActivityExpanded(value)),
                         isImporting: _controller.isPreparingDocument,
                         isInitializing: _controller.isInitializing,
                         isComplete: _controller.isPreparationComplete,
@@ -212,13 +242,20 @@ class _ReadAloudScreenState extends State<ReadAloudScreen> {
     }
     if (widget.initialInputPaths.isNotEmpty) {
       await _controller.importFilePaths(widget.initialInputPaths);
-      return;
+      if (mounted &&
+          _intakeIntent == 0 &&
+          _controller.document.type != ReaderDocumentType.sample) {
+        await _controller.completeInitialIntake();
+      }
+    } else {
+      await WidgetsBinding.instance.endOfFrame;
+      if (!mounted || _intakeIntent != 0) {
+        return;
+      }
+      // Passive restore displays the last document. Play can demand synthesis
+      // if the user resumes it.
+      await _controller.restoreLastOpenedDocument();
     }
-    await WidgetsBinding.instance.endOfFrame;
-    if (!mounted || _intakeIntent != 0) {
-      return;
-    }
-    await _controller.restoreLastOpenedDocument();
   }
 
   bool _usesDesktopNativeMenus() {
@@ -244,6 +281,12 @@ class _ReadAloudScreenState extends State<ReadAloudScreen> {
       ),
       const PopupMenuDivider(),
       const _OverflowMenuSectionLabel(label: 'Output'),
+      PopupMenuItem<_AppMenuAction>(
+        value: _AppMenuAction.saveBook,
+        enabled:
+            !_controller.isExporting && _controller.hasCompleteDocumentSnapshot,
+        child: const Text('Save Audio Book'),
+      ),
       PopupMenuItem<_AppMenuAction>(
         value: _AppMenuAction.saveAudio,
         enabled: !_controller.isExporting && _controller.canExportAudio,
@@ -277,7 +320,20 @@ class _ReadAloudScreenState extends State<ReadAloudScreen> {
   }
 
   List<PlatformMenuItem> _buildDesktopMenus() {
-    return <PlatformMenuItem>[
+    final inputs = (
+      platform: defaultTargetPlatform,
+      isExporting: _controller.isExporting,
+      hasCompleteDocumentSnapshot: _controller.hasCompleteDocumentSnapshot,
+      canExportAudio: _controller.canExportAudio,
+      isLiveReadEnabled: _controller.isLiveReadEnabled,
+    );
+    if (_desktopMenuInputs == inputs) {
+      return _desktopMenus!;
+    }
+
+    // PlatformMenuBar compares descendant identities. Preserve them through
+    // speech/download progress so AppKit only rebuilds when menu inputs change.
+    final menus = <PlatformMenuItem>[
       PlatformMenu(
         label: 'Read Aloud',
         menus: _buildDesktopApplicationMenuItems(),
@@ -294,6 +350,8 @@ class _ReadAloudScreenState extends State<ReadAloudScreen> {
         ],
       ),
     ];
+    _desktopMenuInputs = inputs;
+    return _desktopMenus = menus;
   }
 
   List<PlatformMenuItem> _buildDesktopApplicationMenuItems() {
@@ -383,6 +441,18 @@ class _ReadAloudScreenState extends State<ReadAloudScreen> {
       PlatformMenuItemGroup(
         members: <PlatformMenuItem>[
           PlatformMenuItem(
+            label: 'Save Audio Book...',
+            shortcut: const SingleActivator(
+              LogicalKeyboardKey.keyS,
+              meta: true,
+            ),
+            onSelected:
+                !_controller.isExporting &&
+                    _controller.hasCompleteDocumentSnapshot
+                ? () => unawaited(_handleAppMenuAction(_AppMenuAction.saveBook))
+                : null,
+          ),
+          PlatformMenuItem(
             label: _controller.isExporting
                 ? 'Saving Audio...'
                 : 'Save Audio...',
@@ -437,6 +507,27 @@ class _ReadAloudScreenState extends State<ReadAloudScreen> {
     }
   }
 
+  Future<void> _saveBook() async {
+    try {
+      final picked = await FilePicker.platform.saveFile(
+        dialogTitle: 'Save Audio Book',
+        fileName:
+            '${_controller.document.title.replaceAll(RegExp(r'[\\/:*?"<>|]'), '_')}.radoc',
+        type: FileType.custom,
+        allowedExtensions: const ['radoc'],
+      );
+      if (picked == null || picked.trim().isEmpty) return;
+      await _controller.exportDocumentToPath(
+        picked.toLowerCase().endsWith('.radoc') ? picked : '$picked.radoc',
+        audioBook: true,
+      );
+    } catch (error) {
+      if (mounted) {
+        _controller.showStatusMessage('Could not save the audio book: $error');
+      }
+    }
+  }
+
   Future<void> _handleAppMenuAction(_AppMenuAction action) async {
     switch (action) {
       case _AppMenuAction.notices:
@@ -465,6 +556,12 @@ class _ReadAloudScreenState extends State<ReadAloudScreen> {
           return;
         }
         await _saveAudio();
+      case _AppMenuAction.saveBook:
+        if (_controller.isExporting ||
+            !_controller.hasCompleteDocumentSnapshot) {
+          return;
+        }
+        await _saveBook();
       case _AppMenuAction.readerOptions:
         await _showReaderOptionsSheet();
       case _AppMenuAction.settings:
@@ -501,136 +598,200 @@ class _ReadAloudScreenState extends State<ReadAloudScreen> {
   Future<void> _showSettingsDialog() async {
     await showDialog<void>(
       context: context,
-      builder: (dialogContext) {
-        var selectedEngineId = _controller.selectedTtsEngineId;
-        var selectedBits = _controller.voxtralQuantizationBits;
-        return StatefulBuilder(
-          builder: (context, setDialogState) => AlertDialog(
-            title: const Text('Settings'),
-            content: SizedBox(
-              width: 420,
-              child: SingleChildScrollView(
-                child: Column(
-                  mainAxisSize: MainAxisSize.min,
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    const Text('Text-to-speech engine'),
-                    const SizedBox(height: 8),
-                    DropdownButtonFormField<String>(
-                      key: const Key('tts-engine-settings-dropdown'),
-                      initialValue: selectedEngineId,
-                      isExpanded: true,
-                      decoration: const InputDecoration(
-                        border: OutlineInputBorder(),
-                      ),
-                      items: const [
-                        DropdownMenuItem(
-                          value: 'kokoro',
-                          child: Text('Kokoro (default)'),
-                        ),
-                        DropdownMenuItem(
-                          value: 'qwen3_tts_base_1_7b',
-                          child: Text('Qwen3-TTS 1.7B Base (reference voices)'),
-                        ),
-                        DropdownMenuItem(
-                          value: 'qwen3_tts_1_7b',
-                          child: Text('Qwen3-TTS 1.7B CustomVoice'),
-                        ),
-                        DropdownMenuItem(
-                          value: 'voxtral_4b',
-                          child: Text('Voxtral TTS 4B'),
-                        ),
-                        DropdownMenuItem(
-                          value: 'moss_tts_8b',
-                          child: Text('MOSS-TTS v1.5 8B'),
-                        ),
-                      ],
-                      onChanged: (engineId) async {
-                        if (engineId == null) return;
-                        await _controller.setTtsEngineId(engineId);
-                        if (!dialogContext.mounted) return;
-                        setDialogState(() => selectedEngineId = engineId);
-                      },
-                    ),
-                    const SizedBox(height: 8),
-                    SizedBox(
-                      height: 64,
-                      child: SingleChildScrollView(
-                        child: Text(switch (selectedEngineId) {
-                          'qwen3_tts_base_1_7b' || 'moss_tts_8b' =>
-                            '30 synthetic reference voices. Choose and preview them in Voice Management; the same library is available for character assignments.',
-                          'qwen3_tts_1_7b' =>
-                            '9 fixed speakers. Below the required 30 voices; use Qwen Base for the larger reference library.',
-                          'voxtral_4b' =>
-                            '20 presets. Below the required 30 voices; this local runtime cannot create reference voices.',
-                          _ =>
-                            '54 catalog voices across languages. Manage and preview voices in Voice Management.',
-                        }),
-                      ),
-                    ),
-                    if (selectedEngineId == 'voxtral_4b') ...[
-                      const SizedBox(height: 16),
-                      const Text('Voxtral performance'),
+      builder: (dialogContext) => ListenableBuilder(
+        listenable: _controller,
+        builder: (context, _) {
+          var selectedEngineId = _controller.selectedTtsEngineId;
+          var selectedBits = _controller.voxtralQuantizationBits;
+          return StatefulBuilder(
+            builder: (context, setDialogState) => AlertDialog(
+              title: const Text('Settings'),
+              content: SizedBox(
+                width: 420,
+                child: SingleChildScrollView(
+                  child: Column(
+                    mainAxisSize: MainAxisSize.min,
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      const Text('Text-to-speech engine'),
                       const SizedBox(height: 8),
-                      DropdownButtonFormField<int>(
-                        key: const Key('voxtral-precision-settings-dropdown'),
-                        initialValue: selectedBits,
+                      DropdownButtonFormField<String>(
+                        key: const Key('tts-engine-settings-dropdown'),
+                        initialValue: selectedEngineId,
                         isExpanded: true,
                         decoration: const InputDecoration(
                           border: OutlineInputBorder(),
                         ),
-                        items: const [
-                          DropdownMenuItem(
-                            value: 4,
-                            child: Text('Fast (4-bit)'),
-                          ),
-                          DropdownMenuItem(
-                            value: 0,
-                            child: Text('Full precision'),
-                          ),
-                        ],
-                        onChanged: (bits) async {
-                          if (bits == null) return;
-                          await _controller.setVoxtralQuantizationBits(bits);
+                        items:
+                            <String, String>{
+                                  ...speechEngineLabels,
+                                  if (!speechEngineLabels.containsKey(
+                                    selectedEngineId,
+                                  ))
+                                    selectedEngineId:
+                                        '$selectedEngineId (unavailable)',
+                                }.entries
+                                .map(
+                                  (entry) => DropdownMenuItem(
+                                    value: entry.key,
+                                    enabled: speechEngineLabels.containsKey(
+                                      entry.key,
+                                    ),
+                                    child: Text(
+                                      entry.value,
+                                      maxLines: 1,
+                                      overflow: TextOverflow.ellipsis,
+                                    ),
+                                  ),
+                                )
+                                .toList(),
+                        onChanged: (engineId) async {
+                          if (engineId == null) return;
+                          setDialogState(() => selectedEngineId = engineId);
+                          await _controller.setTtsEngineId(engineId);
                           if (!dialogContext.mounted) return;
-                          setDialogState(() => selectedBits = bits);
+                          setDialogState(() {});
                         },
                       ),
                       const SizedBox(height: 8),
-                      const Text(
-                        'Fast mode trades some model precision for faster speech generation. Reopen the app to apply changes.',
+                      SizedBox(
+                        height: 64,
+                        child: SingleChildScrollView(
+                          child: Text(switch (selectedEngineId) {
+                            'fish_drama3' ||
+                            'fish_drama3_8bit' ||
+                            'fish_drama3_4bit' =>
+                              'Fish Official reference voices plus the existing voice bank. Memory needs vary; smaller variants may still exceed available memory. Downloads when selected.',
+                            'qwen3_tts_base_1_7b' || 'moss_tts_8b' =>
+                              '43 reference voices, including 13 Fish voices. Choose and preview them in Voice Management; the same library is available for character assignments.',
+                            'qwen3_tts_1_7b' =>
+                              '9 fixed speakers. Below the required 30 voices; use Qwen Base for the larger reference library.',
+                            'voxtral_4b' =>
+                              '20 presets. Below the required 30 voices; this local runtime cannot create reference voices.',
+                            _ =>
+                              '54 catalog voices across languages. Manage and preview voices in Voice Management.',
+                          }),
+                        ),
+                      ),
+                      if (selectedEngineId == 'voxtral_4b') ...[
+                        const SizedBox(height: 16),
+                        const Text('Voxtral performance'),
+                        const SizedBox(height: 8),
+                        DropdownButtonFormField<int>(
+                          key: const Key('voxtral-precision-settings-dropdown'),
+                          initialValue: selectedBits,
+                          isExpanded: true,
+                          decoration: const InputDecoration(
+                            border: OutlineInputBorder(),
+                          ),
+                          items: const [
+                            DropdownMenuItem(
+                              value: 4,
+                              child: Text('Fast (4-bit)'),
+                            ),
+                            DropdownMenuItem(
+                              value: 0,
+                              child: Text('Full precision'),
+                            ),
+                          ],
+                          onChanged: (bits) async {
+                            if (bits == null) return;
+                            await _controller.setVoxtralQuantizationBits(bits);
+                            if (!dialogContext.mounted) return;
+                            setDialogState(() => selectedBits = bits);
+                          },
+                        ),
+                        const SizedBox(height: 8),
+                        const Text(
+                          'Fast mode trades some model precision for faster speech generation. Changes apply in this session.',
+                        ),
+                      ],
+                      ModelDiskCapacity(engineId: selectedEngineId),
+                      const SizedBox(height: 16),
+                      ModernBookNlpSettings(
+                        analysis: _controller.characterAnalysis,
+                        setEnabled: _controller.setChapterAnalysisEnabled,
+                      ),
+                      const SizedBox(height: 12),
+                      SizedBox(
+                        height: 170,
+                        child: ListenableBuilder(
+                          listenable: _controller,
+                          builder: (context, _) {
+                            final progress = _controller.speechResourceProgress;
+                            return SingleChildScrollView(
+                              child: Column(
+                                crossAxisAlignment: CrossAxisAlignment.start,
+                                children: [
+                                  SelectableText(
+                                    'Selected: ${_ttsEngineLabel(_controller.selectedTtsEngineId)}. '
+                                    '${_controller.engineSession.active == null ? 'No active engine' : 'Active: ${_ttsEngineLabel(_controller.engineSession.active!.engineId)}'}. '
+                                    '${_controller.engineSession.phase.name}. '
+                                    '${_controller.engineSelectionReason ?? ''} '
+                                    '${_controller.startupError ?? progress?.message ?? ''}'
+                                    '${_controller.engineSession.active == null && _controller.engineSession.lastWorking != null ? ' Last working: ${_ttsEngineLabel(_controller.engineSession.lastWorking!.engineId)} (reload required).' : ''}',
+                                  ),
+                                  if (_controller.engineSession.phase ==
+                                      EngineSessionPhase.deferred) ...[
+                                    const Text(
+                                      'Speech model is not loaded yet. '
+                                      'Saved audio can play without it.',
+                                    ),
+                                    TextButton(
+                                      onPressed:
+                                          _controller.retryInitialization,
+                                      child: const Text(
+                                        'Load selected speech engine',
+                                      ),
+                                    ),
+                                  ],
+                                  if (progress != null &&
+                                      _controller.startupError == null)
+                                    MeasuredProgress(
+                                      fraction: progress.fraction,
+                                      label: resourceProgressLabel(progress),
+                                    ),
+                                  if (_controller.isInitializing)
+                                    TextButton(
+                                      onPressed: _controller
+                                          .cancelSpeechResourcePreparation,
+                                      child: const Text(
+                                        'Cancel speech engine preparation',
+                                      ),
+                                    ),
+                                  if (_controller.startupError != null ||
+                                      _controller.engineSession.phase ==
+                                          EngineSessionPhase.cancelled)
+                                    TextButton(
+                                      onPressed:
+                                          _controller.retryInitialization,
+                                      child: const Text('Retry speech engine'),
+                                    ),
+                                ],
+                              ),
+                            );
+                          },
+                        ),
                       ),
                     ],
-                    const SizedBox(height: 12),
-                    Text(
-                      _controller.ttsEngineRestartRequired
-                          ? 'Quit and reopen Read Aloud to use ${_ttsEngineLabel(selectedEngineId)}. Current session: ${_ttsEngineLabel(_controller.runningTtsEngineId)}.'
-                          : 'Active engine: ${_ttsEngineLabel(_controller.runningTtsEngineId)}.',
-                    ),
-                  ],
+                  ),
                 ),
               ),
+              actions: [
+                TextButton(
+                  onPressed: () => Navigator.of(dialogContext).pop(),
+                  child: const Text('Done'),
+                ),
+              ],
             ),
-            actions: [
-              TextButton(
-                onPressed: () => Navigator.of(dialogContext).pop(),
-                child: const Text('Done'),
-              ),
-            ],
-          ),
-        );
-      },
+          );
+        },
+      ),
     );
   }
 
-  String _ttsEngineLabel(String engineId) => switch (engineId) {
-    'kokoro' => 'Kokoro',
-    'qwen3_tts_1_7b' => 'Qwen3-TTS 1.7B CustomVoice',
-    'qwen3_tts_base_1_7b' => 'Qwen3-TTS 1.7B Base',
-    'voxtral_4b' => 'Voxtral TTS 4B',
-    'moss_tts_8b' => 'MOSS-TTS v1.5 8B',
-    _ => engineId,
-  };
+  String _ttsEngineLabel(String engineId) =>
+      speechEngineLabels[engineId] ?? engineId;
 
   Widget _buildAssignmentStatus(BuildContext context) {
     final state = _controller.voiceAssignmentState;
@@ -639,8 +800,7 @@ class _ReadAloudScreenState extends State<ReadAloudScreen> {
         : 'Voice options';
     final label = switch (state.phase) {
       VoiceAssignmentPhase.current => 'Current voice choices',
-      VoiceAssignmentPhase.pending =>
-        'Pending voice change — open $managerLabel to apply',
+      VoiceAssignmentPhase.pending => 'Voice selection saved — ready for Play',
       VoiceAssignmentPhase.preparing =>
         state.isInitialBuffering
             ? 'Preparing latest voice choices before playback'
@@ -1096,6 +1256,7 @@ class _ReadAloudScreenState extends State<ReadAloudScreen> {
 
   Widget _buildReader(BuildContext context) {
     final tokens = readAloudThemeTokens(context);
+    final document = _controller.document;
     return DecoratedBox(
       key: const Key('reader-surface-shell'),
       decoration: BoxDecoration(
@@ -1123,7 +1284,10 @@ class _ReadAloudScreenState extends State<ReadAloudScreen> {
                       controller: _controller,
                     )
                   : DocumentSurface(
-                      document: _controller.document,
+                      document: document,
+                      onSeek: (word) => unawaited(
+                        _controller.seekToWord(word, document: document),
+                      ),
                       fontFamily: _controller.fontFamily,
                       fontScale: _controller.fontScale,
                       spokenSelection: _controller.spokenSelection,
@@ -1205,13 +1369,11 @@ class _ReadAloudScreenState extends State<ReadAloudScreen> {
               isCharacterModeEnabled: _controller.isMultiVoiceEnabled,
               voiceLibrary: _controller.voiceLibrary,
               availableVoices: _controller.voices,
-              characterCastRegistry: _controller.document.characterCastRegistry,
+              characterCastRegistry: _controller.voiceCastRegistry,
+              isCastDiscoveryComplete: _controller.isVoiceCastComplete,
               castVoiceAssignments: _controller.castVoiceAssignments,
               selectedVoiceId: _controller.selectedVoice?.id,
               assignmentState: _controller.voiceAssignmentState,
-              onApplyAssignments: () {
-                unawaited(_controller.applyPendingVoiceAssignments());
-              },
               onRetryAssignments: () {
                 unawaited(_controller.retryVoiceAssignments());
               },

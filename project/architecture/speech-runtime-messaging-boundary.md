@@ -1,6 +1,6 @@
 # Speech Runtime Messaging Boundary
 
-Reconciled: October 25, 2026; P4 production lineage 295677e
+Reconciled: November 17, 2026; deferred model startup status #152; retained P4 production lineage 295677e
 Status: Current source architecture; P2 resident-resource evidence recorded in issue #51
 
 ## Implemented structure and limitations
@@ -21,9 +21,28 @@ uses a bounded termination fallback. Cancellation retires the active process
 so it cannot return a late result. The adapter does not yet translate canonical
 pronunciation artifacts to model-specific phonemes; it consumes planned text
 and preset voice IDs or selected audio references. The versioned synthetic bank supplies 30 identities to Qwen Base/MOSS; its manifest is loaded once and requested WAVs are verified/materialized by content hash. Reference content/transcript enter binding and raw cache identity. The child passes ref_audio/ref_text to the maintained model API; unknown voices/missing references fail without default substitution. Models without at least 30 usable identities remain below voice-library acceptance (CustomVoice 9, local Voxtral 20). No comparative acoustic or latency acceptance is claimed.
-MLX uses the same admission policy implementation with twelve-second low/twenty-second high lead and the existing 64-chunk cap. Voxtral uses startup warmth; the other MLX adapters start with the first validated chunk. At the five-second MLX warmup deadline, validated audio is admitted even if the target lead is not reached. Voxtral retains full precision by default, with optional saved model-specific in-memory 4-bit quantization; precision participates in model binding and audio-cache identity. Original checkpoint files are retained.
+MLX uses the same admission policy implementation and existing 64-chunk cap. Fish uses twenty-second low/thirty-second high steady-state playable lead; the other MLX adapters retain twelve-second low/twenty-second high lead. The long Fish probe demonstrated complete-WAV generation up to 16.5 seconds, so deliberately suspending inference until twelve seconds remained caused starvation despite faster-than-realtime synthesis overall. Complete-chunk Fish startup retains its twenty-second/two-chunk warmth policy. Incremental packet playback instead starts with 300 ms of validated playable audio, or the complete remaining short passage. This threshold is distinct from steady-state inference admission. At the five-second MLX warmup deadline, validated audio is admitted even if target warmth is not reached. All waiting remains inside launch-to-audio accounting; neither threshold proves continuity or startup acceptance. The opt-in packet route validates immutable WAV pieces before complete-scene publication through the existing ordered owner; see [artifact lifetime](audio-artifact-identity-and-lifetime.md). Voxtral retains full precision by default, with optional saved model-specific in-memory 4-bit quantization; precision participates in model binding and audio-cache identity. Original checkpoint files are retained.
 Model installation, launch selection and Voxtral's noncommercial license are documented in
 [MLX TTS engine setup](../../docs/mlx-tts-engines.md).
+
+Fish's next planning window now uses that same twenty-second low watermark.
+The previous independent eight-second planning gate survived the first refill
+repair: a retained long run exhausted its native playlist for 2.367 seconds while
+two subsequent WAVs took 13.428 seconds to arrive. Chunk admission still owns
+the duration/count bounds; the planner admits only one bounded window at a time.
+Initial MLX planning is also bounded to three chunks/scenes instead of requesting
+the complete prepared range. Later windows retain the existing revision and
+cancellation owner.
+
+ReaderController resource preparation makes one attempt per captured playback
+or export intent. The playback pump alone schedules a newer intent. The old
+inner retry loop kept revalidating Fish references after document replacement in
+the retained release hang; its AOT frame checked pre-await revision values.
+Current-intent guards run before native admission and after success/failure;
+binding state is committed before publishing stage completion. Pending resource
+work responds to the same Pause action shown by the reading surface. Unit
+stale-success/error tests and the running file-import/annotation fixture cover
+the repaired path; the original hang evidence remains retained in #111/#113.
 
 The [accepted resource run 2](https://github.com/kellyjanderson/readaloud/issues/53#issuecomment-6395918850) at harness source `25f1dfe` recorded four inferences, two balanced session opens/closes, sixteen tensor releases and final zero sessions/tensors with no native errors. It shares unchanged production behavior with `295677e`; it is not a playback, RSS-isolation or listening result. Assignment295 subsequently failed its listening timeout and then cleaned up to zero sessions/tensors/sources/pins/tasks. The [e18c81d supplemental run](https://github.com/kellyjanderson/readaloud/issues/53#issuecomment-6396165816) exited zero with 133 inferences, three balanced session opens/closes and 532 tensor releases, peak one session/four tensors and final zero native resources, sources, pins and preparation tasks. This bounded cleanup evidence does not establish listening or input during active export.
 
@@ -36,6 +55,12 @@ The optional `ResourcePreparationCapable` engine bridge gates document speech re
 The October 24 P2 native run at source commit `3d0366b` passed 333 strict WAV decodes, emitted PCM/duration/provenance checks, 12 session opens/closes and 1,332 tensor releases, with peaks of one session/four tensors and zero retained handles. Recreated-context disposal RSS ranged approximately 1072–1087 MiB over the observed cycles, supporting a bounded plateau for this fixture only. Asset failure/recovery cases also returned to zero handles. Ordinary app Play/Pause/Resume/forward jump/end/replay was exercised separately; these observations do not establish perceptual quality or uninterrupted long-document playback. Detailed immutable build provenance and remaining limits live in #51.
 
 A current integrated-lineage run used production source `1767ed6` and the corrected probe harness delta later committed as `b329c2c`; the run manifest retains checkout HEAD `1767ed6` and the executable hash. The isolated arm64 P2 bundle completed 306 uncached inferences over three resource contexts. Three sessions opened/closed, 1,224 tensors were released, peak counts were one session/four tensors, final counts were zero/zero, and all 306 WAVs passed strict format/hash/duration validation. Repeated same-voice PCM was bit-identical for this fixed utterance. One-second RSS sampling peaked at 1,235.4 MiB across the whole run; during the first context's post-warm 300-chunk interval it ranged 915.2–1,147.7 MiB, falling from 1,144.8 MiB to 929.2 MiB. Runtime model/voice hashes matched the bundle. This supports bounded resource use for this fixture, not a universal memory threshold or long-duration live-playback stability. The [current P2 evidence](https://github.com/kellyjanderson/readaloud/issues/53#issuecomment-6407243488) preserves provenance and artifacts. Two earlier harness attempts failed before the full run because the probe omitted required binding metadata and then reused cached content; both cleaned up to zero handles. The request factory now supplies binding fingerprint/revision and unique synthesis identity, with focused test coverage.
+
+## Persistent model download identity
+
+MLX model files live under Application Support, separate from the app bundle, checkout and build outputs. Normal debug/release builds use the same bundle identity and therefore the same cache. Deliberately isolated probe bundle identities remain separate macOS sandboxes. The Python loader checks every configured candidate with `local_files_only` before requesting network metadata; a complete pinned Drama snapshot is checked against its required-file catalog and reused offline. Cache hits explicitly report Using downloaded speech model files. Generic snapshots require weights as well as config and validate declared weight-index shards.
+
+If files are missing, the loader uses Hugging Face's dry-run metadata to establish the total and identify cached files, pins that metadata revision for the transfer, and downloads into one persistent app cache. Errors propagate for retry in that same destination; a network error never starts a second copy in another cache. The maintained Hub downloader owns blob locks, reuse and resumption. Its aggregate reconstruction counter includes resumed work; the UI adds already cached bytes and uses the full manifest total, rather than treating fresh network transfer as whole-model progress. Unknown sizes remain unknown. See the [Hub download API](https://huggingface.co/docs/huggingface_hub/guides/download) and [issue #119](https://github.com/kellyjanderson/readaloud/issues/119). Reuse does not imply that an interrupted snapshot is complete, nor that loading weights into memory is a new download.
 
 ## Source and tests
 
@@ -73,3 +98,296 @@ These legacy contracts describe intended behavior and acceptance; `final` denote
 - [speech runtime lifecycle and ownership](../specifications/speech-runtime-lifecycle-and-ownership.md)
 - [speech worker pipeline](../specifications/speech-worker-pipeline.md)
 - [trim and cap join correction](../specifications/trim-and-cap-join-correction.md)
+
+## MLX model preparation and replacement
+
+The controller can warm a selected MLX model after explicit launch input and
+prepares it immediately on a Settings selection, independently of document
+binding preparation. Passive restore and rendered-book intake defer model loading:
+the engine session publishes `deferred`, with no active identity or fictitious
+progress. Settings explains model-free saved playback and offers an explicit
+load action through the existing initialization owner. New speech still demands
+initialization; loading, validation, cancellation and failure retain their
+existing epoch-fenced paths. The engine's
+single admission owner serializes model preparation and synthesis. One current
+replacement loop reads the latest desired engine after old resources drain;
+rapid selection changes retire an obsolete preparation before the next model
+starts. UI callbacks carry their owning engine identity and old callbacks cannot
+publish new-session state. Document/cast preferences and reading position remain
+in the controller. Shutdown is shared/idempotent; it retires an active Python
+load/inference before waiting for the admission drain.
+
+A playback/export lease forwards cancellation only for its own active generation.
+It cannot cancel another lease with the same generation string. The Python
+supervisor reserves admission before process start, associates stream/exit
+callbacks with their child, and retires malformed, timed-out or cancelled children.
+A replacement process reloads the recorded model and verifies its identity before
+accepting synthesis. Cache identity includes the loaded model identity, helper
+version, voice/reference identity and text. Custom local model identity includes
+config hash and weight file path/size/mtime; it is not a full weight-byte audit.
+Artifact lookup/publication run on an isolate; temporary WAVs have unique
+request-owned directories. Queue bounds remain eight pending pipeline chunks and
+three pending shared admissions, with one active synthesis.
+
+The native app and Python child each sample their own physical footprint;
+sandbox policy forbids the app from querying the child's libproc counters.
+One child-owned daemon emits memory telemetry every two seconds through the
+locked JSON-lines writer. The supervisor combines it with one in-flight native
+self-query, ignores retired-child messages, and retires the worker at 99 GB or
+after 30 seconds without telemetry. Child exit owns sampler cancellation.
+These are sampled guardrails, not a proved hard real-time 100 GB bound.
+
+The worker consumes all model-generated pieces and validates finite mono output
+and constant rate. An explicitly final, streaming, zero-sample packet is a
+terminal marker; it does not erase preceding audio. Empty unmarked packets,
+non-finite/multichannel output, rate changes, data after the terminal marker and
+generations containing no audio still fail. The iterator is drained/closed so a
+late producer exception is not silently converted into success.
+
+Validated packets are written incrementally to a unique PCM16 WAV with its
+header updated and flushed after each packet. The existing single Python child
+owns the writer; the admitted Dart request owns its unique persistent attempt
+directory under `generated-audio/mlx-raw-v1/incomplete`. Initial request metadata
+records `complete: false` and source/voice/model/session/generation/chunk identity.
+Cancellation and failures retire/join the child before request cleanup. Failed
+or cancelled attempts containing WAV data are retained without automatic
+eviction; failure text identifies the retained prefix where available. These
+files never qualify as complete cache hits or automatically start playback.
+Resume/stitching inside a failed text chunk is not implemented because token to
+audio alignment has not been established. Empty attempts can be removed.
+
+On successful generator completion, the WAV is published with a no-clobber hard
+link; only its duplicate staging link is removed. Dart removes the attempt copy
+only after immutable artifact publication succeeds and a joined worker-isolate
+checksum comparison confirms identical WAV bytes. A competing different render
+or unverifiable published file leaves the attempt intact. Previously published audio
+and failed attempt prefixes survive later failures and retries. The PCM16
+conversion matches the prior MLX Audio writer, so valid existing cache entries
+retain their engine identity and need not be rendered again. See [#120](https://github.com/kellyjanderson/readaloud/issues/120)
+for boundary, malformed-tail, retry and process-termination regression evidence.
+The artifact
+store, boundary correction and export carry the WAV sample rate instead of
+assuming Kokoro's 24 kHz. Boundary derivative identity was versioned to prevent
+reuse of derivatives computed with the old timing assumption.
+
+Drama has bf16/8-/4-bit pinned repository entries and 43 selectable reference
+voices including 13 cached Fish Official designed references. For Drama, the Dart
+worker derives a sorted reference set from the current document/revision's
+prepared bindings, partitions casts larger than sixteen into bounded groups,
+and sends the selected voice plus that group's audio/transcripts. The Python
+adapter assigns native `<|speaker:N|>` slots and calls MLX Audio's existing
+multi-reference generator. Slot ownership never escapes into persistent character
+identity. MLX Audio owns encoding and prefill reuse through its existing
+content-keyed voice cache; Read Aloud adds no tensor/history cache. Ordered
+reference digests participate in raw artifact identity, and only Drama's engine
+version changes for this binding protocol. Non-Drama adapters retain their prior
+identity and behavior. Qualified bf16 Drama packs ordered, contiguous source turns
+into one native scene call, targeting 75 words and at most sixteen turns. The
+second planning pass cannot extend past the realized annotation horizon. Other
+model contexts retain per-character chunks. Native per-turn timestamps remain
+unavailable; word highlighting uses the existing approximate duration mapping.
+Source regressions establish ownership, emitted-sample retention
+and format behavior. They do not establish real Drama acoustic quality, sustained
+memory, M3 performance or uninterrupted chapter playback; native evidence is
+recorded in #111.
+
+
+Scene and delivery qualification uses the bundled immutable bf16 repository file
+manifest, not the selected engine name or a local folder's name. The native
+Python owner verifies file contents with Hugging Face Hub's hashing utility.
+Its app-owned verification receipt is reusable only while the directory, pinned
+manifest and every file's device/inode/size/mtime/ctime remain identical. A
+changed file is rechecked; a mismatch disables native scenes and model-specific
+whisper/shout lowering while retaining canonical content intent. The first
+verification reports completed bytes and may add preparation latency. It runs
+in the existing single native model-load owner, with selection cancellation and
+shutdown retiring that process; it adds no queue or UI-thread hashing. This is
+capability qualification, not portable publishing metadata or a security claim
+against hostile file replacement. Source checks cover altered/missing files,
+receipt reuse and per-request tokenization capability isolation. Runtime and
+startup acceptance remain separate gates in #111.
+
+## Lazy packaged Python runtimes
+
+[S6 R5](https://github.com/kellyjanderson/readaloud/issues/137#issuecomment-6711654830)
+replaces R4's extracted native code after macOS refused its execution. It retains
+R4's resource-owner lifecycle, without qualifying neural cold startup or
+relaxing the opening-to-audible requirement. `package_python_runtime.rb` receives
+the existing relocated standalone tree after signing, including the installed
+site packages, licenses and the qualified BookNLP OpenMP replacement. It reads
+the exact Python version header and package metadata without executing an
+inheritance-signed interpreter from the build shell. It creates a ZIP with
+macOS `ditto` and a schema-2 manifest under `Resources/python-runtimes/`.
+Content classification keeps every supported Mach-O (including extensionless
+executables and arm64 universal libraries), plus adjacent `.metallib` resources,
+in `Resources/python-runtimes/<runtimeId>-native/` with the original relative
+layout. Known interpreter/`.so`/`.dylib` members that are not valid Mach-O fail
+packaging. Build-owned copies of universal dependencies are thinned to their
+arm64 slice with system `lipo` before signing; inputs lacking arm64 are refused.
+Managed source runtimes remain untouched. Every Mach-O is signed and verified
+before packaging; the interpreter
+retains sandbox inheritance entitlements. Only Python/data members enter the ZIP.
+The complete signed inventory, modes, link targets, package/Python identities
+and policy determine its digest; source paths and version labels alone do not.
+Explicit `bundledNative` members bind each code/resource target's bundle path,
+mode, size and post-sign hash. Both archives/manifests and native roots are
+mandatory for full candidate admission. No native code is extracted, copied or
+re-signed in Application Support, and no quarantine/security policy is changed.
+
+`PackagedPythonRuntimeOwner` projects progress on the main isolate and admits
+at most one attempt per runtime ID (MLX and BookNLP), with no request queue.
+Same immutable resource consumers share an attempt through individual leases.
+Each message identifies runtime, signed-tree digest (once parsed), attempt and
+consumer revision. Manifest parsing, archive hashing and metadata inspection,
+extraction, inventory/tree hashing, filesystem publication and executable
+verification run in an explicit installer isolate. The existing maintained
+`archive` decoder inspects ZIP metadata; its error-swallowing extraction helpers
+are not used. macOS `ditto -x -k` owns extraction and preserves executable/link
+metadata. Application policy owns exact inventory, safe parents and contained
+relative links, file size/hash/mode checks and signed arm64 interpreter admission.
+
+Attempts stage privately on the destination volume under Application Support
+`python-runtimes/v2/<runtimeId>/`. Before acquisition the installer verifies the
+current bundled native inventory, file types, contained paths, modes and hashes.
+An attempt extracts only the exact declared data inventory, then creates only
+explicit manifest-owned links to verified native targets. Ordinary relative
+links may leave the view only through the exact declared native target.
+Verified output receives a flushed completion receipt and is published as
+`<signedTreeDigest>-<canonicalBundleLocationDigest>` through macOS `renamex_np` with
+`RENAME_EXCL`. This narrow platform call supplies atomic no-replace semantics
+that ordinary directory rename cannot provide for an existing empty corrupt
+directory. Another process's winning publication is fully verified and reused;
+only the losing attempt's staging is removed. Published trees are immutable and
+never evicted, repaired in place or replaced. Corrupt output fails visibly.
+Existing publications are fully verified before reuse. Relocation creates a new
+view and never rewrites an old view's links. Old R4/v1 publications are not reused.
+Missing/changed bundle code fails acquisition with reinstall guidance.
+
+On macOS the installer hashes with the existing platform CommonCrypto SHA256
+implementation through FFI and an owned 64 KiB read buffer. File validation uses
+finite batches of at most sixteen tasks; cancellation/failure joins the current
+batch before installer reuse. Exact digest, mode, type, link, inventory, arm64 and
+signature checks remain mandatory on reuse. The faster hashing implementation
+does not turn an installed runtime receipt into permission to skip verification.
+
+macOS keeps Flutter UI and platform runners separate. Model preparation owns an
+activity across runtime acquisition, verification and model initialization; its
+owner releases it when preparation drains, including failure before Python starts.
+Each MLX process request additionally
+owns a native `ProcessInfo` activity requesting user-initiated, latency-critical
+execution while allowing idle system sleep. Native ownership is capped at eight
+unique tokens; release is idempotent and occurs on success, failure, retirement
+and shutdown. No machine preference is changed. Native counters expose starts,
+ends, peak and remaining owners for bounded acceptance. This is scheduling intent,
+not proof of a specific historical stall cause or a universal responsiveness fix.
+
+Acquisition returns `VerifiedPythonRuntime` with the bundled interpreter and
+immutable Python home. MLX and BookNLP pass that home as `PYTHONHOME` only to
+their own child process. Each keeps its independent runtime; global environment
+state never changes. Explicit developer interpreter overrides and injected
+providers keep their provenance and receive no inferred packaged home.
+
+A lease cancels its consumer result immediately and suppresses later callbacks.
+Last-interest cancellation signals the installer, kills/reaps its owned child,
+drains cooperative hash/validation work and removes its staging. Stage commands
+have a three-minute bound; the overall attempt has a ten-minute bound. Closing
+MLX resources or stopping/replacing BookNLP setup cancels and drains the lease
+before obsolete Python can launch. BookNLP's production factory acquires this
+progress/cancel lifetime before awaiting installation; injected diagnostic
+factories retain the existing no-argument constructor. MLX's explicit developer
+interpreter override retains separate caller-authorized provenance. Completed
+portable-book playback bypasses these feature factories entirely.
+
+Progress counts actual verified archive bytes and tree file bytes, with actual
+verified entry counts in the tree message. Extraction and executable verification
+report stages with unknown totals; stage completion is not overall readiness.
+Focused source tests exercise real `ditto`, signed arm64 fixture preservation,
+corruption, native target/binding tampering, relocation, paths/links/modes,
+per-child homes, immutable reuse, concurrent publishers, revision
+replacement, cancellation and cleanup. These source checks alone do not establish native
+sandboxed Python launch, real MLX/BookNLP behavior, first-use responsiveness,
+fresh launch-to-emitted-audio timing or human listening; those remain separate
+running-app gates in #137.
+
+The [November 7 R5 native receipt](../test-artifacts/s6-finish-checks-20261107/r5-native-qualification.json)
+records the production resolver at `99fb512`, using signed sandbox test apps.
+Real Fish3 regenerated exactly the changed Character's 0:51 scene while preserving
+three neighboring WAV hashes; reopening the published book made zero new exports
+or synthesis callbacks. All four playback captures matched their queued waves,
+with maximum join gaps at most 0.02ms; UI heartbeat maximum was 123ms. Real
+ModernBookNLP analysis/persistence and both extraction-cancellation probes passed.
+All apps quit normally with no owned processes left. These are bounded fixtures,
+not full-book or human listening acceptance. The missing-middle run reused a raw
+audio cache entry and does not resolve the earlier 1021.68ms cold-uncached gap.
+
+Under the former 2000ms hard limit, fresh saved-book speech failed with captured onset upper bounds
+were 2378.144ms for direct process launch and 2363.608ms through ordinary macOS
+LaunchServices. Both clocks start before opening, without a Play gate, and require
+expected-waveform alignment. This improves the earlier 4.77–4.91s native-position
+failure. The November 10 startup policy now uses a two-second goal, a five-second hard limit for reusable `.radoc` loads and a ten-second hard limit for first loads. These saved-book timing values fit the revised five-second ceiling and miss the goal. Original receipts retain their original verdicts. S6 still needs its other acceptance gates. The prior Save-run 511ms heartbeat, uncached continuity and final user listening remain recorded.
+
+[R25](https://github.com/kellyjanderson/readaloud/issues/110#issuecomment-6791030471)
+subsequently excludes normal app startup from the hard load deadlines. The native
+QA clock records startup completion, target document loading and Play through
+`CLOCK_MONOTONIC_RAW`, shared with capture and the external runner. Normal startup
+may prepare the selected model without synthesizing or processing the target;
+all work triggered by the later target-load request remains timed. The reporters
+retain launch-to-speech and its two-second goal separately. Missing post-startup
+boundaries cannot be reconstructed from historical launch-only receipts.
+
+The [R25 v11 receipts](../test-artifacts/s6-r6-20261111/README.md), source
+`f5f3c8a`, measured first document loading to captured speech at 5351.837 ms
+and reusable loading at 283.542 ms. Ordinary startup was 9953.107 ms and
+288.717 ms respectively. Both load hard limits passed; first-load launch to
+speech still missed the two-second goal. These use fresh private target raw
+stores or model-forbidden complete books, with installed assets and OS caches
+disclosed. All four complete waveform matches passed in both cases.
+The complete initial/change/reuse/uncached-repair sequence also passed all
+four waveform checks but failed its overall native gate on a 263 ms response
+during final Save. That failed control remains recorded. The bounded main-channel
+probe now retains native-entry/return timestamps and active-app state for diagnosis;
+its monotonic 250 ms gate is unchanged. Neither these fixtures nor a passing
+source suite establish arbitrary-book, physical-speaker or human listening acceptance.
+
+The subsequent foreground v12 sequence, native code `f2d96a2`, passed all four
+functional and strict complete-waveform checks, with maximum joins of 0.01 ms.
+Immediate native-main response peaked at 230 ms across 3359 samples; 3267
+observed the application active. UI heartbeat peaked at 9 ms. Ten activities
+started and ended, none remained, and normal Quit left no owned processes.
+This qualifies that bounded foreground run without identifying the cause of
+the earlier 263 ms failure. First-load/reusable timing uses the separate ungated
+v11 receipts; the controlled full-sequence Play gates cannot establish load timing.
+Human listening/usability remains collected for S11 under the release decision.
+
+The build-owned relocated staging tree omits a CPython bytecode cache only when
+its corresponding `.py` source is present. Sourceless modules, source packages,
+native code/signatures and licenses remain. This explicit embed-script option
+reduces duplicate resource bytes before the signed-tree manifest is generated;
+the packaging input is otherwise read-only. The helper validates contained links
+before omission, and uses maintained ZIP compression at level nine.
+
+MLX model startup loads the voice catalog metadata without materializing every
+Fish recording. Existing binding preparation materializes only requested voices
+and reports their bounded preparation count. An unrelated reference download can
+no longer block model startup; selected reference validation and cancellation
+remain in the binding path. This does not itself establish cold-model continuity.
+
+## Packaged runtime progress ownership
+
+The packaged Python installer worker owns one `RuntimeProgressPublisher` per
+attempt. Maintained Dart `Timer` and `Stopwatch` schedule a single latest
+immutable progress value; there is no growing publication queue. Same-stage
+counts publish at most every100ms. First values, stage/unit/denominator changes,
+resets and final counts publish immediately. A quiet producer's pending real
+count still flushes at the existing deadline. Closing the publisher cancels its
+one timer and discards its slot before cancellation, terminal cleanup, success
+or failure; late work cannot publish into a replacement attempt. Asset
+verification, actual counts and runtime identity are unchanged.
+
+This application-specific publication policy addresses measured bursts of
+verification notifications; it does not replace installation or verification
+with synthetic progress. Deterministic publisher/cancellation tests and dated
+running-app evidence are in the S7 progress test and
+[diagnostic record](../test-artifacts/s7-physical-progress-20261111/README.md).
+That record includes failures and a secondary-recorder setup failure. A single
+cold native timing pass does not establish a universal responsiveness cure.
