@@ -92,6 +92,7 @@ void main() {
     bool ambiguousJoin = false,
     bool historicalEndInsideSegment = false,
     String? publishedEngine,
+    String publishedNarrator = 'published',
     int? savedPrefixScenes,
   }) async {
     final service = RadocAudioPackage();
@@ -220,11 +221,15 @@ void main() {
         scenes: scenes,
         intent: {
           'engineId': ?publishedEngine,
-          'defaultVoiceId': 'published',
+          'defaultVoiceId': publishedNarrator,
           'multiVoice': true,
           'rate': 1.0,
           'voices': [
-            {'id': 'published', 'label': 'Published voice', 'locale': 'en-US'},
+            {
+              'id': publishedNarrator,
+              'label': 'Published voice',
+              'locale': 'en-US',
+            },
             {'id': 'other', 'label': 'Other voice', 'locale': 'en-US'},
           ],
         },
@@ -499,6 +504,38 @@ void main() {
     expect(engine.modelCalls, 0);
     expect(engine.modelPreparations, 0);
     expect(controller.startupError, isNull);
+  });
+
+  test('a Kokoro book plays saved ranges without a model', () async {
+    final book = await fixture(
+      publishedEngine: 'kokoro',
+      publishedNarrator: 'af_bella',
+    );
+    await controller.importFilePaths([book.path]);
+    await controller.completeInitialIntake();
+    expect(
+      controller.hasPublishedAudio,
+      isTrue,
+      reason: controller.statusMessage,
+    );
+    await controller.startPlayback();
+    final first = engine.requests.single;
+    expect(first.startWordIndex, 0);
+    expect(await File(first.audioPath).readAsBytes(), _wav());
+    final canceled = Completer<void>();
+    final second = await first.continuation!.next(
+      first.rangeSequence,
+      canceled.future,
+    );
+    expect(second!.startWordIndex, 2);
+    expect(await File(second.audioPath).readAsBytes(), _wav());
+    expect(
+      await second.continuation!.next(second.rangeSequence, canceled.future),
+      isNull,
+    );
+    expect(engine.modelCalls, 0);
+    expect(engine.modelPreparations, 0);
+    expect(engine.exports, isEmpty);
   });
 
   test(
